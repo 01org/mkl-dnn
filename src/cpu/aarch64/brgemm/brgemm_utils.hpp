@@ -117,7 +117,7 @@ inline int mmla_n_block(cpu_isa_t isa) {
 
 // Small OpenMP workloads can favor BFDOT. Scale the work threshold by
 // the ISA-specific N tile without changing the requested thread team.
-inline bool has_sufficient_mmla_work(double work, int nthr, int n_block) {
+inline bool has_sufficient_bf16_mmla_work(double work, int nthr, int n_block) {
     return DNNL_CPU_THREADING_RUNTIME != DNNL_RUNTIME_OMP || nthr <= 1
             || work >= 16. * 1024 * n_block * nthr;
 }

@@ -208,16 +208,9 @@ status_t brgemm_1x1_convolution_fwd_t<isa>::init(engine_t *engine) {
     dst_h_sz = OH * dst_w_sz;
     dst_d_sz = OD * dst_h_sz;
 
-    const auto src_type = pd()->src_md(0)->data_type;
-
-    const auto last_ic_block = jcp.use_mmla
-            ? brgemm_utils::mmla_rd_block(jcp.wei_dsz)
-            : data_type_vnni_granularity(src_type);
-
     wei_ic_stride = jcp.wei_plain ? jcp.oc_without_padding : jcp.oc_block;
-    wei_ocb_stride = jcp.wei_plain
-            ? jcp.oc_block
-            : (dim_t)rnd_up(jcp.ic, last_ic_block) * jcp.oc_block;
+    wei_ocb_stride = jcp.wei_plain ? jcp.oc_block
+                                   : static_cast<dim_t>(jcp.icp) * jcp.oc_block;
     wei_g_stride = jcp.wei_plain ? jcp.oc : jcp.nb_oc * wei_ocb_stride;
 
     if (jcp.is_rtus) {

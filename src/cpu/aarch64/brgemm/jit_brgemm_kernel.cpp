@@ -216,9 +216,11 @@ private:
         return brgemm_utils::mmla_rd_chunk_elems(brg.typesize_A);
     }
     int mmla_rd_chunks_per_block() const {
-        return brgemm_utils::mmla_rd_chunks_per_block(brg.typesize_A);
+        return brgemm_utils::mmla_rd_chunks_per_block();
     }
-    int mmla_rd_block() const { return brgemm_utils::mmla_rd_block(); }
+    int mmla_rd_block() const {
+        return brgemm_utils::mmla_rd_block(brg.typesize_A);
+    }
     PReg rd_tail_mask = PReg(2);
     PReg ld_tail_mask = PReg(3);
 
@@ -341,6 +343,7 @@ private:
             bool row1_valid);
     void mmla_load_plain_a(int rd_chunk, int bd_pair, const ZReg &z_a,
             const ZReg &z_a_tmp, int rd_tail, bool row0_valid, bool row1_valid);
+    void mmla_load_plain_a_row_k16(const ZReg &dst, int row, bool row_valid);
     void mmla_load_b(const XReg &b_base, int ld, int z_idx);
 
     // FMLA/DOT
@@ -874,8 +877,16 @@ void jit_brgemm_kernel_t::apply_alpha_beta(
             }
             LD_MUL_VL(ld1w, vmm_c.s, k_mask, x_addr, offset - base_offset, 4);
 
-            if (brg.beta != 1.f) { fmul(vmm_c.s, vmm_c.s, vmm_beta.s); }
-            fadd(vmm.s, vmm.s, vmm_c.s);
+            if (brg.is_int8 && !dq2ps_required) {
+                // alpha == beta == 1 permits an exact s32 accumulation.
+                add(vmm.s, vmm.s, vmm_c.s);
+            } else {
+                if (brg.is_int8) scvtf(vmm_c.s, P_ALL_ONE / T_m, vmm_c.s);
+                if (brg.beta == 1.f)
+                    fadd(vmm.s, vmm.s, vmm_c.s);
+                else
+                    fmla(vmm.s, P_ALL_ONE / T_m, vmm_c.s, vmm_beta.s);
+            }
         }
     }
 }
@@ -1225,7 +1236,6 @@ void jit_brgemm_kernel_t::apply_compensation(
 
     if (!brg.req_cal_comp_pads && brg.zp_type_a != brgemm_broadcast_t::none) {
         auto vmm_zp_a_val = z_tmp_2();
-        add_imm(X_DEFAULT_ADDR, sp, reg_zp_a_val_offs_, X_TMP_0);
         add_imm(reg_zp_a_val, sp, reg_zp_a_val_offs_, X_TMP_0);
         ldr(W_TMP_0, ptr(reg_zp_a_val));
         dup(vmm_zp_a_val.s, W_TMP_0);
@@ -1605,6 +1615,9 @@ void jit_brgemm_kernel_t::dot_product(
 void jit_brgemm_kernel_t::mmla(ZReg v_acc, ZReg v_a, ZReg v_b) {
     if (brg.is_bf16) {
         bfmmla(v_acc.s, v_a.h, v_b.h);
+    } else if (brg.is_int8 && brg.dt_a == data_type::u8
+            && brg.dt_b == data_type::s8) {
+        usmmla(v_acc.s, v_a.b, v_b.b);
     } else {
         assert(!"unsupported");
     }
@@ -1800,11 +1813,12 @@ void jit_brgemm_kernel_t::mmla_load_plain_a(int rd_chunk, int bd_pair,
         }
     };
 
-    if (!is_full_rd_chunk) set_preg(rd_tail_mask.h, valid_rd_elems, X_TMP_0);
+    if (!is_full_rd_chunk)
+        set_preg(rd_tail_mask.b, valid_rd_elems * brg.typesize_A, X_TMP_0);
 
     const auto load_a_row = [&](const ZReg &z, bool row_valid, int row) {
         if (!row_valid) {
-            eor(z.d, z.d, z.d);
+            uni_clear(z);
             return;
         }
 
@@ -1816,7 +1830,7 @@ void jit_brgemm_kernel_t::mmla_load_plain_a(int rd_chunk, int bd_pair,
             if (is_full_rd_chunk) {
                 ld1rd(z.d, P_ALL_ONE / T_z, ptr(X_TMP_1));
             } else {
-                ld1h(z.h, rd_tail_mask / T_z, ptr(X_TMP_1));
+                ld1b(z.b, rd_tail_mask / T_z, ptr(X_TMP_1));
                 dup(z.d, z.d[0]);
             }
         }
@@ -1825,6 +1839,35 @@ void jit_brgemm_kernel_t::mmla_load_plain_a(int rd_chunk, int bd_pair,
     load_a_row(z_a, row0_valid, bd);
     load_a_row(z_a_tmp, row1_valid, bd + 1);
     zip1(z_a.d, z_a.d, z_a_tmp.d);
+}
+
+// Load one K16 row for the caller to pair with another using TRN1/TRN2.
+void jit_brgemm_kernel_t::mmla_load_plain_a_row_k16(
+        const ZReg &dst, int row, bool row_valid) {
+    constexpr int qreg_bytes = 16;
+    assert(brg.is_int8 && one_of(brg.isa_impl, sve_128, sve_256));
+    assert(mmla_rd_block() * brg.typesize_A == qreg_bytes);
+    assert(brg.LDA % mmla_rd_block() == 0);
+
+    if (!row_valid) {
+        uni_clear(dst);
+        return;
+    }
+
+    const int off = A_offset(row, 0);
+    const auto addr = [&](int max_offset) {
+        // Fold the row offset into the load when its scaled immediate fits.
+        if (off >= 0 && off <= max_offset && off % qreg_bytes == 0)
+            return ptr(reg_aux_A, off);
+        add_imm(X_TMP_1, reg_aux_A, off, X_TMP_0);
+        return ptr(X_TMP_1, 0);
+    };
+    if (brg.isa_impl == sve_128) {
+        ldr(QReg(dst.getIdx()), addr(4095 * qreg_bytes));
+    } else {
+        // SVE256 uses the same A row in both 128-bit segments.
+        ld1rqb(dst.b, P_ALL_ONE / T_z, addr(7 * qreg_bytes));
+    }
 }
 
 void jit_brgemm_kernel_t::mmla_load_b(const XReg &b_base, int ld, int z_idx) {
@@ -1850,7 +1893,7 @@ void jit_brgemm_kernel_t::gemm_microkernel_mmla(bool is_bdb_tail, int ld_block2,
 
     const int bd_pair_count = mmla_bd_pairs(bd_block);
     const int rd_tail = is_rd_tail ? brg.rdb_tail : mmla_rd_block();
-    // mmla traverses the rd dimension in 64-bit chunks
+    // MMLA traverses the reduction dimension in 64-bit chunks.
     const int rd_chunks = is_rd_tail ? div_up(rd_tail, mmla_rd_chunk_elems())
                                      : mmla_rd_chunks_per_block();
 
@@ -1870,21 +1913,22 @@ void jit_brgemm_kernel_t::gemm_microkernel_mmla(bool is_bdb_tail, int ld_block2,
         add_imm(reg_tmp_, reg_aux_A, a_offset, X_TMP_0);
     };
 
+    // Only rows in [bd_b, bd_e) have input for this batch element.
+    const auto row_valid = [&](int row) { return bd_b <= row && row < bd_e; };
     const auto load_a = [&](int rd_chunk, int bd_pair, const ZReg &z_a,
                                 const ZReg &z_a_tmp) {
         const int bd = mmla_bd_blk() * bd_pair;
-        const bool row0_valid = bd_b <= bd && bd < bd_e;
-        const bool row1_valid = bd_b <= bd + 1 && bd + 1 < bd_e;
         if (!use_mmla_packed_a) {
             mmla_load_plain_a(rd_chunk, bd_pair, z_a, z_a_tmp, rd_tail,
-                    row0_valid, row1_valid);
+                    row_valid(bd), row_valid(bd + 1));
         } else {
             mmla_load_packed_a(rd_chunk, bd_pair, z_a, z_a_tmp, bd_block,
-                    row0_valid, row1_valid);
+                    row_valid(bd), row_valid(bd + 1));
         }
     };
 
     const auto advance_after_rd_chunk = [&](int rd_chunk) {
+        // Advance after the final loads; MMLA continues using their registers.
         const bool is_last_rd_chunk = (rd_chunk == rd_chunks - 1);
         if (is_last_rd_chunk)
             add_vl_or_imm(reg_aux_A, reg_aux_A,
@@ -1898,7 +1942,20 @@ void jit_brgemm_kernel_t::gemm_microkernel_mmla(bool is_bdb_tail, int ld_block2,
         add_vl_or_imm(reg_aux_B, reg_aux_B, b_advance, X_TMP_0);
     };
 
-    if (all_a_in_regs) {
+    const bool use_plain_int8_k16 = all_a_in_regs && brg.is_int8
+            && !use_mmla_packed_a && !is_rd_tail
+            && brg.LDA % mmla_rd_block() == 0;
+    if (use_plain_int8_k16) {
+        for (int bd_pair = 0; bd_pair < bd_pair_count; ++bd_pair) {
+            const int bd = mmla_bd_blk() * bd_pair;
+            const ZReg lo(bd_pair), hi(bd_pair_count + bd_pair), tmp(tmp_reg_0);
+            mmla_load_plain_a_row_k16(tmp, bd, row_valid(bd));
+            mmla_load_plain_a_row_k16(hi, bd + 1, row_valid(bd + 1));
+            // Pair the low eight bytes of both rows, then the high eight.
+            trn1(lo.d, tmp.d, hi.d);
+            trn2(hi.d, tmp.d, hi.d);
+        }
+    } else if (all_a_in_regs) {
         for (int rd_chunk = 0; rd_chunk < rd_chunks; ++rd_chunk) {
             if (use_mmla_packed_a) prepare_packed_a_base(rd_chunk);
             for (int bd_pair = 0; bd_pair < bd_pair_count; ++bd_pair) {
@@ -2191,6 +2248,7 @@ void jit_brgemm_kernel_t::ldb_loop(int bd_block2, bool is_bdb_tail,
                             is_rd_tail, is_ld_tail, vpad, rows_for_rd_tail);
                 }
 
+                // MMLA advances A/B inside gemm_microkernel_mmla().
                 if (!use_mmla) {
                     int A_rdb_off = use_gemv_path ? cpu_sveLen
                                                   : rdb_A_offset(bd_block);
@@ -2609,9 +2667,10 @@ void jit_brgemm_kernel_t::generate() {
 
     vpad_exist
             = brg.brgattr.max_top_vpad > 0 || brg.brgattr.max_bottom_vpad > 0;
-    need_comp_pads = IMPLICATION(brg.zp_type_a == brgemm_broadcast_t::none,
-                             brg.req_s8s8_compensation)
-            && IMPLICATION(!vpad_exist, brg.req_cal_comp_pads);
+    const bool has_int8_compensation = brg.req_s8s8_compensation
+            || brg.zp_type_a != brgemm_broadcast_t::none;
+    need_comp_pads
+            = has_int8_compensation && (vpad_exist || brg.req_cal_comp_pads);
 
     set_preg(ld_tail_mask.s, brg.ldb_tail, X_TMP_0);
     if (brg.is_int8 && !brg.has_int8_vnni) { assert(!"unsupported\n"); }

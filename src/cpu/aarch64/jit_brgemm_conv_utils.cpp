@@ -51,6 +51,12 @@ bool allow_perf_heuristics(const jit_brgemm_conv_conf_t &jcp) {
     return true;
 }
 
+bool use_in_loop_compensation(const jit_brgemm_conv_conf_t &jcp) {
+    const auto output_size = static_cast<dim_t>(jcp.mb) * jcp.ngroups * jcp.oc
+            * jcp.od * jcp.oh * jcp.ow;
+    return output_size <= 8192 && jcp.oc < 512;
+}
+
 // Convolution accepts a full BF16 K8 block or a single INT8 K8 group.
 constexpr int mmla_ic_granularity = 8;
 
@@ -103,6 +109,11 @@ bool use_mmla(const jit_brgemm_conv_conf_t &jcp,
     if (is_bf16)
         return brgemm_utils::has_sufficient_bf16_mmla_work(
                 work, jcp.nthr, n_block);
+    // DOT corrects small outputs in-loop. With vertical padding, MMLA would
+    // compute weight sums for each valid filter-row range on every execution.
+    if (jcp.src_zero_point && (jcp.t_pad > 0 || jcp.b_pad > 0)
+            && use_in_loop_compensation(jcp))
+        return false;
     // With prepacked weights, INT8 showed no consistent work-per-thread cutoff.
     // 1x1 IC8 fills half a K16 step. DOT can win even for large batches.
     if (is_1x1_path && jcp.ic < brgemm_utils::mmla_rd_block(jcp.src_dsz))
@@ -2131,23 +2142,13 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
     if (one_of(jcp.src_dt, u8, s8) && !is_ok_large_spatial)
         if (allow_perf_heuristics(jcp)) return status::unimplemented;
 
-    // For padding shapes, we calculate the comp along with the computation
-    // inside brgemm kernel when output size is small to get optimal perf
-    // Or we calculate the comp using brgemm_coomp_pad kernel
-    const auto output_sz = static_cast<dim_t>(jcp.mb) * jcp.ngroups * jcp.oc
-            * jcp.od * jcp.oh * jcp.ow;
+    // Only DOT can apply padding compensation in-loop for small outputs.
     const auto comp_with_pads
             = (jcp.src_zero_point || jcp.s8s8_compensation_required)
             && IMPLICATION(jcp.exec_type == exec_vpad, with_pad);
-    jcp.req_brg_comp_pad = comp_with_pads && output_sz <= 8192 && jcp.oc < 512;
+    jcp.req_brg_comp_pad
+            = comp_with_pads && !jcp.use_mmla && use_in_loop_compensation(jcp);
     jcp.req_cal_comp_pad = comp_with_pads && !jcp.req_brg_comp_pad;
-    const bool is_int8_mmla = jcp.use_mmla && jcp.src_dt == data_type::u8
-            && jcp.wei_dt == data_type::s8;
-    // Padded source zero points require MMLA weight compensation.
-    if (is_int8_mmla && jcp.src_zero_point
-            && (jcp.req_brg_comp_pad || jcp.req_cal_comp_pad
-                    || jcp.max_vpad > 0))
-        return status::unimplemented;
 
     // estimate the number of kernel range combination for compensation
     const auto kd_cnt = 1 + utils::div_up(abs(jcp.f_pad), jcp.dilate_d + 1)

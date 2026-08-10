@@ -453,9 +453,19 @@ status_t brgemm_desc_finalize(brgemm_desc_t *brg) {
             return status::unimplemented;
         if (max_vpad == 0) return status::success;
 
+        // Only address and offset batches advance the per-element padding.
         if (!utils::one_of(brg->type, brgemm_addr, brgemm_offs)
-                || brg->req_s8s8_compensation
-                || brg->zp_type_a != brgemm_broadcast_t::none)
+                || brg->req_s8s8_compensation)
+            return status::unimplemented;
+        if (brg->zp_type_a == brgemm_broadcast_t::none) return status::success;
+
+        // Only the plain-A loader supplies the padding byte for a source ZP.
+        if (brg->zp_type_a != brgemm_broadcast_t::per_tensor
+                || brgattr.use_mmla_packed_a || max_vpad > 1
+                || brg->reduce_dim
+                                % brgemm_utils::mmla_rd_chunk_elems(
+                                        brg->typesize_A)
+                        != 0)
             return status::unimplemented;
     }
 

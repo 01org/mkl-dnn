@@ -2525,6 +2525,9 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     bgmmc.is_runtime_N = is_runtime_value(bgmmc.N);
     bgmmc.is_runtime_K = is_runtime_value(bgmmc.K);
 
+    VCONDCHECK_BG(IMPLICATION(bgmmc.is_mxfp8, bgmmc.batch == 1),
+            VERBOSE_UNSUPPORTED_FEATURE, "MXFP8 does not support batch > 1");
+
     // A per-K group spanning all of K is really just a single group, so the per-K JIT path is
     // redundant; clear per-K here. If is_wei_scale_per_n is true this downgrades to per-N;
     // otherwise it uses per-batch or common scales.

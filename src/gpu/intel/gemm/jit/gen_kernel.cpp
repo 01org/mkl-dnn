@@ -413,6 +413,10 @@ status_t gen_desc_t::finalize(
         }
         resolved_str_ = str;
         apply_strategy(str);
+        if (!strategy_.alignUnrollToCQGroups(problem_)) {
+            gpu_debug() << "MX dst unroll rounding incompatible with entry";
+            return status::unimplemented;
+        }
         if (enable_generator_dsl()) fixup_dsl_strategy(strategy_);
         auto resolved = resolve_launch(strategy_, *base, tags, eval_params);
         if (resolved.variable_beta) problem_.beta = Scalar();
@@ -732,6 +736,8 @@ gen_nocopy_desc_t::select_kernel(const compute::device_info_t &dev_info,
     }
 
     eval_params_.sizes = base.sizes;
+    for (int i = 0; i < 3; i++)
+        eval_params_.unrollRound[i] = base.unrollRound[i];
     eval_params_.alpha = alpha;
     eval_params_.beta = beta;
     eval_params_.product = product_;

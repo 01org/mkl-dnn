@@ -47,6 +47,9 @@ const char *kind_name(op_kind_t kind) {
         case op_kind_t::vload_scalar: return "vload_scalar";
         case op_kind_t::vstore_scalar: return "vstore_scalar";
         case op_kind_t::vload_bcast: return "vload_bcast";
+        case op_kind_t::vload_packed: return "vload_packed";
+        case op_kind_t::vload_packed_masked: return "vload_packed_masked";
+        case op_kind_t::vload_packed_bcast: return "vload_packed_bcast";
         case op_kind_t::vdot: return "vdot";
         case op_kind_t::vadd: return "vadd";
         case op_kind_t::vmul: return "vmul";
@@ -299,6 +302,9 @@ std::string op_str(const ir_t &ir, const op_t &op, cpu_isa_t isa,
         case op_kind_t::vload_scalar:
         case op_kind_t::vload_bcast:
             return k + r(op.dst) + ", " + mem(op.dst) + hint_str(op.hint);
+        case op_kind_t::vload_packed:
+        case op_kind_t::vload_packed_bcast:
+            return k + r(op.dst) + ", " + mem(op.dst);
         case op_kind_t::vstore:
         case op_kind_t::vstore_scalar: return k + mem(op.s0) + ", " + r(op.s0);
         case op_kind_t::vdot:
@@ -312,6 +318,8 @@ std::string op_str(const ir_t &ir, const op_t &op, cpu_isa_t isa,
         case op_kind_t::tload:
             return k + r(op.dst) + ", " + mem(op.dst) + ", " + r(op.s1)
                     + hint_str(op.hint);
+        case op_kind_t::vload_packed_masked:
+            return k + r(op.dst) + ", " + mem(op.dst) + ", " + r(op.s1);
         case op_kind_t::vstore_masked:
         case op_kind_t::tstore:
             return k + mem(op.s0) + ", " + r(op.s0) + ", " + r(op.s1);

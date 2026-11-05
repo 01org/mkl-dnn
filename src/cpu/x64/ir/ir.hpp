@@ -127,6 +127,12 @@ enum class op_kind_t {
     vstore_scalar,
     // dst = broadcast([base + disp]) (load one element, replicated across dst)
     vload_bcast,
+    // Load four-byte groups without conversion, one dword lane per group.
+    vload_packed,
+    // Load packed groups under s1; one mask bit per group, zero inactive groups.
+    vload_packed_masked,
+    // Read exactly four bytes and replicate the group in every dword lane.
+    vload_packed_bcast,
     // dst += sum_{i=0}^{N-1} (s0[i] * s1[i]), where N is the dot length
     vdot,
     // dst += s0 (vector add)
@@ -394,6 +400,15 @@ struct DNNL_API ir_t {
     void vload_scalar(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt);
     void vstore_scalar(vreg_t base, dim_t disp, vreg_t src, data_type_t mem_dt);
     void vload_bcast(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt);
+    // Packed memory and register types are identical (u8 or s8); no conversion.
+    // On AVX-512 a full load reads 64 bytes, and a mask counts 4-byte groups.
+    // The broadcast requires four readable bytes, including at a K tail.
+    void vload_packed(vreg_t dst, vreg_t base, dim_t disp);
+    void vload_packed_masked(vreg_t dst, vreg_t base, dim_t disp, vreg_t mask);
+    void vload_packed_bcast(vreg_t dst, vreg_t base, dim_t disp);
+    // f32 += f32*f32, f32 += dot2(bf16,bf16), or
+    // s32 += dot4(u8,s8). INT8 order is unsigned a, signed b; accumulation
+    // wraps modulo 2^32 (no saturation). ISA support is checked by the backend.
     void vdot(vreg_t dst, vreg_t a, vreg_t b);
     void vadd(vreg_t dst, vreg_t src);
     void vmul(vreg_t dst, vreg_t src);
@@ -479,6 +494,9 @@ private:
     // Add a vreg of kind `k` and, for a vec, element data type `dt`.
     // Return its id.
     vreg_t new_vreg(reg_kind_t k, data_type_t dt = data_type::undef);
+
+    void append_packed_load(op_kind_t kind, vreg_t dst, vreg_t base, dim_t disp,
+            vreg_t mask = vreg_t::none);
 
     // Append an `if_begin`.
     int append_if_begin(vreg_t lhs, cmp_t cmp, vreg_t rhs, dim_t imm);

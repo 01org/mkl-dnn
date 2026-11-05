@@ -47,7 +47,10 @@ bool sdp_decomp_config_t::initial_check(const std::shared_ptr<subgraph_t> &sg,
     int index = 0;
     batch_size = src1_user_dims[index++];
     num_head_q = src1_user_dims[index++];
-    if (ndims == 5) { num_head_q *= src1_user_dims[index++]; }
+    if (ndims == 5) {
+        num_q_per_kv = src1_user_dims[index++];
+        num_head_q *= num_q_per_kv;
+    }
     seq_len_q = src1_user_dims[index++];
     head_size_qk = src1_user_dims[index++];
 
@@ -166,13 +169,11 @@ impl::status_t sdp_decomp_config_t::construct_params(
             sub_select_src_md;
     std::vector<memory::desc> sub_mm1_post_md, sub_softmax_post_md;
 
-    // per-head source view for first matmul
-    dims sub_src1_dims = {seq_len_q, head_size_qk};
     src1_strides = ltw(inputs[graph_inport[mm1_src]]).vstrides();
-    sub_src1_md = memory::desc(sub_src1_dims, dt_src_user,
-            {src1_strides[second_last_dim], src1_strides[last_dim]});
-    auto sub_src1_d_md
-            = memory::desc(sub_src1_dims, dt_src_user, format_tag::ab);
+    const auto src1_dims = ltw(inputs[graph_inport[mm1_src]]).vdims();
+    const auto out_lt = sdp_op[4]->get_output_logical_tensor(0);
+    dst_strides = ltw(out_lt).vstrides();
+    const auto dst_dims = ltw(out_lt).vdims();
 
     // per-head: reorder u8->s8 wei for first matmul
     dims sub_wei1_dims = {head_size_qk, seq_len_kv};
@@ -186,23 +187,44 @@ impl::status_t sdp_decomp_config_t::construct_params(
     // first matmul
     // create first matmul primitive attr
     dnnl::primitive_attr sub_matmul1_attr = make_primitive_attr(sdp_op[1]);
-    dims sub_mm1_wei_dims = {head_size_qk, seq_len_kv};
-    dims sub_mm1_dst_dims = {seq_len_q, seq_len_kv};
-
-    sub_mm1_dst_md = memory::desc(sub_mm1_dst_dims, dt_inter, format_tag::ab);
     dnnl::post_ops dnnl_pops;
     auto mm1_ori_dnnl_pops = sub_matmul1_attr.get_post_ops();
+
+    // GQA decode: fold the query heads sharing one kv head into the M dim so
+    // that K/V of each kv head are read once. With seq_len_q == 1 the M-indexed
+    // tensors are [.., G or 1, 1, Skv], so the rows always form one strided dim.
+    // Fewer tasks per thread is fine as long as no thread is left idle.
+    merge_gqa = !quantized && ndims == 5 && num_q_per_kv > 1 && seq_len_q == 1
+            && !(has_select && !select_fusiable)
+            && batch_size * num_head_kv >= nthr;
+    const dim_t seq_len_m = merge_gqa ? num_q_per_kv : seq_len_q;
+    // {rows, row_stride} of the per-task 2D view of an M-indexed tensor.
+    const auto row_view
+            = [&](const dim_t *d, const dim_t *s) -> std::pair<dim_t, dim_t> {
+        if (!merge_gqa || d[2] == 1)
+            return {d[second_last_dim], s[second_last_dim]};
+        return {d[2], s[2]};
+    };
+
+    // per-task source view for first matmul
+    const auto src1_rows = row_view(src1_dims.data(), src1_strides.data());
+    dims sub_src1_dims = {seq_len_m, head_size_qk};
+    sub_src1_md = memory::desc(sub_src1_dims, dt_src_user,
+            {src1_rows.second, src1_strides[last_dim]});
+    auto sub_src1_d_md
+            = memory::desc(sub_src1_dims, dt_src_user, format_tag::ab);
+
+    dims sub_mm1_dst_dims = {seq_len_m, seq_len_kv};
+    sub_mm1_dst_md = memory::desc(sub_mm1_dst_dims, dt_inter, format_tag::ab);
     auto make_sub_md = [&](const dnnl::impl::memory_desc_t &ori_desc,
                                dim_t second_last_dim,
                                dim_t last_dim) -> dnnl::memory::desc {
         auto post_shape = ori_desc.dims;
         auto post_stride = ori_desc.format_desc.blocking.strides;
         auto post_dt = static_cast<dnnl::memory::data_type>(ori_desc.data_type);
-        dims post_stride_dims
-                = {post_stride[second_last_dim], post_stride[last_dim]};
-        return dnnl::memory::desc(
-                {post_shape[second_last_dim], post_shape[last_dim]}, post_dt,
-                post_stride_dims);
+        const auto rows = row_view(post_shape, post_stride);
+        return dnnl::memory::desc({rows.first, post_shape[last_dim]}, post_dt,
+                {rows.second, post_stride[last_dim]});
     };
     for (int i = 0; i < mm1_ori_dnnl_pops.get()->len(); i++) {
         if (mm1_ori_dnnl_pops.get()->entry_[i].is_binary()) {
@@ -327,15 +349,14 @@ impl::status_t sdp_decomp_config_t::construct_params(
     // second matmul
     // create second matmul primitive attr
     dnnl::primitive_attr sub_matmul2_attr = make_primitive_attr(sdp_op[4]);
-    dims sub_mm2_src_dims = {seq_len_q, seq_len_kv};
+    dims sub_mm2_src_dims = {seq_len_m, seq_len_kv};
     dims sub_mm2_wei_dims = {seq_len_kv, head_size_v};
-    dims sub_mm2_dst_dims = {seq_len_q, head_size_v};
+    dims sub_mm2_dst_dims = {seq_len_m, head_size_v};
     auto sub_mm2_src_md
             = memory::desc(sub_mm2_src_dims, dt_src_user, format_tag::ab);
-    auto out_lt = sdp_op[4]->get_output_logical_tensor(0);
-    dst_strides = ltw(out_lt).vstrides();
+    const auto dst_rows = row_view(dst_dims.data(), dst_strides.data());
     sub_dst_user_md = memory::desc(sub_mm2_dst_dims, dt_src_user,
-            {dst_strides[second_last_dim], dst_strides[last_dim]});
+            {dst_rows.second, dst_strides[last_dim]});
     auto sub_dst_dense_md
             = memory::desc(sub_mm2_dst_dims, dt_src_user, format_tag::ab);
     CHECK(sub_mm2_prim.init(p_engine, sub_mm2_src_md, sub_wei2_user_md,

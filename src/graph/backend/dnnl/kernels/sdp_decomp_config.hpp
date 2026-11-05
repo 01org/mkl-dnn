@@ -48,6 +48,10 @@ public:
     // SDP input dimension
     dim_t ndims, batch_size, num_head_q, num_head_kv, seq_len_q, seq_len_kv;
     dim_t head_size_qk, head_size_v;
+    // GQA: query heads sharing one kv head. When merge_gqa is true, they are
+    // folded into the M dim and each task processes one kv head.
+    dim_t num_q_per_kv = 1;
+    bool merge_gqa = false;
 
     // SDP input and output strides
     dims src1_strides, wei1_strides, wei2_strides, dst_strides,

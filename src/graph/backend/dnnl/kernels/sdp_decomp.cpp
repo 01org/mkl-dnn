@@ -187,7 +187,8 @@ status_t sdp_decomp_kernel_t<quantized, dt>::execute_impl(stream_t *strm,
     sdp_args_set_t *res = res_cache.get_or_add(
             reinterpret_cast<size_t>(this), resource_ctor_);
 
-    dim_t MBO = sdp_cfg_.batch_size, MBI = sdp_cfg_.num_head_q;
+    dim_t MBO = sdp_cfg_.batch_size,
+          MBI = sdp_cfg_.merge_gqa ? sdp_cfg_.num_head_kv : sdp_cfg_.num_head_q;
 
     char *src1_user_pointer = static_cast<char *>(
             inputs[sdp_cfg_.graph_inport[sdp_decomp_config_t::mm1_src]]
@@ -219,7 +220,9 @@ status_t sdp_decomp_kernel_t<quantized, dt>::execute_impl(stream_t *strm,
         // prepare execution args and allocate real memory
         prepare_sub_args(var_grantor, tid, block_size, res->mem_map);
 
-        const size_t group_head = sdp_cfg_.num_head_q / sdp_cfg_.num_head_kv;
+        const size_t group_head = sdp_cfg_.merge_gqa
+                ? 1
+                : sdp_cfg_.num_head_q / sdp_cfg_.num_head_kv;
         const size_t wei_head_offset = bi / group_head;
         const size_t group_id = bi % group_head;
 

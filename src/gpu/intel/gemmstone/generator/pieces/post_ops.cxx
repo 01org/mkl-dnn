@@ -674,11 +674,8 @@ void Generator<hw>::gemmApplyMXScale(const GEMMProblem &problem, const GEMMStrat
     jmpi(1 | state.flagAP, lSkip);
 
     auto unrollM = strategy.unroll[LoopM];
-    auto unrollN = strategy.unroll[LoopN];
-    int n_elems = (unrollN / problem.cqGroupN) * (unrollM / problem.cqGroupM);
-    int m_stride = state.C_scaleLayout[0].ld / 4;
-    int n_regs = std::max(1, (n_elems * m_stride) / GRF::bytes(hw));
-    auto tmpCScales = state.ra.alloc_range(n_regs);
+    // The store payload is read through C_scaleLayout, so the temp must cover it.
+    if (!state.tmpCScales.isValid() || state.tmpCScales.getLen() < state.C_scaleLayout.regs()) stub();
     vector<MaskAssignment> masks;
     // Without a row mask, an M-remainder tile may store its out-of-range group
     // rows past the end of the scale row, corrupting the next column's
@@ -712,7 +709,7 @@ void Generator<hw>::gemmApplyMXScale(const GEMMProblem &problem, const GEMMStrat
     int C_grfs[GRF::maxRegs()];
     Subregister scaleDsts[GRF::maxRegs()];
     int ngroups = 0;
-    GRFMultirange C_scaleRegs(tmpCScales);
+    GRFMultirange C_scaleRegs(state.tmpCScales);
     for (const auto &block : state.C_scaleLayout) {
         for (int r = 0; r < block.nr; r++) {
             for (int c = 0; c < block.nc; c++) {
@@ -729,8 +726,7 @@ void Generator<hw>::gemmApplyMXScale(const GEMMProblem &problem, const GEMMStrat
     }
     problem.postOps.injectMXScale(this, state.ra, C_grfs, regsPerGroup * ngroups, scaleDsts, problem.Tc_ext.ngen());
 
-    storeMatrix(tmpCScales, state.C_scaleLayout, state.C_scaleAddrs, strategy, state);
-    state.ra.safeRelease(tmpCScales);
+    storeMatrix(state.tmpCScales, state.C_scaleLayout, state.C_scaleAddrs, strategy, state);
     safeReleaseMaskAssignments(masks, state);
 
     mark(lSkip);

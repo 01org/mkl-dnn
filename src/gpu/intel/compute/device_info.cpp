@@ -14,10 +14,13 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <cstdint>
 #include <thread>
 #include <type_traits>
 
+#include "common/cache_blob_id.hpp"
+#include "common/engine.hpp"
 #include "common/type_helpers.hpp"
 #include "gpu/intel/compute/device_info.hpp"
 #include "gpu/intel/jit/utils/type_bridge.hpp"
@@ -71,6 +74,15 @@ status_t device_info_t::init(
         impl::engine_t *engine, const std::vector<uint8_t> &cache_blob) {
     if (!cache_blob.empty()) {
         CHECK(init_from_cache_blob(cache_blob));
+
+        // The runtime version gates generated code and workarounds, so a blob
+        // captured under a different driver doesn't describe this device.
+        const auto blob_runtime_version = runtime_version_;
+        CHECK(init_runtime_version(engine));
+        VERROR_ENGINE(runtime_version_ == blob_runtime_version,
+                status::invalid_arguments,
+                "cache blob driver version doesn't match the device");
+
         return init_serialized_device_info(cache_blob);
     }
 
@@ -391,6 +403,7 @@ status_t device_info_t::init_serialized_device_info(
         return status::success;
     }
 
+    append_version(serialized_device_info_);
     serialized_device_info_.append(gpu_arch_);
     serialized_device_info_.append(product_ != nullptr);
     if (product_) serialized_device_info_.append(*product_);
@@ -428,7 +441,22 @@ status_t device_info_t::init_from_cache_blob(
         const std::vector<uint8_t> &cache_blob) {
     if (cache_blob.empty()) return status::invalid_arguments;
 
-    auto s = serialization_stream_t::from_data(cache_blob);
+    // The version is compared as raw bytes before any field is read because
+    // the field layout of a blob from another build is unknown.
+    serialization_stream_t version;
+    append_version(version);
+    const auto &version_data = version.get_data();
+    VERROR_ENGINE(cache_blob.size() >= version_data.size()
+                    && std::equal(version_data.begin(), version_data.end(),
+                            cache_blob.begin()),
+            status::invalid_arguments,
+            "cache blob was created by a different oneDNN version");
+
+    // Fields are read without bounds checks: a matching version guarantees
+    // the layout, and a blob that matches the version but has a different
+    // layout can only come from a non-production build with local changes.
+    auto s = serialization_stream_t::from_data(std::vector<uint8_t>(
+            cache_blob.begin() + version_data.size(), cache_blob.end()));
     deserializer_t d(s);
 
     d.pop(gpu_arch_);
@@ -462,7 +490,8 @@ status_t device_info_t::init_from_cache_blob(
     d.pop(is_efficient_64bit_);
 
     d.pop(name_);
-    assert(d.empty());
+    VERROR_ENGINE(d.empty(), status::invalid_arguments,
+            "cache blob has unexpected trailing data");
 
     return status::success;
 }

@@ -562,7 +562,7 @@ DECLARE_2D_TILE_SLM_ADD_T(a_tile_type, float, SUBGROUP_SIZE,
 #define binary_add(x, y) ((x) + (y))
 
 #if K_IN_SLM
-inline void tile_load_k(k_tile_type *K_tile, const global KEY_DATA_T *K,
+inline void tile_load_k(k_tile_type *K_tile, const global FMA_TYPE *K,
         int seq_len, int head_size, int ldk, int seq_off, int sg_ij,
         int load_rem) {
 
@@ -590,7 +590,7 @@ inline void tile_load_k(k_tile_type *K_tile, const global KEY_DATA_T *K,
 }
 
 inline void tile_store_k_slm(
-        k_tile_type *K_tile, local KEY_DATA_T *K_slm, int sg_ij) {
+        k_tile_type *K_tile, local FMA_TYPE *K_slm, int sg_ij) {
 
 #if TRANSPOSE_K
     // Bc / n_sg -- tile is D*Bc, write transposed to SLM (Bc*D)
@@ -918,10 +918,11 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         k_tile_type K_tile;
         tile_fill(K_tile, CONVERT_TILE_FMA_T(0.f));
 
-        tile_load_k(&K_tile, K, k, d, ldk, wg_i0, sg_ij, remainder_k);
+        tile_load_k(&K_tile, (const global FMA_TYPE *)K, k, d, ldk, wg_i0,
+                sg_ij, remainder_k);
 
         /* Store K tile to SLM */
-        tile_store_k_slm(&K_tile, K_slm, sg_ij);
+        tile_store_k_slm(&K_tile, (local FMA_TYPE *)K_slm, sg_ij);
     }
 #endif
 

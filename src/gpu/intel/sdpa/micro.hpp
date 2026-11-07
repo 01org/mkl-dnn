@@ -567,9 +567,6 @@ struct micro_bwd_t : public primitive_t {
 
             VDISPATCH_SDPA(!is_fwd(), VERBOSE_BAD_PROPKIND);
 
-            VDISPATCH_SDPA(arch_ != compute::gpu_arch_t::xe_hpg,
-                    "fused SDPA BWD not supported for xe_hpg");
-
             VDISPATCH_SDPA(!attr()->deterministic_,
                     VERBOSE_UNSUPPORTED_ATTR
                     ": deterministic mode is not supported");

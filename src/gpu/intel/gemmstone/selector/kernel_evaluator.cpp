@@ -29,18 +29,6 @@
 
 GEMMSTONE_NAMESPACE_START
 
-template <typename T1, typename T2>
-static inline T1 divUp(T1 x, T2 y)
-{
-    return (x + y - 1) / y;
-}
-
-template <typename T1, typename T2>
-static inline T1 alignUp(T1 x, T2 y)
-{
-    return divUp(x, y) * y;
-}
-
 static int roundDownSmallPow2(uint16_t x)
 {
     if (x <= 1) return 1;
@@ -66,12 +54,12 @@ static int roundUpSmallPow2(uint8_t x)
 // k0 for an even k split over wgCountK workgroups.
 static int64_t splitK0(const kcatalog::Entry &e, int64_t k, int64_t wgCountK = 1)
 {
-    return alignUp(divUp(k, wgCountK * e.driverInfo.wg[LoopK]), e.driverInfo.unroll[LoopK]);
+    return align_up(div_up(k, wgCountK * e.driverInfo.wg[LoopK]), e.driverInfo.unroll[LoopK]);
 }
 
 static int effUnroll(int u, int round)
 {
-    return round > 1 ? int(alignUp(u, round)) : u;
+    return round > 1 ? int(align_up(u, round)) : u;
 }
 
 double evaluateW(const kcatalog::Entry &e, const DerivedEvaluateParams &dp, EvaluateAuxOutput &aux)
@@ -85,7 +73,7 @@ double evaluateW(const kcatalog::Entry &e, const DerivedEvaluateParams &dp, Eval
     aux.wgK = 1;
     if (e.driverInfo.kParallelLocal()) {
         aux.k0 = splitK0(e, dp.sizes.k);
-        aux.wgK = std::max(1, std::min(e.driverInfo.wg[LoopK], int(divUp(dp.sizes.k, aux.k0))));
+        aux.wgK = std::max(1, std::min(e.driverInfo.wg[LoopK], int(div_up(dp.sizes.k, aux.k0))));
         if (e.driverInfo.fixedWGK())
             aux.wgK = e.driverInfo.wg[LoopK];
     }
@@ -95,7 +83,7 @@ double evaluateW(const kcatalog::Entry &e, const DerivedEvaluateParams &dp, Eval
     else if (e.driverInfo.kParallel()) {
         if (dp.threadCount == 0) return std::numeric_limits<double>::infinity();
         int wgCountK = std::max(1, int(dp.hwThreadCapacity / dp.threadCount));
-        aux.k0 = alignUp(divUp(dp.sizes.k, wgCountK), e.driverInfo.unroll[LoopK]);
+        aux.k0 = align_up(div_up(dp.sizes.k, wgCountK), e.driverInfo.unroll[LoopK]);
         if (aux.k0 < dp.sizes.k)
             priority = -priority;
         else
@@ -130,7 +118,7 @@ double evaluateSCore(const kcatalog::Entry &e, const DerivedEvaluateParams &dp, 
         kthread = splitK0(e, k);
         kthread = std::max<decltype(kthread)>(kthread, 2 * e.driverInfo.unroll[LoopK]);
         aux.k0 = kthread;
-        aux.wgK = std::max(1, std::min(e.driverInfo.wg[LoopK], int(divUp(k, kthread))));
+        aux.wgK = std::max(1, std::min(e.driverInfo.wg[LoopK], int(div_up(k, kthread))));
         if (e.driverInfo.fixedWGK())
             aux.wgK = e.driverInfo.wg[LoopK];
     }
@@ -198,8 +186,8 @@ double evaluateS(const kcatalog::Entry &e, const DerivedEvaluateParams &dp, Eval
         k0_1 = std::max(k0_1, 1);
         k0_2 = std::max(k0_2, 1);
 
-        wgCountK1 = std::max(1, int(divUp(dp.sizes.k, k0_1 * e.driverInfo.wg[LoopK])));
-        wgCountK2 = std::max(1, int(divUp(dp.sizes.k, k0_2 * e.driverInfo.wg[LoopK])));
+        wgCountK1 = std::max(1, int(div_up(dp.sizes.k, k0_1 * e.driverInfo.wg[LoopK])));
+        wgCountK2 = std::max(1, int(div_up(dp.sizes.k, k0_2 * e.driverInfo.wg[LoopK])));
 
         auto dp1 = dp;
         dp1.wgCountK = wgCountK1;
@@ -265,12 +253,12 @@ static int64_t deriveKSplit(const kcatalog::Entry &e, const DerivedEvaluateParam
     if (e.driverInfo.fixedWGK())
         aux.wgK = e.driverInfo.wg[LoopK];
     else if (aux.kParallel)
-        aux.wgK = std::max(1, int(divUp(k, aux.k0)));
+        aux.wgK = std::max(1, int(div_up(k, aux.k0)));
     else if (aux.kParallelVariable) {
         /* Variable k-slicing + local k-reduction: use kr only to avoid competing atomics from same subslice */
         auto wgCount = dp.wgCountM * dp.wgCountN * dp.sizes.batch;
         if (wgCount < partialWaveCount)
-            aux.wgK = roundUpSmallPow2(divUp(partialWaveCount, int(wgCount)));
+            aux.wgK = roundUpSmallPow2(div_up(partialWaveCount, int(wgCount)));
     } else if (e.driverInfo.kParallelVariable()) {
         /* Variable k-slicing disabled: use kr to fill GPU as much as possible */
         if (threads < capacity && !noKR)
@@ -285,7 +273,7 @@ static int64_t deriveKSplit(const kcatalog::Entry &e, const DerivedEvaluateParam
     if (aux.kParallel)
         kthread = aux.k0;
     else if (e.driverInfo.kParallelLocal() && !aux.kParallelVariable) {
-        kthread = alignUp(divUp(k, aux.wgK), e.driverInfo.unroll[LoopK]);
+        kthread = align_up(div_up(k, aux.wgK), e.driverInfo.unroll[LoopK]);
         kthread = aux.k0 = std::max<decltype(kthread)>(kthread, 2 * e.driverInfo.unroll[LoopK]);
     }
 
@@ -416,7 +404,7 @@ double evaluateE(const kcatalog::Entry &e, const DerivedEvaluateParams &dp, Eval
         aux.k0 = kParallelK0(e, dp);
 
         auto dp1 = dp;
-        dp1.wgCountK = std::max(1, int(divUp(dp.sizes.k, aux.k0 * e.driverInfo.wg[LoopK])));
+        dp1.wgCountK = std::max(1, int(div_up(dp.sizes.k, aux.k0 * e.driverInfo.wg[LoopK])));
         dp1.threadCount *= dp1.wgCountK;
 
         double score = evaluateECore(e, dp1, aux);
@@ -520,18 +508,18 @@ DerivedEvaluateParams getDerivedParams(const kcatalog::Entry &e, const EvaluateP
     auto wgTileM = wgM * unrollM;
     auto wgTileN = wgN * unrollN;
 
-    dp.wgCountM = divUp(p.sizes.m, wgTileM);    /* may be adjusted later */
-    dp.wgCountN = divUp(p.sizes.n, wgTileN);
+    dp.wgCountM = div_up(p.sizes.m, wgTileM);    /* may be adjusted later */
+    dp.wgCountN = div_up(p.sizes.n, wgTileN);
     dp.wgCountK = 1;
 
     if (!e.driverInfo.fixedWG()) {
         if (p.sizes.m < wgTileM) {
-            wgM = std::max(int(divUp(p.sizes.m, unrollM)), 1);
+            wgM = std::max(int(div_up(p.sizes.m, unrollM)), 1);
             wgTileM = wgM * unrollM;
             dp.wgCountM = 1;
         }
         if (p.sizes.n < wgTileN) {
-            wgN = std::max(int(divUp(p.sizes.n, unrollN)), 1);
+            wgN = std::max(int(div_up(p.sizes.n, unrollN)), 1);
             wgTileN = wgN * unrollN;
             dp.wgCountN = 1;
         }
@@ -580,7 +568,7 @@ DerivedEvaluateParams getDerivedParams(const kcatalog::Entry &e, const EvaluateP
 
     dp.hwThreadCapacity = dp.threadsPerEU * p.euCount;
     dp.hwThreadsPartialWave = threadsPerWG * ssCount;
-    dp.partialWaveCount = divUp(dp.hwThreadCapacity, dp.hwThreadsPartialWave);
+    dp.partialWaveCount = div_up(dp.hwThreadCapacity, dp.hwThreadsPartialWave);
 
     dp.autoatomic = (dp.beta == 1) && !p.cConvert && !p.postOps && e.driverInfo.mayUseAutoAtomic();
 

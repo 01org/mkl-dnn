@@ -413,6 +413,10 @@ status_t gen_desc_t::finalize(
         }
         resolved_str_ = str;
         apply_strategy(str);
+        if (!strategy_.supportsCMXScale(problem_)) {
+            gpu_debug() << "MX dst unsupported by entry";
+            return status::unimplemented;
+        }
         if (!strategy_.alignUnrollToCQGroups(problem_)) {
             gpu_debug() << "MX dst unroll rounding incompatible with entry";
             return status::unimplemented;

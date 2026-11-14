@@ -35,15 +35,33 @@ namespace x64 {
 
 struct jit_uni_eltwise_kernel_t;
 
+// ISA-agnostic part of the primitive descriptors, kept out of the ISA template
+// so the dispatching checks are compiled once.
+struct jit_uni_eltwise_fwd_pd_t : public cpu_eltwise_fwd_pd_t {
+    using cpu_eltwise_fwd_pd_t::cpu_eltwise_fwd_pd_t;
+
+protected:
+    status_t init(const engine_t *engine, cpu_isa_t isa);
+};
+
+struct jit_uni_eltwise_bwd_pd_t : public cpu_eltwise_bwd_pd_t {
+    using cpu_eltwise_bwd_pd_t::cpu_eltwise_bwd_pd_t;
+
+protected:
+    status_t init(const engine_t *engine, cpu_isa_t isa);
+};
+
 template <cpu_isa_t isa>
 struct jit_uni_eltwise_fwd_t : public primitive_t {
-    struct pd_t : public cpu_eltwise_fwd_pd_t {
-        using cpu_eltwise_fwd_pd_t::cpu_eltwise_fwd_pd_t;
+    struct pd_t : public jit_uni_eltwise_fwd_pd_t {
+        using jit_uni_eltwise_fwd_pd_t::jit_uni_eltwise_fwd_pd_t;
 
         DECLARE_COMMON_PD_T(
                 JIT_IMPL_NAME_HELPER("jit:", isa, ""), jit_uni_eltwise_fwd_t);
 
-        status_t init(const engine_t *engine);
+        status_t init(const engine_t *engine) {
+            return jit_uni_eltwise_fwd_pd_t::init(engine, isa);
+        }
     };
 
     jit_uni_eltwise_fwd_t(const pd_t *apd);
@@ -61,13 +79,15 @@ private:
 
 template <cpu_isa_t isa>
 struct jit_uni_eltwise_bwd_t : public primitive_t {
-    struct pd_t : public cpu_eltwise_bwd_pd_t {
-        using cpu_eltwise_bwd_pd_t::cpu_eltwise_bwd_pd_t;
+    struct pd_t : public jit_uni_eltwise_bwd_pd_t {
+        using jit_uni_eltwise_bwd_pd_t::jit_uni_eltwise_bwd_pd_t;
 
         DECLARE_COMMON_PD_T(
                 JIT_IMPL_NAME_HELPER("jit:", isa, ""), jit_uni_eltwise_bwd_t);
 
-        status_t init(const engine_t *engine);
+        status_t init(const engine_t *engine) {
+            return jit_uni_eltwise_bwd_pd_t::init(engine, isa);
+        }
     };
 
     jit_uni_eltwise_bwd_t(const pd_t *apd);

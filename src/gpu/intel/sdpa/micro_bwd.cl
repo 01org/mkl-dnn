@@ -251,7 +251,7 @@ inline void apply_dropout_s_tile(s_tile_type *tile, uint *mask_bits,
         ulong batch_head_base, int k_stride, int use_dropout_offset, long seed,
         long offset, uint threshold, float inv_q) {
 
-    volatile s_tile_type scale_tile;
+    s_tile_type scale_tile;
 #if DROPOUT_GROUPED_SHAPE_OK(ugemm_kq_c_type_block0, ugemm_kq_c_type_block1, \
         ugemm_kq_c_type_nblock0, ugemm_kq_c_type_nblock1)
     DROPOUT_FILL_GROUPED(scale_tile, ugemm_kq_c_type_block0,
@@ -285,8 +285,7 @@ inline void apply_dropout_dP_tile(p_tile_type *tile, uint *mask_bits,
     dropout_mask_apply(tmp, mask_bits, inv_q);
     *tile = tmp;
 #else
-
-    volatile p_tile_type scale_p_tile;
+    p_tile_type scale_p_tile;
 #if DROPOUT_GROUPED_SHAPE_OK(ugemm_vtdA_c_type_block0, \
         ugemm_vtdA_c_type_block1, ugemm_vtdA_c_type_nblock0, \
         ugemm_vtdA_c_type_nblock1)

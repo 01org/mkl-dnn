@@ -69,6 +69,8 @@ ALWAYS_INLINE int load_int_value(data_type_t dt, const void *ptr, dim_t idx) {
         CASE_SUB_BYTE(u4);
         CASE_SUB_BYTE(u2);
         CASE_SUB_BYTE(u3);
+        CASE_SUB_BYTE(u5);
+        CASE_SUB_BYTE(s6);
         default: assert(!"bad data_type");
     }
 
@@ -112,6 +114,8 @@ ALWAYS_INLINE float load_float_value(
         CASE_SUB_BYTE(f4_e2m1);
         CASE_SUB_BYTE(u2);
         CASE_SUB_BYTE(u3);
+        CASE_SUB_BYTE(u5);
+        CASE_SUB_BYTE(s6);
         default: assert(!"bad data_type");
     }
 
@@ -145,6 +149,8 @@ ALWAYS_INLINE void store_float_value(
         case s4: store_subbyte<s4>(val, ptr, idx); break;
         case u4: store_subbyte<u4>(val, ptr, idx); break;
         case u3: store_subbyte<u3>(val, ptr, idx); break;
+        case u5: store_subbyte<u5>(val, ptr, idx); break;
+        case s6: store_subbyte<s6>(val, ptr, idx); break;
         case u2: store_subbyte<u2>(val, ptr, idx); break;
         default: assert(!"bad data_type");
     }

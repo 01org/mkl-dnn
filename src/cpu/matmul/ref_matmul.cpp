@@ -112,7 +112,8 @@ status_t ref_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
     // shared across the library instead of recomputing it per implementation.
     const bool wei_is_int
             = utils::one_of(weights_d.data_type(), data_type::s8, data_type::u8,
-                    data_type::s4, data_type::u4, data_type::u2, data_type::u3);
+                    data_type::s4, data_type::u4, data_type::u2, data_type::u3,
+                    data_type::u5, data_type::s6);
     // Low-precision floating-point weights (fp8/fp4) are decompressed whenever
     // weights scales or zero-points must be folded into the weights before the
     // multiply, e.g. the static_sbzp mode.

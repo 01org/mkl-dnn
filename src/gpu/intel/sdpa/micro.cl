@@ -147,7 +147,7 @@ inline void apply_dropout_s_tile(s_tile_type *tile, int tile_offset_r,
             : 0.f
 #else
 #if DROPOUT_VOLATILE_SCALE_WORKAROUND
-    // Xe-HPG only: volatile avoids an IGC miscompile but adds memory traffic.
+    // Before Xe-HPC: volatile avoids an IGC miscompile but adds memory traffic.
     volatile s_tile_type keep_tile;
 #else
     s_tile_type keep_tile;

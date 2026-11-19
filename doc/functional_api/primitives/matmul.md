@@ -346,8 +346,8 @@ boundaries. The concatenated size of the variable dimension is denoted
   `[num_groups, M, N]`. An empty group (\f$K_g = 0\f$) still writes its
   `[M, N]` block of the destination, which is all zeros.
 
-Grouped source, weights, and destination support only the default layout of
-the grouped memory format, with the variable dimension outermost.
+Grouped source, weights, and destination accept any layout of the grouped
+memory format.
 
 In MoE workloads, the variable dimension is the token dimension in both
 variants: `total_M` and `total_K` are the total number of tokens routed to all

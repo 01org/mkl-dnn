@@ -1,0 +1,7 @@
+# f32/bf16 <-> u5/s6 reorders. Every stride above 1 of the sub-byte side is a
+# multiple of 8 for u5 and of 4 for s6.
+--reset --dt=f32:u5,f32:s6,u5:f32,s6:f32 --stag=ab,ba --dtag=ab,ba 72x64
+--reset --dt=f32:u5,f32:s6,u5:f32,s6:f32 --stag=abc,acb --dtag=abc,acb 3x40x16
+--reset --dt=f32:u5,f32:s6,u5:f32,s6:f32 --stag=abcd,acdb --dtag=abcd,acdb 2x16x8x24
+--reset --dt=f32:u5,f32:s6,u5:f32,s6:f32 --stag=abc --dtag=abc 3x1x16
+--reset --dt=bf16:u5,bf16:s6,u5:bf16,s6:bf16 --stag=ab,ba --dtag=ab,ba 16x256

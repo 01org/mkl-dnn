@@ -84,6 +84,7 @@
 
 # u2 cases
 --batch=harness_reorder_int2
+--batch=harness_reorder_u5_s6
 
 # plain transpose cases
 --reset

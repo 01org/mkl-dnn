@@ -3,3 +3,4 @@
 --batch=harness_matmul_grouped_moe
 --batch=harness_matmul_grouped_decompression_u3
 --batch=harness_matmul_grouped_decompression_sbzp
+--batch=harness_matmul_grouped_decompression_u5_s6

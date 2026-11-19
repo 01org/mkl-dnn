@@ -1087,7 +1087,7 @@ status_t micro_bwd_t::pd_t::init_conf(const impl::engine_t *engine) {
     conf.require_stateless_addressing = has_large_buffers();
     conf.with_dS = with_dS();
     /* With k % 4 == 0 every dropout lane quad starts on a Philox block. */
-    conf.dropout_k_aligned = (desc()->keys() % 4 == 0);
+    conf.dropout_k_aligned = conf.dropout && (desc()->keys() % 4 == 0);
 
     const memory_desc_wrapper key_mdw(desc()->key_md());
     const memory_desc_wrapper val_mdw(desc()->val_md());

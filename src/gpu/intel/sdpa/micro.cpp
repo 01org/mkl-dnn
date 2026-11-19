@@ -1471,6 +1471,9 @@ status_t micro_bwd_params_t::get_kernel_ctx(
             gpu_utils::dev_getenv("SDPA_DROPOUT_PER_ELEMENT", false));
     kernel_ctx.define_int("DROPOUT_HOST_SCALARS", dropout_host_scalars);
 
+    // Preserve the Xe-HPG dropout scale-mask workaround.
+    kernel_ctx.define_int("DROPOUT_VOLATILE_SCALE_WORKAROUND", !arch_gte_hpc);
+
     micro::HWInformation hw_info;
     gemmstone::GEMMProblem problem_kq, problem_vs;
     micro::GEMMOptions opts_kq, opts_vs;

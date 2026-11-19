@@ -1610,8 +1610,7 @@ size_t get_logical_size(const_dnnl_memory_desc_t md) {
     }
 
     const auto dt = query_md_data_type(md);
-    const size_t dt_size = dnnl_data_type_size(dt);
     const size_t dt_bits = bits_dt(dt);
-    const size_t elems_in_byte = div_up(size_t(8), dt_bits);
-    return div_up(static_cast<size_t>(nelems) * dt_size, elems_in_byte);
+    if (dt_bits < 8) return div_up(static_cast<size_t>(nelems) * dt_bits, 8);
+    return static_cast<size_t>(nelems) * dnnl_data_type_size(dt);
 }

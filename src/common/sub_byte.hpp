@@ -65,11 +65,15 @@ using uint2_t = sub_byte_int_t<2, false>;
 using uint3_t = sub_byte_int_t<3, false>;
 using uint4_t = sub_byte_int_t<4, false>;
 using int4_t = sub_byte_int_t<4, true>;
+using uint5_t = sub_byte_int_t<5, false>;
+using int6_t = sub_byte_int_t<6, true>;
 
 static_assert(sizeof(uint2_t) == 1, "uint2_t must be 1 byte");
 static_assert(sizeof(uint3_t) == 1, "uint3_t must be 1 byte");
 static_assert(sizeof(uint4_t) == 1, "uint4_t must be 1 byte");
 static_assert(sizeof(int4_t) == 1, "int4_t must be 1 byte");
+static_assert(sizeof(uint5_t) == 1, "uint5_t must be 1 byte");
+static_assert(sizeof(int6_t) == 1, "int6_t must be 1 byte");
 
 // Returns the element width in bits for sub-byte data types and 0 otherwise
 constexpr int sub_byte_bits(data_type_t dt) {
@@ -78,12 +82,14 @@ constexpr int sub_byte_bits(data_type_t dt) {
             : (dt == data_type::s4 || dt == data_type::u4
                       || dt == data_type::f4_e2m1)
             ? 4
-            : 0;
+            : dt == data_type::u5 ? 5
+            : dt == data_type::s6 ? 6
+                                  : 0;
 }
 
 // Returns the number of elements in a storage unit, the smallest number of
 // bytes that holds whole elements: 8 / gcd(bits, 8), e.g., 8 u3 elements in 3
-// bytes
+// bytes, 8 u5 elements in 5 bytes and 4 s6 elements in 3 bytes
 constexpr int sub_byte_nelems(int bits) {
     return bits > 0 ? 8 / (bits & -bits) : 1;
 }

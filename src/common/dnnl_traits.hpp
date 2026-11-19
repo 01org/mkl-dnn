@@ -103,6 +103,14 @@ struct prec_traits_t<data_type::u3> {
     using type = uint3_t;
 };
 template <>
+struct prec_traits_t<data_type::u5> {
+    using type = uint5_t;
+};
+template <>
+struct prec_traits_t<data_type::s6> {
+    using type = int6_t;
+};
+template <>
 struct prec_traits_t<data_type::boolean> {
     using type = bool;
 };
@@ -166,6 +174,14 @@ struct data_traits_t<uint2_t> {
 template <>
 struct data_traits_t<uint3_t> {
     static constexpr data_type_t data_type = data_type::u3;
+};
+template <>
+struct data_traits_t<uint5_t> {
+    static constexpr data_type_t data_type = data_type::u5;
+};
+template <>
+struct data_traits_t<int6_t> {
+    static constexpr data_type_t data_type = data_type::s6;
 };
 template <>
 struct data_traits_t<bool> {

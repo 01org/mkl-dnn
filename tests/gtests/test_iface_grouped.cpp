@@ -534,16 +534,69 @@ TEST(iface_grouped_test_t, TestGroupedUnsupportedQuantMode) {
                 dnnl::error);
     }
 
-    // static_sbzp (WoQ weights) is not supported yet
+    // static_sbzp applies to weights only
     {
-        auto woq_src_md = memory::desc::grouped({M, K}, dt::f32, 0, ngroups);
+        primitive_attr attr;
+        attr.set_scales(DNNL_ARG_SRC, src_mask, {}, dt::f16, false, sbzp);
+        attr.set_scales(DNNL_ARG_WEIGHTS, wei_mask, {});
+        EXPECT_THROW(matmul::primitive_desc(eng, src_md, wei_md, dst_md, attr),
+                dnnl::error);
+    }
+}
+
+// Grouped matmul limits on static_sbzp weights. The supported configurations
+// are covered by benchdnn and the checks shared with the regular matmul by
+// TestScalesBeforeZeroPointsMatmul in test_iface_attr.cpp.
+TEST(iface_grouped_test_t, TestGroupedWeiStaticSbzp) {
+    engine eng = get_test_engine();
+
+    const int ngroups = 2;
+    const int M = 4, K = 64, N = 16;
+    const memory::dims groups = {32, 1};
+    const int wei_mask = (1 << 0) | (1 << 1) | (1 << 2);
+    const auto sbzp = quantization_mode::static_sbzp;
+
+    const auto src_md = [&](dt src_dt) {
+        return memory::desc::grouped({M, K}, src_dt, 0, ngroups);
+    };
+    const auto wei_md = [&](dt wei_dt) {
+        return memory::desc({ngroups, K, N}, wei_dt, memory::format_tag::abc);
+    };
+    const auto dst_md = memory::desc::grouped({M, N}, dt::f32, 0, ngroups);
+
+    struct case_t {
+        const char *name;
+        dt src_dt, wei_dt;
+        int zp_mask;
+    };
+    const case_t cases[] = {
+            {"integer src", dt::s8, dt::s8, wei_mask},
+            {"f8 wei", dt::f16, dt::f8_e4m3, wei_mask},
+            {"common zp for u3 wei", dt::f32, dt::u3, 0},
+    };
+
+    for (const auto &c : cases) {
+        SCOPED_TRACE(c.name);
+        if (unsupported_data_type(c.src_dt, eng)) continue;
         primitive_attr attr;
         attr.set_fpmath_mode(fpmath_mode::strict, true);
-        attr.set_scales(DNNL_ARG_WEIGHTS, wei_mask, {}, dt::f16, false, sbzp);
-        attr.set_zero_points(
-                DNNL_ARG_WEIGHTS, wei_mask, {}, dt::f16, false, sbzp);
-        EXPECT_THROW(
-                matmul::primitive_desc(eng, woq_src_md, wei_md, dst_md, attr),
+        attr.set_scales(
+                DNNL_ARG_WEIGHTS, wei_mask, groups, dt::f16, false, sbzp);
+        attr.set_zero_points(DNNL_ARG_WEIGHTS, c.zp_mask,
+                c.zp_mask ? groups : memory::dims {}, dt::f16, false, sbzp);
+        EXPECT_THROW(matmul::primitive_desc(eng, src_md(c.src_dt),
+                             wei_md(c.wei_dt), dst_md, attr),
+                dnnl::error);
+    }
+
+    // Dynamic quantization modes for weights scales
+    {
+        primitive_attr attr;
+        attr.set_fpmath_mode(fpmath_mode::strict, true);
+        attr.set_scales(DNNL_ARG_WEIGHTS, wei_mask, groups, dt::e8m0, false,
+                quantization_mode::dynamic_mx);
+        EXPECT_THROW(matmul::primitive_desc(eng, src_md(dt::f32),
+                             wei_md(dt::u4), dst_md, attr),
                 dnnl::error);
     }
 }

@@ -139,6 +139,30 @@ u3 as_u3(uchar data) {
 /*****************************/
 
 typedef struct {
+    uchar data;
+} u5;
+
+u5 as_u5(uchar data) {
+    u5 res;
+    res.data = data;
+    return res;
+}
+
+/*****************************/
+
+typedef struct {
+    uchar data;
+} s6;
+
+s6 as_s6(uchar data) {
+    s6 res;
+    res.data = data;
+    return res;
+}
+
+/*****************************/
+
+typedef struct {
     char invalid_data;
 } undef_data;
 

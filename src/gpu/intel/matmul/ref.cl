@@ -223,7 +223,7 @@ __kernel void ref_matmul(__global SRC_DATA_T *A, __global WEI_DATA_T *B,
 #endif
 #if WEI_DT_U2
             ACC_DATA_T w_raw = WEI_TO_REF(GET_QUARTER_BYTE(B, wei_off));
-#elif WEI_DT_U3
+#elif WEI_DT_U3 || WEI_DT_U5 || WEI_DT_S6
             ACC_DATA_T w_raw = WEI_TO_REF(GET_SUB_BYTE(B, wei_off));
 #elif WEI_DT_S4 || WEI_DT_U4 || WEI_DT_F4_E2M1
             ACC_DATA_T w_raw = WEI_TO_REF(GET_HALF_BYTE(B, wei_off));

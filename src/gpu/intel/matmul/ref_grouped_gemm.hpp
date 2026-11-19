@@ -100,16 +100,18 @@ struct ref_grouped_t : public primitive_t {
             const bool is_fp_wei = utils::one_of(
                     wei_type, f32, bf16, f16, f8_e5m2, f8_e4m3, f4_e2m1);
             const bool is_int_src = utils::one_of(src_type, u8, s8);
-            const bool is_int_wei = utils::one_of(wei_type, u8, s8, s4, u4, u3);
+            const bool is_int_wei
+                    = utils::one_of(wei_type, u8, s8, s4, u4, u3, u5, s6);
 
             // Supported: f32/bf16/f16 src + int wei (WOQ), int src + int wei but
-            // u3, fp src + fp wei
+            // u3/u5/s6, fp src + fp wei
             VDISPATCH_MATMUL(is_fp_src || is_int_src, VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_MATMUL(is_fp_wei || is_int_wei, VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_MATMUL(utils::one_of(dst_type, f32, bf16, f16),
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_MATMUL(
-                    IMPLICATION(is_int_src, is_int_wei && wei_type != u3),
+                    IMPLICATION(is_int_src,
+                            is_int_wei && !utils::one_of(wei_type, u3, u5, s6)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
             VDISPATCH_MATMUL(IMPLICATION(is_fp_src && is_int_wei,
                                      utils::one_of(src_type, f32, bf16, f16)),

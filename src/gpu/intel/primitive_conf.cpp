@@ -280,6 +280,8 @@ const char *get_type_name(data_type_t dt) {
         case data_type::u4: return "u4";
         case data_type::u2: return "u2";
         case data_type::u3: return "u3";
+        case data_type::u5: return "u5";
+        case data_type::s6: return "s6";
         case data_type::s32: return "int";
         case data_type::s64: return "long";
         default:
@@ -353,6 +355,14 @@ void def_data_type(
         case data_type::u3:
             kernel_ctx.add_option(
                     utils::format("-D%s_DATA_T=%s -D%s_DT_U3", str, name, str));
+            break;
+        case data_type::u5:
+            kernel_ctx.add_option(
+                    utils::format("-D%s_DATA_T=%s -D%s_DT_U5", str, name, str));
+            break;
+        case data_type::s6:
+            kernel_ctx.add_option(
+                    utils::format("-D%s_DATA_T=%s -D%s_DT_S6", str, name, str));
             break;
         case data_type::s32:
             kernel_ctx.add_option(

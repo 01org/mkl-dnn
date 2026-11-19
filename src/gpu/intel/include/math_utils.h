@@ -674,6 +674,15 @@ int __attribute__((overloadable)) cvt_u3_to_s32(u3 a) {
     return (int)(a.data & 0x7);
 }
 
+int __attribute__((overloadable)) cvt_u5_to_s32(u5 a) {
+    return (int)(a.data & 0x1f);
+}
+
+int __attribute__((overloadable)) cvt_s6_to_s32(s6 a) {
+    // Sign-extend the 6-bit two's complement value
+    return (int)((a.data & 0x3f) ^ 0x20) - 0x20;
+}
+
 #if MATH_UTILS_DECLARE_F4_E2M1
 
 uchar __attribute__((overloadable)) cvt_f32_to_f4_e2m1(float a) {
@@ -803,6 +812,14 @@ uchar __attribute__((overloadable)) get_sub_byte(
 
 u3 __attribute__((overloadable)) get_sub_byte(const __global u3 *x, off_t y) {
     return as_u3(get_sub_byte((__global const uchar *)x, y, 3));
+}
+
+u5 __attribute__((overloadable)) get_sub_byte(const __global u5 *x, off_t y) {
+    return as_u5(get_sub_byte((__global const uchar *)x, y, 5));
+}
+
+s6 __attribute__((overloadable)) get_sub_byte(const __global s6 *x, off_t y) {
+    return as_s6(get_sub_byte((__global const uchar *)x, y, 6));
 }
 
 #if MATH_UTILS_DECLARE_F4_E2M1

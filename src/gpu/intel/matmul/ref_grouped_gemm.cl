@@ -38,7 +38,7 @@
 // Supported:
 //  f32/f16/bf16
 // For 2Dx3D only:
-//  u8/s8 src, u8/s8/s4/u4/f8/f4 wei (incl. WOQ)
+//  u8/s8 src, u8/s8/s4/u4/f8/f4 wei (incl. WOQ), u3/u5/s6 wei with fp src
 //  row/col-wise, K-grouped or KxN-grouped (wei) scales & zero-points
 //  static_sbzp wei scales & zero-points (WOQ)
 //  common wei zero-point (u3 wei), incl. host-side scalar
@@ -160,7 +160,7 @@ __kernel void ref_grouped_gemm_matmul(__global const SRC_DATA_T *src,
 #else
             ACC_DATA_T s = TO_ACC(SRC_TO_REF(src[src_idx]) - src_zp);
 #endif
-#if WEI_DT_U3
+#if WEI_DT_U3 || WEI_DT_U5 || WEI_DT_S6
             ACC_DATA_T w
                     = TO_ACC(WEI_TO_REF(GET_SUB_BYTE(wei, wei_idx)) - wei_zp);
 #elif WEI_DT_S4 || WEI_DT_U4 || WEI_DT_F4_E2M1

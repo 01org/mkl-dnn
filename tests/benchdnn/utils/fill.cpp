@@ -125,6 +125,8 @@ const fill_cfg_t &get_perf_fill_cfg(dnnl_data_type_t dt) {
         CASE(dnnl_u4, 0, 15);
         CASE(dnnl_u2, 0, 3);
         CASE(dnnl_u3, 0, 7);
+        CASE(dnnl_u5, 0, 31);
+        CASE(dnnl_s6, -32, 31);
         default: {
             assert(!"bad data_type");
             SAFE_V(FAIL);
@@ -312,6 +314,10 @@ int fill_random_real_dense(dnn_mem_t &mem, dnn_mem_t &mem_ref, res_t *res,
                 return 3.f;
             } else if (round_dt == dnnl_u3) {
                 return 7.f;
+            } else if (round_dt == dnnl_u5) {
+                return 31.f;
+            } else if (round_dt == dnnl_s6) {
+                return -32.f;
             } else {
                 assert(!"unexpected data type");
             }

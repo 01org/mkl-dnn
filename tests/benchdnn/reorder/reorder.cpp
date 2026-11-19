@@ -229,6 +229,16 @@ void prb_t::skip_unimplemented(res_t *res) const {
         return;
     }
 
+    const bool is_u3_u5_s6 = sdt == dnnl_u3 || sdt == dnnl_u5 || sdt == dnnl_s6
+            || ddt == dnnl_u3 || ddt == dnnl_u5 || ddt == dnnl_s6;
+    if (is_gpu() && is_u3_u5_s6) {
+        BENCHDNN_PRINTF(
+                2, "%s", "[SKIP]: GPU doesn't support u3, u5 and s6 reorders.");
+        res->state = SKIPPED;
+        res->reason = reason_t::skip_not_supported;
+        return;
+    }
+
     // This condition supposed to be true only for GPU, however,
     // ref/simple reorders don't support all configurations with compensation,
     // thus, allow any unimplemented to fall into this category until it's

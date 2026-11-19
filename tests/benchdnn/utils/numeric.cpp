@@ -94,6 +94,14 @@ template <>
 struct prec_traits<dnnl_u3> {
     using type = dnnl::impl::uint3_t;
 };
+template <>
+struct prec_traits<dnnl_u5> {
+    using type = dnnl::impl::uint5_t;
+};
+template <>
+struct prec_traits<dnnl_s6> {
+    using type = dnnl::impl::int6_t;
+};
 #define CASE_ALL(dt) \
     switch (dt) { \
         CASE(dnnl_f4_e2m1); \
@@ -111,6 +119,8 @@ struct prec_traits<dnnl_u3> {
         CASE(dnnl_u4); \
         CASE(dnnl_u2); \
         CASE(dnnl_u3); \
+        CASE(dnnl_u5); \
+        CASE(dnnl_s6); \
         default: assert(!"bad data_type"); SAFE_V(FAIL); \
     }
 
@@ -185,7 +195,9 @@ bool is_integral_dt(dnnl_data_type_t dt) {
         case dnnl_s4:
         case dnnl_u4:
         case dnnl_u2:
-        case dnnl_u3: return true;
+        case dnnl_u3:
+        case dnnl_u5:
+        case dnnl_s6: return true;
         case dnnl_f64:
         case dnnl_f32:
         case dnnl_bf16:
@@ -239,7 +251,9 @@ float round_to_nearest_representable_templ(float value) {
         case dnnl_s4:
         case dnnl_u4:
         case dnnl_u2:
-        case dnnl_u3: value = maybe_saturate_templ<dt>(value); break;
+        case dnnl_u3:
+        case dnnl_u5:
+        case dnnl_s6: value = maybe_saturate_templ<dt>(value); break;
         default: SAFE_V(FAIL);
     }
 
@@ -279,6 +293,8 @@ size_t bits_dt(dnnl_data_type_t dt) {
         case dnnl_u4: return 4;
         case dnnl_u2: return 2;
         case dnnl_u3: return 3;
+        case dnnl_u5: return 5;
+        case dnnl_s6: return 6;
         case dnnl_boolean: return 1;
         default: assert(!"unsupported data type"); SAFE_V(FAIL);
     }
@@ -318,6 +334,8 @@ float get_element(dnnl_data_type_t dt, int64_t idx, void *ptr) {
         CASE_SUB_BYTE(dnnl_f4_e2m1);
         CASE_SUB_BYTE(dnnl_u2);
         CASE_SUB_BYTE(dnnl_u3);
+        CASE_SUB_BYTE(dnnl_u5);
+        CASE_SUB_BYTE(dnnl_s6);
         default: assert(!"bad data type");
     }
 #undef CASE_SUB_BYTE
@@ -353,6 +371,8 @@ void set_element(dnnl_data_type_t dt, int64_t idx, void *ptr, float value) {
         CASE_SUB_BYTE(dnnl_f4_e2m1);
         CASE_SUB_BYTE(dnnl_u2);
         CASE_SUB_BYTE(dnnl_u3);
+        CASE_SUB_BYTE(dnnl_u5);
+        CASE_SUB_BYTE(dnnl_s6);
         default: assert(!"bad data type");
     }
 #undef CASE_SUB_BYTE

@@ -51,6 +51,8 @@ REG(s4, -8, 7);
 REG(u4, 0, 15);
 REG(u2, 0, 3);
 REG(u3, 0, 7);
+REG(u5, 0, 31);
+REG(s6, -32, 31);
 REG(e8m0, 0, int_max_exact);
 
 #undef REG
@@ -72,6 +74,8 @@ const dt_conf_t *dt2cfg(dnnl_data_type_t dt) {
     CASE(u4);
     CASE(u2);
     CASE(u3);
+    CASE(u5);
+    CASE(s6);
     CASE(e8m0);
 #undef CASE
     SAFE_V(FAIL);
@@ -95,6 +99,8 @@ dnnl_data_type_t cfg2dt(const dt_conf_t *cfg) {
     CASE(u4);
     CASE(u2);
     CASE(u3);
+    CASE(u5);
+    CASE(s6);
 #undef CASE
     SAFE_V(FAIL);
     return dnnl_f32;

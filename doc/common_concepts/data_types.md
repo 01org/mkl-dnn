@@ -24,6 +24,8 @@ in comparison to `f32`.
 | f4\_e2m1  | [MX standard 4-bit floating-point](https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf) with 2 exponent and 1 mantissa bits                           |
 | u2        | unsigned 2-bit integer                                                                                                                                                           |
 | u3        | unsigned 3-bit integer. Flat LSB-first bit-packing is used with value i at bits [3i:3i+2], 8 values per 3 bytes                                     |
+| u5        | unsigned 5-bit integer. Flat LSB-first bit-packing is used with value i at bits [5i:5i+4], 8 values per 5 bytes                                     |
+| s6        | signed 6-bit integer in two's complement. Flat LSB-first bit-packing is used with value i at bits [6i:6i+5], 4 values per 3 bytes                 |
 
 ## Inference and Training
 
@@ -42,12 +44,14 @@ oneDNN supports training and inference with the following data types:
 | s4        | `+`(2)    |          |
 | u4        | `+`(2)    |          |
 | u3        | `+`(2)    |          |
+| u5        | `+`(2)    |          |
+| s6        | `+`(2)    |          |
 | u2        | `+`(2)    |          |
 
 Footnotes:
 1. `f64` support is limited to matmul, convolution, reorder, layer normalization, and
    pooling primitives on Intel GPUs.
-2. `s4`/`u4`/`u2`/`u3` data types are only supported as a storage data type for weights argument
+2. `s4`/`u4`/`u2`/`u3`/`u5`/`s6` data types are only supported as a storage data type for weights argument
    in case of weight-only quantization. For more details, refer to
    [Matmul Tutorial: weight-only quantization](@ref matmul_with_weight_only_quantization_cpp).
 3. `fp8` data type includes `f8_e5m2` and `f8_e4m3`.

@@ -955,6 +955,10 @@ struct memory : public handle<dnnl_memory_t> {
         u2 = dnnl_u2,
         /// 3-bit unsigned integer.
         u3 = dnnl_u3,
+        /// 5-bit unsigned integer.
+        u5 = dnnl_u5,
+        /// 6-bit signed integer.
+        s6 = dnnl_s6,
     };
 
     /// Returns size of data type in bytes.

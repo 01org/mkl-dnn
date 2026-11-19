@@ -116,6 +116,10 @@ typedef enum {
     dnnl_u2 = 17,
     /// 3-bit unsigned integer.
     dnnl_u3 = 18,
+    /// 5-bit unsigned integer.
+    dnnl_u5 = 19,
+    /// 6-bit signed integer.
+    dnnl_s6 = 20,
 
     // Max value to prevent UB for internal-use-only values.
     dnnl_data_type_max = 0x7fff,

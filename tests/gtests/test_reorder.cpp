@@ -415,4 +415,69 @@ GPU_INSTANTIATE_TEST_SUITE_P(PaddedWeights, reorder_simple_test_t_f32_f32,
         ::testing::Values(cfg_f32 {fmt::oihw, fmt::IOhw16i16o, {17, 23, 2, 1}},
                 cfg_f32 {fmt::goihw, fmt::gOIhw16o16i, {2, 17, 23, 1, 2}}));
 
+// u5 and s6 pack contiguously from the least significant bit: a transposed f32
+// source packs into golden bytes and unpacks back, also for a partial unit
+TEST(reorder_sub_byte_test, TestReorderU5S6) {
+    SKIP_IF(get_test_engine_kind() == engine::kind::gpu,
+            "u5 and s6 reorders are CPU only");
+    using dt = memory::data_type;
+    engine eng = get_test_engine();
+    stream strm(eng);
+
+    struct case_t {
+        dt data_type;
+        std::vector<float> vals;
+        std::vector<uint8_t> bytes;
+    };
+    const std::vector<case_t> cases = {
+            {dt::u5, {3, 7, 11, 15, 19, 23, 27, 31},
+                    {0xE3, 0xAC, 0x37, 0xEF, 0xFE}},
+            {dt::s6, {-32, -1, 31, 5}, {0xE0, 0xFF, 0x15}},
+    };
+
+    for (const auto &c : cases) {
+        const memory::dim n = static_cast<memory::dim>(c.vals.size());
+        // Two rows with the same values, the f32 source is column-major
+        memory f32_mem({{2, n}, dt::f32, fmt::ba}, eng);
+        memory sub_mem({{2, n}, c.data_type, fmt::ab}, eng);
+        float *f32_ptr = f32_mem.map_data<float>();
+        for (memory::dim i = 0; i < n; i++)
+            f32_ptr[2 * i] = f32_ptr[2 * i + 1] = c.vals[i];
+        f32_mem.unmap_data(f32_ptr);
+        reorder(f32_mem, sub_mem).execute(strm, f32_mem, sub_mem);
+        strm.wait();
+
+        const uint8_t *sub_ptr = sub_mem.map_data<uint8_t>();
+        const size_t row_size = c.bytes.size();
+        for (size_t b = 0; b < 2 * row_size; b++)
+            ASSERT_EQ(sub_ptr[b], c.bytes[b % row_size]) << "byte " << b;
+        sub_mem.unmap_data(const_cast<uint8_t *>(sub_ptr));
+
+        memory back_mem({{2, n}, dt::f32, fmt::ba}, eng);
+        reorder(sub_mem, back_mem).execute(strm, sub_mem, back_mem);
+        // A partial storage unit of 3 elements
+        memory part_f32_mem({{1, 3}, dt::f32, fmt::ab}, eng);
+        memory part_sub_mem({{1, 3}, c.data_type, fmt::ab}, eng);
+        memory part_back_mem({{1, 3}, dt::f32, fmt::ab}, eng);
+        float *part_ptr = part_f32_mem.map_data<float>();
+        for (int i = 0; i < 3; i++)
+            part_ptr[i] = c.vals[i];
+        part_f32_mem.unmap_data(part_ptr);
+        reorder(part_f32_mem, part_sub_mem)
+                .execute(strm, part_f32_mem, part_sub_mem);
+        reorder(part_sub_mem, part_back_mem)
+                .execute(strm, part_sub_mem, part_back_mem);
+        strm.wait();
+
+        const float *back_ptr = back_mem.map_data<float>();
+        for (memory::dim i = 0; i < 2 * n; i++)
+            ASSERT_EQ(back_ptr[i], c.vals[i / 2]) << "element " << i;
+        back_mem.unmap_data(const_cast<float *>(back_ptr));
+        const float *part_back_ptr = part_back_mem.map_data<float>();
+        for (int i = 0; i < 3; i++)
+            ASSERT_EQ(part_back_ptr[i], c.vals[i]) << "element " << i;
+        part_back_mem.unmap_data(const_cast<float *>(part_back_ptr));
+    }
+}
+
 } // namespace dnnl

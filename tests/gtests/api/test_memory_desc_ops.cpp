@@ -186,6 +186,59 @@ TEST(memory_desc_properties_test, TestMemoryDescDimsU3) {
     }, true, dnnl_invalid_arguments);
 }
 
+TEST(memory_desc_properties_test, TestMemoryDescSizeU5S6) {
+    using dt = memory::data_type;
+
+    // u5 packs 8 values per 5 bytes, s6 packs 4 values per 3 bytes
+    const std::vector<std::tuple<dt, size_t, size_t>> types
+            = {{dt::u5, 8, 5}, {dt::s6, 4, 3}};
+    const std::vector<memory::dims> shapes = {{10, 256}, {1, 8}, {1, 9}, {1, 1}};
+
+    for (const auto &t : types) {
+        const auto data_type = std::get<0>(t);
+        const size_t unit_nelems = std::get<1>(t);
+        const size_t unit_size = std::get<2>(t);
+        for (const auto &dims : shapes) {
+            const size_t nelems = static_cast<size_t>(dims[0]) * dims[1];
+            const size_t ref_size
+                    = (nelems + unit_nelems - 1) / unit_nelems * unit_size;
+            auto md = memory::desc(dims, data_type, fmt::ab);
+            ASSERT_EQ(md.get_size(), ref_size)
+                    << "dense size mismatch for dt="
+                    << static_cast<int>(data_type) << " nelems=" << nelems;
+        }
+
+#if DNNL_EXPERIMENTAL_GROUPED_MEMORY
+        const size_t nelems = 10 * 256;
+        auto md = memory::desc::grouped({10, 256}, data_type, 0, 3);
+        ASSERT_EQ(md.get_size(0), nelems / unit_nelems * unit_size)
+                << "grouped size(0) mismatch for dt="
+                << static_cast<int>(data_type);
+#endif
+    }
+}
+
+TEST(memory_desc_properties_test, TestMemoryDescDimsU5S6) {
+    using dt = memory::data_type;
+
+    // The packed axis must be a multiple of 8 for u5 and of 4 for s6
+    EXPECT_NO_THROW(memory::desc({10, 256}, dt::u5, fmt::ab));
+    EXPECT_NO_THROW(memory::desc({256, 10}, dt::u5, fmt::ba));
+    EXPECT_NO_THROW(memory::desc({7, 32, 64}, dt::u5, fmt::abc));
+    EXPECT_NO_THROW(memory::desc({10, 12}, dt::s6, fmt::ab));
+    EXPECT_NO_THROW(memory::desc({12, 10}, dt::s6, fmt::ba));
+
+    catch_expected_failures([&]() { memory::desc({10, 20}, dt::u5, fmt::ab); },
+            true, dnnl_invalid_arguments);
+    catch_expected_failures([&]() { memory::desc({20, 36}, dt::u5, fmt::ba); },
+            true, dnnl_invalid_arguments);
+    catch_expected_failures([&]() { memory::desc({10, 6}, dt::s6, fmt::ab); },
+            true, dnnl_invalid_arguments);
+    catch_expected_failures([&]() {
+        memory::desc({1, 32, 66}, dt::s6, fmt::abc);
+    }, true, dnnl_invalid_arguments);
+}
+
 TEST(memory_desc_properties_test, TestOOBTensorDimensions) {
     using dt = memory::data_type;
 

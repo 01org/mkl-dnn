@@ -21,7 +21,7 @@
 
 #include "common/c_types_map.hpp"
 #include "common/dnnl_traits.hpp"
-#include "common/nibble.hpp"
+#include "common/sub_byte.hpp"
 #include "common/type_helpers.hpp"
 
 #include "cpu/simple_q10n.hpp"
@@ -33,14 +33,19 @@ namespace io {
 
 namespace {
 template <data_type_t dt>
+ALWAYS_INLINE typename prec_traits_t<dt>::type load_subbyte(
+        const void *ptr, dim_t idx) {
+    using type_ = typename prec_traits_t<dt>::type;
+    return type_(sub_byte_get<sub_byte_bits(dt)>(
+            static_cast<const uint8_t *>(ptr), idx));
+}
+
+template <data_type_t dt>
 ALWAYS_INLINE void store_subbyte(float val, void *ptr, dim_t idx) {
-    using _nibble_type = typename prec_traits_t<dt>::nibble_type;
-    auto *_ptr = reinterpret_cast<_nibble_type *>(ptr);
-    _nibble_type _nibble = _ptr[idx / _nibble_type::nelems()];
-    using _type = typename prec_traits_t<dt>::type;
-    _type _val(cpu::q10n::saturate_and_round<_type>(val));
-    _nibble.set(_val.raw_bits_, idx % _nibble_type::nelems());
-    _ptr[idx / _nibble_type::nelems()] = _nibble;
+    using type_ = typename prec_traits_t<dt>::type;
+    const type_ val_(cpu::q10n::saturate_and_round<type_>(val));
+    sub_byte_set<sub_byte_bits(dt)>(
+            static_cast<uint8_t *>(ptr), idx, val_.raw_bits_);
 }
 } // namespace
 
@@ -52,38 +57,22 @@ ALWAYS_INLINE int load_int_value(data_type_t dt, const void *ptr, dim_t idx) {
                 reinterpret_cast<const typename prec_traits_t<dt>::type *>( \
                         ptr)[idx]);
 
+#define CASE_SUB_BYTE(dt) \
+    case dt: return static_cast<int>(load_subbyte<dt>(ptr, idx));
+
     using namespace data_type;
     switch (dt) {
         CASE(s32);
         CASE(s8);
         CASE(u8);
-        case s4: {
-            const nibble2_t nibble_pair(
-                    reinterpret_cast<const uint8_t *>(ptr)[idx / 2]);
-            int4_t val(nibble_pair.get(idx % 2));
-            return static_cast<int>(val);
-        }
-        case u4: {
-            const nibble2_t nibble_pair(
-                    reinterpret_cast<const uint8_t *>(ptr)[idx / 2]);
-            uint4_t val(nibble_pair.get(idx % 2));
-            return static_cast<int>(val);
-        }
-        case u2: {
-            const nibble4_t nibble_quartet(
-                    reinterpret_cast<const uint8_t *>(ptr)[idx / 4]);
-            uint2_t val(nibble_quartet.get(idx % 4));
-            return static_cast<int>(val);
-        }
-        case u3: {
-            const nibble8_t nibble_octet
-                    = reinterpret_cast<const nibble8_t *>(ptr)[idx / 8];
-            uint3_t val(nibble_octet.get(idx % 8));
-            return static_cast<int>(val);
-        }
+        CASE_SUB_BYTE(s4);
+        CASE_SUB_BYTE(u4);
+        CASE_SUB_BYTE(u2);
+        CASE_SUB_BYTE(u3);
         default: assert(!"bad data_type");
     }
 
+#undef CASE_SUB_BYTE
 #undef CASE
     return INT_MAX;
 }
@@ -104,6 +93,8 @@ ALWAYS_INLINE float load_float_value(
         return static_cast<float>( \
                 reinterpret_cast<const typename prec_traits_t<dt>::type *>( \
                         ptr)[idx]);
+#define CASE_SUB_BYTE(dt) \
+    case dt: return static_cast<float>(load_subbyte<dt>(ptr, idx));
 
     using namespace data_type;
     switch (dt) {
@@ -116,39 +107,15 @@ ALWAYS_INLINE float load_float_value(
         CASE(s8);
         CASE(u8);
         CASE(e8m0);
-        case s4: {
-            const nibble2_t nibble_pair(
-                    static_cast<const uint8_t *>(ptr)[idx / 2]);
-            int4_t val(nibble_pair.get(idx % 2));
-            return static_cast<float>(val);
-        }
-        case u4: {
-            const nibble2_t nibble_pair(
-                    static_cast<const uint8_t *>(ptr)[idx / 2]);
-            uint4_t val(nibble_pair.get(idx % 2));
-            return static_cast<float>(val);
-        }
-        case u3: {
-            const nibble8_t nibble_octet
-                    = reinterpret_cast<const nibble8_t *>(ptr)[idx / 8];
-            uint3_t val(nibble_octet.get(idx % 8));
-            return static_cast<float>(val);
-        }
-        case f4_e2m1: {
-            const nibble2_t nibble_pair
-                    = reinterpret_cast<const nibble2_t *>(ptr)[idx / 2];
-            float4_e2m1_t val(nibble_pair.get(idx % 2), true);
-            return static_cast<float>(val);
-        }
-        case u2: {
-            const nibble4_t nibble_quartet(
-                    static_cast<const uint8_t *>(ptr)[idx / 4]);
-            uint2_t val(nibble_quartet.get(idx % 4));
-            return static_cast<float>(val);
-        }
+        CASE_SUB_BYTE(s4);
+        CASE_SUB_BYTE(u4);
+        CASE_SUB_BYTE(f4_e2m1);
+        CASE_SUB_BYTE(u2);
+        CASE_SUB_BYTE(u3);
         default: assert(!"bad data_type");
     }
 
+#undef CASE_SUB_BYTE
 #undef CASE
     return NAN;
 }

@@ -18,10 +18,9 @@
 #include "gtest/gtest.h"
 
 #include "src/common/float4.hpp"
-#include "src/common/int3.hpp"
-#include "src/common/int4.hpp"
 #include "src/common/nibble.hpp"
 #include "src/common/nstl.hpp"
+#include "src/common/sub_byte.hpp"
 #include "src/common/type_helpers.hpp"
 
 namespace dnnl {
@@ -123,16 +122,29 @@ TEST(test_type_helpers, is_integral_dt) {
         EXPECT_FALSE(impl::types::is_integral_dt(dt)) << dt;
 }
 
-TEST(test_nibble_layout, nibble8) {
-    impl::nibble8_t octet {};
-    // build 111 110 101 100 011 010 001 000
-    for (int i = 0; i < impl::nibble8_t::nelems(); i++)
-        octet.set(static_cast<uint8_t>(i), i);
+// Packs `vals` with sub_byte_set, checks the bytes and that every element
+// reads back, then rewrites the middle element and checks its neighbors
+template <int bits>
+void test_sub_byte_layout(
+        const std::vector<uint8_t> &vals, const std::vector<uint8_t> &bytes) {
+    ASSERT_EQ(vals.size() % impl::sub_byte_nelems(bits), 0u);
+    std::vector<uint8_t> buf(bytes.size(), 0xff);
+    for (size_t i = 0; i < vals.size(); i++)
+        impl::sub_byte_set<bits>(buf.data(), i, vals[i]);
+    EXPECT_EQ(buf, bytes);
+    for (size_t i = 0; i < vals.size(); i++)
+        EXPECT_EQ(impl::sub_byte_get<bits>(buf.data(), i), vals[i]) << i;
 
-    const auto *bytes = reinterpret_cast<const uint8_t *>(&octet);
-    EXPECT_EQ(bytes[0], 0x88); // bits 0-7, expected 10 001 000
-    EXPECT_EQ(bytes[1], 0xC6); // bits 8-15, expected 1 100 011 0
-    EXPECT_EQ(bytes[2], 0xFA); // bits 16-23, expected 111 110 10
+    const size_t mid = vals.size() / 2;
+    impl::sub_byte_set<bits>(buf.data(), mid, 0);
+    for (size_t i = 0; i < vals.size(); i++)
+        EXPECT_EQ(impl::sub_byte_get<bits>(buf.data(), i), i == mid ? 0 : vals[i])
+                << i;
+}
+
+TEST(test_sub_byte_layout, u3) {
+    // 111 110 101 100 011 010 001 000
+    test_sub_byte_layout<3>({0, 1, 2, 3, 4, 5, 6, 7}, {0x88, 0xC6, 0xFA});
 }
 
 } // namespace dnnl

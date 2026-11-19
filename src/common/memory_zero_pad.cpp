@@ -361,14 +361,9 @@ status_t typed_zero_pad_sub_byte_entry(
 static status_t zero_pad(const memory_t *memory, const exec_ctx_t &ctx) {
     memory_desc_wrapper mdw(memory->md());
     const auto dt = mdw.data_type();
+    if (sub_byte_bits(dt) > 0)
+        return typed_zero_pad_sub_byte_entry(memory, ctx, sub_byte_bits(dt));
     switch (dt) {
-        case f4_e2m1:
-        case s4:
-        case u4:
-        case u3:
-        case u2:
-            return typed_zero_pad_sub_byte_entry(
-                    memory, ctx, types::data_type_bits(dt));
         case f16:
         case bf16:
         case e8m0:

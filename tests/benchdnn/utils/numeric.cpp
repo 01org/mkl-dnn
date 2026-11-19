@@ -18,8 +18,8 @@
 #include "src/common/float16.hpp"
 #include "src/common/float4.hpp"
 #include "src/common/float8.hpp"
-#include "src/common/nibble.hpp"
 #include "src/common/nstl.hpp"
+#include "src/common/sub_byte.hpp"
 
 #include "common.hpp"
 
@@ -294,6 +294,12 @@ float get_element(dnnl_data_type_t dt, int64_t idx, void *ptr) {
     float elem = 0.f;
 #define CASE(dt) \
     case dt: elem = static_cast<prec_traits<dt>::type *>(ptr)[idx]; break;
+#define CASE_SUB_BYTE(dt) \
+    case dt: \
+        elem = prec_traits<dt>::type( \
+                dnnl::impl::sub_byte_get<dnnl::impl::sub_byte_bits(dt)>( \
+                        static_cast<const uint8_t *>(ptr), idx)); \
+        break;
 
     switch (dt) {
         CASE(dnnl_s8);
@@ -307,32 +313,14 @@ float get_element(dnnl_data_type_t dt, int64_t idx, void *ptr) {
         CASE(dnnl_f8_e5m2);
         CASE(dnnl_f8_e4m3);
         case dnnl_f64: elem = static_cast<double *>(ptr)[idx]; break;
-        case dnnl_s4: {
-            dnnl::impl::nibble2_t nibble_pair(
-                    reinterpret_cast<uint8_t *>(ptr)[idx / 2]);
-            elem = dnnl::impl::int4_t(nibble_pair.get(idx % 2));
-            break;
-        }
-        case dnnl_u4: {
-            dnnl::impl::nibble2_t nibble_pair(
-                    reinterpret_cast<uint8_t *>(ptr)[idx / 2]);
-            elem = dnnl::impl::uint4_t(nibble_pair.get(idx % 2));
-            break;
-        }
-        case dnnl_f4_e2m1: {
-            dnnl::impl::nibble2_t nibble_pair(
-                    reinterpret_cast<uint8_t *>(ptr)[idx / 2]);
-            elem = dnnl::impl::float4_e2m1_t(nibble_pair.get(idx % 2));
-            break;
-        }
-        case dnnl_u3: {
-            const auto nibble_octet
-                    = reinterpret_cast<dnnl::impl::nibble8_t *>(ptr)[idx / 8];
-            elem = dnnl::impl::uint3_t(nibble_octet.get(idx % 8));
-            break;
-        }
+        CASE_SUB_BYTE(dnnl_s4);
+        CASE_SUB_BYTE(dnnl_u4);
+        CASE_SUB_BYTE(dnnl_f4_e2m1);
+        CASE_SUB_BYTE(dnnl_u2);
+        CASE_SUB_BYTE(dnnl_u3);
         default: assert(!"bad data type");
     }
+#undef CASE_SUB_BYTE
 #undef CASE
 
     return elem;
@@ -341,6 +329,12 @@ float get_element(dnnl_data_type_t dt, int64_t idx, void *ptr) {
 void set_element(dnnl_data_type_t dt, int64_t idx, void *ptr, float value) {
 #define CASE(dt) \
     case dt: static_cast<prec_traits<dt>::type *>(ptr)[idx] = value; break;
+#define CASE_SUB_BYTE(dt) \
+    case dt: \
+        dnnl::impl::sub_byte_set<dnnl::impl::sub_byte_bits(dt)>( \
+                static_cast<uint8_t *>(ptr), idx, \
+                prec_traits<dt>::type(value).raw_bits_); \
+        break;
 
     switch (dt) {
         CASE(dnnl_s8);
@@ -354,31 +348,13 @@ void set_element(dnnl_data_type_t dt, int64_t idx, void *ptr, float value) {
         CASE(dnnl_f8_e5m2);
         CASE(dnnl_f8_e4m3);
         case dnnl_f64: ((double *)ptr)[idx] = value; break;
-        case dnnl_s4: {
-            auto dst_val = ((dnnl::impl::nibble2_t *)ptr)[idx / 2];
-            dst_val.set(dnnl::impl::int4_t(value).raw_bits_, idx % 2);
-            ((dnnl::impl::nibble2_t *)ptr)[idx / 2] = dst_val;
-            break;
-        }
-        case dnnl_u4: {
-            auto dst_val = ((dnnl::impl::nibble2_t *)ptr)[idx / 2];
-            dst_val.set(dnnl::impl::uint4_t(value).raw_bits_, idx % 2);
-            ((dnnl::impl::nibble2_t *)ptr)[idx / 2] = dst_val;
-            break;
-        }
-        case dnnl_f4_e2m1: {
-            auto dst_val = ((dnnl::impl::nibble2_t *)ptr)[idx / 2];
-            dst_val.set(dnnl::impl::float4_e2m1_t(value).raw_bits_, idx % 2);
-            ((dnnl::impl::nibble2_t *)ptr)[idx / 2] = dst_val;
-            break;
-        }
-        case dnnl_u3: {
-            auto dst_val = ((dnnl::impl::nibble8_t *)ptr)[idx / 8];
-            dst_val.set(dnnl::impl::uint3_t(value).raw_bits_, idx % 8);
-            ((dnnl::impl::nibble8_t *)ptr)[idx / 8] = dst_val;
-            break;
-        }
+        CASE_SUB_BYTE(dnnl_s4);
+        CASE_SUB_BYTE(dnnl_u4);
+        CASE_SUB_BYTE(dnnl_f4_e2m1);
+        CASE_SUB_BYTE(dnnl_u2);
+        CASE_SUB_BYTE(dnnl_u3);
         default: assert(!"bad data type");
     }
+#undef CASE_SUB_BYTE
 #undef CASE
 }

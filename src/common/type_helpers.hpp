@@ -32,6 +32,7 @@
 #include "nstl.hpp"
 #include "opdesc.hpp"
 #include "sdpa_types.hpp"
+#include "sub_byte.hpp"
 #include "utils.hpp"
 #include "verbose.hpp"
 
@@ -122,6 +123,9 @@ inline size_t data_type_size(data_type_t data_type) {
 inline int data_type_bits(data_type_t data_type) {
     using namespace data_type;
 
+    const int sub_bits = sub_byte_bits(data_type);
+    if (sub_bits > 0) return sub_bits;
+
     switch ((int)data_type) {
         case s64:
         case f64: return 64;
@@ -135,54 +139,27 @@ inline int data_type_bits(data_type_t data_type) {
         case f8_e4m3:
         case s8:
         case u8: return 8;
-        case f4_e2m1:
-        case s4:
-        case u4: return 4;
-        case u3: return 3;
-        case u2: return 2;
         case boolean: return 1;
         default: assert(!"unsupported data type"); return 0;
     }
 }
 
 inline size_t elements_to_bytes(data_type_t data_type, size_t count) {
-    using namespace data_type;
-    switch ((int)data_type) {
-        // sub-bytes data types handling
-        case f4_e2m1:
-        case s4:
-        case u4:
-        case u2:
-        case u3: {
-            constexpr size_t byte = 8;
-            const size_t dt_bits = data_type_bits(data_type);
-
-            // number of bits holding whole number of values,
-            // that ends on byte boundary (e.g., 8 for u2/u4 and 24 for u3)
-            size_t storage_unit_bits = byte;
-            while (storage_unit_bits % dt_bits != 0)
-                storage_unit_bits += byte;
-
-            return utils::rnd_up(count * dt_bits, storage_unit_bits) / 8;
-        }
-        // Note: boolean is 1 bit in data_type_bits(),
-        // but is stored as a whole byte, so goes to default
-        default: return data_type_size(data_type) * count;
-    }
+    // Sub-byte data types occupy whole storage units, e.g., 3 bytes per 8 u3
+    // values; boolean is 1 bit in data_type_bits() but takes a whole byte
+    const int bits = sub_byte_bits(data_type);
+    if (bits > 0)
+        return utils::rnd_up(count, (size_t)sub_byte_nelems(bits)) * bits / 8;
+    return data_type_size(data_type) * count;
 }
 
 inline size_t bytes_to_elements(data_type_t data_type, size_t bytes) {
-    using namespace data_type;
-    switch ((int)data_type) {
-        case f4_e2m1:
-        case s4:
-        case u4:
-        case u2:
-        case u3:
-            assert(bytes * 8 % data_type_bits(data_type) == 0);
-            return bytes * 8 / data_type_bits(data_type);
-        default: return utils::div_up(bytes, data_type_size(data_type));
+    const int bits = sub_byte_bits(data_type);
+    if (bits > 0) {
+        assert(bytes * 8 % bits == 0);
+        return bytes * 8 / bits;
     }
+    return utils::div_up(bytes, data_type_size(data_type));
 }
 
 template <typename T>

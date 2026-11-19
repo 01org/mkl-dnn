@@ -18,13 +18,13 @@
 #include "cpu/x64/zen64/reorder/zen_reorder.hpp"
 
 #include "common/c_types_map.hpp"
-#include "common/int4.hpp"
 #include "common/memory_desc.hpp"
 #include "common/memory_desc_wrapper.hpp"
 #include "common/memory_tracking.hpp"
 #include "common/nibble.hpp"
 #include "common/primitive_desc.hpp"
 #include "common/primitive_exec_types.hpp"
+#include "common/sub_byte.hpp"
 #include "common/type_helpers.hpp"
 #include "common/utils.hpp"
 

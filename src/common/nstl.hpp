@@ -29,10 +29,8 @@
 #include "float16.hpp"
 #include "float4.hpp"
 #include "float8.hpp"
-#include "int2.hpp"
-#include "int3.hpp"
-#include "int4.hpp"
 #include "internal_defs.hpp"
+#include "sub_byte.hpp"
 #include "z_magic.hpp"
 
 namespace dnnl {
@@ -219,48 +217,20 @@ struct numeric_limits<float16_t> {
     }
 };
 
-template <>
-struct numeric_limits<uint4_t> {
-    static constexpr uint4_t lowest() { return uint4_t(0); }
-    static constexpr uint4_t min() { return lowest(); }
-    static constexpr uint4_t max() { return uint4_t(15); }
+template <int bits, bool is_signed>
+struct numeric_limits<sub_byte_int_t<bits, is_signed>> {
+    using type = sub_byte_int_t<bits, is_signed>;
+    static constexpr type lowest() {
+        return type(is_signed ? -(1 << (bits - 1)) : 0);
+    }
+    static constexpr type min() { return lowest(); }
+    static constexpr type max() {
+        return type(is_signed ? (1 << (bits - 1)) - 1 : (1 << bits) - 1);
+    }
 
-    static constexpr int digits = 4;
+    static constexpr int digits = bits;
 
-    static constexpr uint4_t epsilon() { return uint4_t(0); }
-};
-
-template <>
-struct numeric_limits<int4_t> {
-    static constexpr int4_t lowest() { return int4_t(-8); }
-    static constexpr int4_t min() { return lowest(); }
-    static constexpr int4_t max() { return int4_t(7); }
-
-    static constexpr int digits = 4;
-
-    static constexpr int4_t epsilon() { return int4_t(0); }
-};
-
-template <>
-struct numeric_limits<uint2_t> {
-    static constexpr uint2_t lowest() { return uint2_t(0); }
-    static constexpr uint2_t min() { return lowest(); }
-    static constexpr uint2_t max() { return uint2_t(3); }
-
-    static constexpr int digits = 2;
-
-    static constexpr uint2_t epsilon() { return uint2_t(0); }
-};
-
-template <>
-struct numeric_limits<uint3_t> {
-    static constexpr uint3_t lowest() { return uint3_t(0); }
-    static constexpr uint3_t min() { return lowest(); }
-    static constexpr uint3_t max() { return uint3_t(7); }
-
-    static constexpr int digits = 3;
-
-    static constexpr uint3_t epsilon() { return uint3_t(0); }
+    static constexpr type epsilon() { return type(0); }
 };
 
 template <typename T>
@@ -283,20 +253,8 @@ template <>
 struct is_integral<uint8_t> {
     static constexpr bool value = true;
 };
-template <>
-struct is_integral<int4_t> {
-    static constexpr bool value = true;
-};
-template <>
-struct is_integral<uint4_t> {
-    static constexpr bool value = true;
-};
-template <>
-struct is_integral<uint2_t> {
-    static constexpr bool value = true;
-};
-template <>
-struct is_integral<uint3_t> {
+template <int bits, bool is_signed>
+struct is_integral<sub_byte_int_t<bits, is_signed>> {
     static constexpr bool value = true;
 };
 

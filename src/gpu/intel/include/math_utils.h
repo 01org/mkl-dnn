@@ -787,19 +787,22 @@ void __attribute__((overloadable)) set_double_half_byte(
     set_double_half_byte((__global uchar *)x, y, z);
 }
 
-// u3 is packed 8 values / 3 bytes; decode matches impl::nibble8_t (nibble.hpp).
-#define GET_U3(x, y) get_u3(x, y)
+// Sub-byte elements packed contiguously from the least significant bit, as in
+// impl::sub_byte_get (sub_byte.hpp): element y occupies bits
+// [y * bits, (y + 1) * bits) and straddles at most two bytes
+#define GET_SUB_BYTE(x, y) get_sub_byte(x, y)
 
-uchar __attribute__((overloadable)) get_u3(const __global uchar *x, off_t y) {
-    const off_t bit = y * 3, byte = bit >> 3;
+uchar __attribute__((overloadable)) get_sub_byte(
+        const __global uchar *x, off_t y, int bits) {
+    const off_t bit = y * bits, byte = bit >> 3;
     const int sh = (int)(bit & 7);
-    uchar v = x[byte] >> sh;
-    if (sh > 5) v |= x[byte + 1] << (8 - sh); // straddle into next byte
-    return v & 0x7;
+    uint v = x[byte] >> sh;
+    if (sh + bits > 8) v |= (uint)x[byte + 1] << (8 - sh);
+    return (uchar)(v & ((1u << bits) - 1));
 }
 
-u3 __attribute__((overloadable)) get_u3(const __global u3 *x, off_t y) {
-    return as_u3(get_u3((__global const uchar *)x, y));
+u3 __attribute__((overloadable)) get_sub_byte(const __global u3 *x, off_t y) {
+    return as_u3(get_sub_byte((__global const uchar *)x, y, 3));
 }
 
 #if MATH_UTILS_DECLARE_F4_E2M1

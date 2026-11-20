@@ -217,6 +217,26 @@ bool pd_t::with_inlined_c_scale() const {
     return !non_scale_po_ && !with_sum_;
 }
 
+bool pd_t::post_ops_apply_to_k_partials() const {
+    using namespace alg_kind;
+    bool can_scale = !types::is_integral_dt(desc()->c_type());
+    if (!can_scale && (with_a_scales() || with_b_scales() || alpha() != 1.0f))
+        return false;
+    bool after_sum = false;
+    for (int i = 0; i < post_ops_.len(); i++) {
+        const auto &e = post_ops_.entry_[i];
+        bool is_sum = e.is_sum(false, false);
+        bool is_scale = e.is_binary()
+                && utils::one_of(e.binary.alg, binary_mul, binary_div);
+        if (after_sum || !(is_sum || is_scale)) return false;
+        bool scales = is_scale
+                || (is_sum && e.sum.scale != std::round(e.sum.scale));
+        if (scales && !can_scale) return false;
+        after_sum |= is_sum;
+    }
+    return true;
+}
+
 bool pd_t::dy_quant_enabled() const {
     const auto d = desc();
     using namespace data_type;

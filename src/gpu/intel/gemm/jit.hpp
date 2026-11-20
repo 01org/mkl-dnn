@@ -384,11 +384,15 @@ struct gen_t : public primitive_t {
                 //   accumulation unless fusion is enabled.
                 if (kernel_desc_.driver_info()->kParallel()
                         && !kernel_desc_.driver_info()->fusedPostOps()) {
-                    bool po_valid = !non_scale_po_
-                            && !(with_sum_ && with_c_scales())
-                            && utils::one_of(d->c_type(), f32, s32);
-                    if (!po_valid) skip("Invalid post op.");
-                    valid &= po_valid;
+                    if (!post_ops_apply_to_k_partials()) {
+                        skip("Global accumulation not supported due to post-op "
+                             "rounding.");
+                        valid = false;
+                    }
+                    if (!utils::one_of(d->c_type(), f32, s32)) {
+                        skip("Invalid post op.");
+                        valid = false;
+                    }
                 }
                 // An in-place binary post-op reads C as its right-hand side,
                 // thus C must still hold the data it came in with by the time

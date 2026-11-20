@@ -390,6 +390,8 @@ std::string rt_mds2str(primitive_kind_t prim_kind, const memory_desc_t *src_md,
 std::string attr2str(const primitive_attr_t *attr);
 
 std::string md2fmt_tag_str(const memory_desc_t *md);
+// Returns the format tag spelled as `tag_str`, or `format_tag::undef`.
+format_tag_t str2fmt_tag(const std::string &tag_str);
 
 } // namespace impl
 } // namespace dnnl

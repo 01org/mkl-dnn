@@ -15,10 +15,12 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <regex>
 #include <sstream>
+#include <vector>
 #include <type_traits>
 
 #include <stdlib.h>
@@ -419,6 +421,28 @@ std::ostream &operator<<(std::ostream &ss, const memory_extra_desc_t &extra) {
     return ss;
 }
 
+namespace {
+// Strings of all format tags in enum order starting from `undef + 1`, built
+// once since both tag lookups below scan them on every call.
+const std::vector<std::string> &fmt_tag_strs() {
+    static const std::vector<std::string> tags = []() {
+        std::vector<std::string> v;
+        for (int t = format_tag::undef + 1; t < format_tag::last; ++t)
+            v.emplace_back(dnnl_fmt_tag2str(static_cast<format_tag_t>(t)));
+        return v;
+    }();
+    return tags;
+}
+} // namespace
+
+format_tag_t str2fmt_tag(const std::string &tag_str) {
+    const auto &tags = fmt_tag_strs();
+    for (size_t i = 0; i < tags.size(); ++i)
+        if (tags[i] == tag_str)
+            return static_cast<format_tag_t>(format_tag::undef + 1 + i);
+    return format_tag::undef;
+}
+
 std::string md2fmt_tag_str(const memory_desc_t *md) {
     memory_desc_wrapper mdw(md);
 
@@ -473,21 +497,75 @@ std::string md2fmt_tag_str(const memory_desc_t *md) {
         return true;
     });
 
-    char dim_chars[DNNL_MAX_NDIMS + 1];
+    std::string s;
     for (int i = 0; i < mdw.ndims(); ++i)
-        dim_chars[i] = sort_keys[i].dim_char;
-    dim_chars[mdw.ndims()] = '\0';
+        s += sort_keys[i].dim_char;
 
-    std::string s(dim_chars);
-
+    std::string inner_blks_str;
     if (!mdw.is_plain()) {
         for (int iblk = 0; iblk < blk.inner_nblks; ++iblk) {
             char c = ('a' + (char)blk.inner_idxs[iblk]);
-            s += (std::to_string(blk.inner_blks[iblk]) + c);
+            inner_blks_str += (std::to_string(blk.inner_blks[iblk]) + c);
         }
     }
 
-    return s;
+    // Dimensions with a single outer block sharing a stride can be listed in
+    // any order without changing the layout, but the alphabetical order used
+    // above may produce a tag that doesn't exist. Pick the order that matches
+    // an existing tag to report the tag the layout was created with.
+    // Positions of `s` sharing a non-negative id are interchangeable.
+    std::vector<int> range_id(mdw.ndims(), -1);
+    bool has_ranges = false;
+    for (int i = 0; i < mdw.ndims();) {
+        int j = i;
+        while (j < mdw.ndims()
+                && sort_keys[j].stride_order == sort_keys[i].stride_order)
+            ++j;
+        int begin = i;
+        while (begin < j && sort_keys[begin].outer_block != 1)
+            ++begin;
+        if (j - begin > 1) {
+            std::fill(range_id.begin() + begin, range_id.begin() + j, begin);
+            has_ranges = true;
+        }
+        i = j;
+    }
+    // Without interchangeable dimensions `s` is the only candidate, so the
+    // scan below is skipped for the common non-degenerate layouts.
+    if (!has_ranges) return s + inner_blks_str;
+
+    // A tag matches when it places every dimension of `s` at the same position
+    // or within the same interchangeable range. Tag letters are unique, so
+    // this makes each range a permutation of the one in `s`.
+    const auto is_permuted_s = [&](const std::string &tag) {
+        for (int i = 0; i < mdw.ndims(); ++i) {
+            const size_t pos = s.find(tag[i]);
+            if (pos == std::string::npos) return false;
+            if (range_id[i] < 0 ? pos != static_cast<size_t>(i)
+                                : range_id[pos] != range_id[i])
+                return false;
+        }
+        return true;
+    };
+
+    // A linear scan over existing tags keeps the cost bounded by the number
+    // of tags, while enumerating permutations of ranges grows factorially.
+    const auto &existing_tags = fmt_tag_strs();
+    const std::string exact_tag = s + inner_blks_str;
+    const std::string *first_match = nullptr;
+    // The scan doesn't stop at `first_match`: `exact_tag` is a permutation of
+    // itself and must win over any permuted tag preceding it in enum order,
+    // so the layout created with `exact_tag` is reported under that name.
+    for (const auto &tag : existing_tags) {
+        if (tag == exact_tag) return exact_tag;
+        if (first_match || tag.size() != exact_tag.size()
+                || tag.compare(s.size(), std::string::npos, inner_blks_str)
+                        != 0)
+            continue;
+        if (is_permuted_s(tag)) first_match = &tag;
+    }
+
+    return first_match ? *first_match : exact_tag;
 }
 
 std::string md2fmt_strides_str(const memory_desc_t *md) {

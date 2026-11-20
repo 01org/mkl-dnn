@@ -202,6 +202,7 @@ struct pd_t : public gemm::pd_t {
         return !attr()->scales_.has_default_values(DNNL_ARG_DST);
     }
     bool with_inlined_c_scale() const;
+    bool post_ops_apply_to_k_partials() const;
 
     bool with_a_zero_points() const { return (a_quant.zp_ndims >= 0); }
     bool with_b_zero_points() const { return (b_quant.zp_ndims >= 0); }

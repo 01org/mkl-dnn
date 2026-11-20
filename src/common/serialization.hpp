@@ -143,6 +143,9 @@ struct serialization_stream_t {
     }
 
     void get(size_t idx, size_t size, uint8_t *ptr) const {
+        // An empty read may come with a null `ptr` or at `idx ==
+        // data_.size()`, both invalid for `memcpy` and `operator[]`.
+        if (size == 0) return;
         if (data_.size() < idx + size) {
             assert(!"unexpected");
             return;

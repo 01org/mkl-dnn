@@ -313,7 +313,52 @@ void dnnl::impl::cpu::x64::jit_brgemm_kernel_post_ops_t<Vmm>::apply_post_ops(
     if (req_comp) maybe_apply_comp(m_block, n_block, tail);
 
     const bool has_ptr_b_support = is_superset(brg_.isa_impl, avx512_core);
-    if (brg_.beta != 0 && brg_.with_src_scales) {
+    // The same operations as apply_scales_and_bias() of the brgemm kernel.
+    // With beta == 0 this kernel applies no scales and no bias.
+    const bool fold_scales = brg_.beta != 0 && brg_.can_fold_scales_and_bias();
+    if (fold_scales) {
+        const auto vmm_scales = vmm_tmp(0);
+        const auto vmm_bias = vmm_tmp(1);
+        const auto vmm_src_scales = vmm_tmp(2);
+        if (brg_.with_src_scales) {
+            mov(aux_reg_src_scales, ptr[rsp + reg_src_scales_offs_]);
+            vbroadcastss(vmm_src_scales, ptr[aux_reg_src_scales]);
+        }
+
+        // Without wei scales the src scale is the multiplier.
+        const auto vmm_mul = brg_.with_wei_scales ? vmm_scales : vmm_src_scales;
+        for (int n = 0; n < n_block; n++) {
+            if (brg_.with_wei_scales) {
+                assert(brg_.dt_wei_scales == data_type::f32);
+                if (brg_.is_single_wei_scale) {
+                    vbroadcastss(vmm_scales, ptr[aux_reg_wei_scales]);
+                } else {
+                    const auto addr = ptr[aux_reg_wei_scales
+                            + brg_.is_per_n_wei_scales * sizeof(float)
+                                    * (n * brg_.ld_block)];
+                    vmovups(maybe_mask(vmm_scales, tail > 0, false, k_mask),
+                            addr);
+                }
+                if (brg_.with_src_scales)
+                    vmulps(vmm_scales, vmm_scales, vmm_src_scales);
+            }
+            if (brg_.with_bias) {
+                const auto bias_addr = ptr[aux_reg_bias
+                        + bia_typesize_ * (n * brg_.ld_block)];
+                cvt2ps(bia_dt_, vmm_bias, bias_addr, tail, false, k_mask);
+            }
+
+            for (int m = 0; m < m_block; m++) {
+                const auto vmm = vector(m, n);
+                if (brg_.with_bias)
+                    vfmadd213ps(vmm, vmm_mul, vmm_bias);
+                else
+                    vmulps(vmm, vmm, vmm_mul);
+            }
+        }
+    }
+
+    if (brg_.beta != 0 && brg_.with_src_scales && !fold_scales) {
         mov(aux_reg_src_scales, ptr[rsp + reg_src_scales_offs_]);
         auto vmm_src_scales = vmm_tmp(0);
         if (!has_ptr_b_support)
@@ -329,7 +374,7 @@ void dnnl::impl::cpu::x64::jit_brgemm_kernel_post_ops_t<Vmm>::apply_post_ops(
             }
         }
     }
-    if (brg_.beta != 0 && brg_.with_wei_scales) {
+    if (brg_.beta != 0 && brg_.with_wei_scales && !fold_scales) {
         assert(brg_.dt_wei_scales == data_type::f32);
 
         for_(int m = 0; m < m_block; m++)
@@ -381,7 +426,7 @@ void dnnl::impl::cpu::x64::jit_brgemm_kernel_post_ops_t<Vmm>::apply_post_ops(
         }
     }
 
-    if (brg_.beta != 0 && brg_.with_bias) {
+    if (brg_.beta != 0 && brg_.with_bias && !fold_scales) {
         for (int n = 0; n < n_block; n++) {
             auto vmm_bias = vmm_tmp(0);
             auto bias_addr

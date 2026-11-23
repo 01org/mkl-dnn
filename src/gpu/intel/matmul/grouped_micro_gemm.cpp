@@ -551,6 +551,33 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
                     VERBOSE_UNSUPPORTED_ZP_CFG
                     ": host scalar wei zero points dt(%s)",
                     dnnl_dt2str(wei_quant().zp_dt()));
+        } else if (attr()->zero_points_.get(DNNL_ARG_WEIGHTS).is_sbzp()) {
+            // static_sbzp (data types checked by the common layer) applies the
+            // zero points after the scales, which needs both in the
+            // microkernel, as 2D parameters.
+            VDISPATCH_MATMUL(utils::one_of(src_dt, f16, bf16),
+                    VERBOSE_UNSUPPORTED_ZP_CFG
+                    ": static_sbzp wei zero points with src dt(%s)",
+                    dnnl_dt2str(src_dt));
+            // They are applied with the scales in the src data type, which
+            // the other of f16 and bf16 does not convert into exactly.
+            VDISPATCH_MATMUL(wei_quant().zp_dt() == src_dt,
+                    VERBOSE_UNSUPPORTED_ZP_CFG
+                    ": static_sbzp wei zero points dt(%s) with src dt(%s)",
+                    dnnl_dt2str(wei_quant().zp_dt()), dnnl_dt2str(src_dt));
+            // With bf16 they are applied with a bf16/f32 mixed-mode mad, which
+            // the generator can't emit for the systolic layout on xe_hpg.
+            VDISPATCH_MATMUL(
+                    IMPLICATION(src_dt == bf16,
+                            dev_info->gpu_arch() != compute::gpu_arch_t::xe_hpg
+                                    || !dev_info->mayiuse_systolic()),
+                    VERBOSE_UNSUPPORTED_ZP_CFG
+                    ": static_sbzp wei zero points with bf16 src on xe_hpg "
+                    "with systolic");
+            VDISPATCH_MATMUL(wei_zp_mask == 7,
+                    VERBOSE_UNSUPPORTED_ZP_CFG
+                    ": static_sbzp wei zero points mask(%d)",
+                    wei_zp_mask);
         } else if (wei_zp_mask == 5) {
             VDISPATCH_MATMUL(
                     utils::one_of(wei_quant().zp_dt(), s32, u8, s8, u4, s4),
@@ -600,6 +627,13 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
                 VERBOSE_UNSUPPORTED_ZP_CFG
                 ": wei scale and zp groups must match");
     }
+    // Scales with a single group along K are applied after the GEMM.
+    VDISPATCH_MATMUL(
+            IMPLICATION(attr()->zero_points_.get(DNNL_ARG_WEIGHTS).is_sbzp(),
+                    wei_groups[1] < K()),
+            VERBOSE_UNSUPPORTED_ZP_CFG
+            ": static_sbzp wei k group (%d) must be smaller than K",
+            wei_groups[1]);
 
     // Weights and src that can't use block 2D loads are copied into SLM, and
     // with 2D quantization on both the microkernel loads their parameters per
@@ -765,6 +799,8 @@ void init_ukernel_problem(const grouped_micro_gemm_t::pd_t &pd,
                 : wei_zp_1d                        ? 1
                                                    : 2;
         problem.aOffset = ABOffset::Calc;
+        problem.aOffsetAfterScale
+                = pd.attr()->zero_points_.get(DNNL_ARG_WEIGHTS).is_sbzp();
     }
 
     if (opts.scaleB) {

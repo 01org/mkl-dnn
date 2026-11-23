@@ -262,9 +262,10 @@ int check_partition_bitwise(graph::partition_mem_map_t &partition_mem_map,
 
     SAFE(map_unmap_partition_mem(partition_mem_map, inputs, UNMAP, res), WARN);
     SAFE(map_unmap_partition_mem(partition_mem_map, outputs, UNMAP, res), WARN);
-    SAFE(execute(), WARN);
+    const int exec_status = execute();
     SAFE(map_unmap_partition_mem(partition_mem_map, inputs, MAP, res), WARN);
     SAFE(map_unmap_partition_mem(partition_mem_map, outputs, MAP, res), WARN);
+    SAFE(exec_status, WARN);
     if (res->state == SKIPPED) return OK;
 
     compare::compare_t cmp;
@@ -912,6 +913,7 @@ int doit(const prb_t *prb, res_t *res) {
             return OK;
         };
 
+        int exec_status = OK;
         {
             graph_mem_check_guard_t graph_mem_check_guard(graph_mem_mgr);
             auto scratchpad_lt = c_partitions[i - idx_offset]
@@ -923,18 +925,20 @@ int doit(const prb_t *prb, res_t *res) {
             } else {
                 scratchpad_ts_all.emplace_back();
             }
-            if (res->state == SKIPPED) return OK;
 
-            BENCHDNN_PRINT(
-                    3, "[INFO]: Start execution of partition #%zd.\n", i);
-
-            SAFE(execute_partition(), WARN);
+            // A skip (e.g., scratchpad OOM) must still map memories back below.
+            if (res->state != SKIPPED) {
+                BENCHDNN_PRINT(
+                        3, "[INFO]: Start execution of partition #%zd.\n", i);
+                exec_status = execute_partition();
+            }
         }
         // map memory from device back to host
         SAFE(map_unmap_partition_mem(partition_mem_map_v[i], inputs, MAP, res),
                 WARN);
         SAFE(map_unmap_partition_mem(partition_mem_map_v[i], outputs, MAP, res),
                 WARN);
+        SAFE(exec_status, WARN);
 
         // If the device is out-of-memory due to graph path execution, skip the
         // case.

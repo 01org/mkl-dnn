@@ -77,6 +77,15 @@ struct data_section_t {
 // forward declaration keeps this header free of post-ops specifics.
 struct postops_injector_t;
 
+// Whether lowering `ir` needs the opmask `reg_config_t::cvt_mask`. A scalar
+// store that narrows its value (an f32 vreg into bf16 or f16 memory) writes
+// the converted element through a one-element opmask, which is a plain store
+// where `vpextrw` to memory is two instructions. Pass the result to
+// `make_reg_config()`.
+//
+// Export for testing.
+bool DNNL_API needs_cvt_mask(const ir_t &ir);
+
 // This is the main entry point for the emitter. It dispatches by ISA family to
 // the matching backend.
 //

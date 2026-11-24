@@ -48,8 +48,17 @@ namespace x64 {
 namespace ir {
 
 struct avx512_backend_t {
-    avx512_backend_t(jit_generator_t &gen, cpu_isa_t isa)
-        : gen_(gen), isa(isa) {}
+    // `cvt_mask` is the opmask of the narrowing scalar stores (see
+    // `needs_cvt_mask()`), or -1 when the IR has none. Its one-element pattern
+    // is set once here, since no lowering changes it.
+    avx512_backend_t(jit_generator_t &gen, cpu_isa_t isa, int cvt_mask)
+        : gen_(gen), isa(isa), cvt_mask_(cvt_mask) {
+        if (cvt_mask_ >= 0) {
+            const Xbyak::Opmask k(cvt_mask_);
+            gen.kxnorq(k, k, k);
+            gen.kshiftrq(k, k, 63);
+        }
+    }
 
     jit_generator_t &gen() { return gen_; }
 
@@ -138,15 +147,17 @@ struct avx512_backend_t {
 
     // Store element 0 of `src`. The forms and `unused_regs` are as for
     // `vstore`; a narrowing form writes the first 16-bit element of the
-    // converted register.
+    // converted register under the one-element opmask, which is a plain store
+    // where `vpextrw` to memory is two instructions.
     void vstore_scalar(int base, dim_t disp, int s, data_type_t mem_dt,
             data_type_t reg_dt, std::bitset<32> unused_regs) {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vmovss(addr, Xbyak::Xmm(s));
         } else if (is_narrowing(mem_dt, reg_dt)) {
+            JIT_ASSERT(cvt_mask_ >= 0 && "narrowing store: no opmask");
             const Xbyak::Xmm cvt(narrow(s, mem_dt, unused_regs).getIdx());
-            gen().vpextrw(addr, cvt, 0);
+            gen().vmovdqu16(addr | Xbyak::Opmask(cvt_mask_), cvt);
         } else {
             JIT_ASSERT(!"vstore_scalar: dtype not implemented");
         }
@@ -334,6 +345,9 @@ private:
     // ISA is used to dispatch ISA-specific instructions (e.g. on
     // avx512_core_bf16).
     cpu_isa_t isa;
+
+    // Opmask of the narrowing scalar stores, -1 when there is none.
+    int cvt_mask_;
 };
 
 } // namespace ir

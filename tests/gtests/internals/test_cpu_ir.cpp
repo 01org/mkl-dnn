@@ -365,8 +365,8 @@ protected:
             reserved.gprs.push_back(fp8_regs.gpr);
         }
 
-        reg_config_t reg_cfg = make_reg_config(
-                max_cpu_isa(), param_idx, rsp_idx, reserved, tiles_);
+        reg_config_t reg_cfg = make_reg_config(max_cpu_isa(), param_idx,
+                rsp_idx, reserved, tiles_, needs_cvt_mask(ir_));
         if (!gpr_pool_.empty()) reg_cfg.pools.files[0].regs = gpr_pool_;
 
         // Shrink the register pools to force spills when requested.
@@ -751,6 +751,48 @@ TEST(RegConfigTests, MapsMaskKindToFilePerIsa) {
         // write mask.
         EXPECT_EQ(rc.pools.files[2].regs, std::vector<int>({1, 2, 3, 4, 5}));
     }
+}
+
+// Checks the opmask of the narrowing scalar stores. `needs_cvt_mask()` finds a
+// scalar store whose memory type differs from its vreg type, and
+// `make_reg_config()` takes the last free opmask out of the pool for it.
+TEST(RegConfigTests, ReservesOpmaskForNarrowingScalarStores) {
+    ir_t plain, narrowing_vec, narrowing_scalar;
+    for (ir_t *ir : {&plain, &narrowing_vec, &narrowing_scalar}) {
+        const vreg_t ptr = ir->new_gpr();
+        ir->load_param(ptr, 0);
+        const vreg_t v = ir->new_vec(data_type::f32);
+        ir->vload(v, ptr, 0, data_type::f32);
+        if (ir == &narrowing_scalar)
+            ir->vstore_scalar(ptr, 0, v, data_type::bf16);
+        else
+            ir->vstore(
+                    ptr, 0, v, ir == &plain ? data_type::f32 : data_type::bf16);
+    }
+    EXPECT_FALSE(needs_cvt_mask(plain));
+    EXPECT_FALSE(needs_cvt_mask(narrowing_vec));
+    EXPECT_TRUE(needs_cvt_mask(narrowing_scalar));
+
+    const reg_config_t rc = make_reg_config(avx512_core, /*param_reg=*/0,
+            /*rsp_reg=*/Xbyak::Operand::RSP, /*reserved=*/ {}, {},
+            /*reserve_cvt_mask=*/true);
+    EXPECT_EQ(rc.cvt_mask, 7);
+    EXPECT_EQ(rc.pools.files[2].regs, std::vector<int>({1, 2, 3, 4, 5, 6}));
+
+    // The opmask skips the reserved ones.
+    reserved_regs_t reserved;
+    reserved.masks = {6, 7};
+    const reg_config_t rc_reserved = make_reg_config(avx512_core,
+            /*param_reg=*/0, /*rsp_reg=*/Xbyak::Operand::RSP, reserved, {},
+            /*reserve_cvt_mask=*/true);
+    EXPECT_EQ(rc_reserved.cvt_mask, 5);
+    EXPECT_EQ(rc_reserved.pools.files[2].regs, std::vector<int>({1, 2, 3, 4}));
+
+    // AVX2* has no opmasks.
+    const reg_config_t rc_avx2 = make_reg_config(avx2, /*param_reg=*/0,
+            /*rsp_reg=*/Xbyak::Operand::RSP, /*reserved=*/ {}, {},
+            /*reserve_cvt_mask=*/true);
+    EXPECT_EQ(rc_avx2.cvt_mask, -1);
 }
 
 // Checks that the registers `reserved_regs_t` names leave the pools.

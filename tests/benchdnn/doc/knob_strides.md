@@ -39,6 +39,17 @@ Just source strides specification looks like this: `--strides=3x4x5x6:`.
 be supported for a single argument simultaneously. However, for the example
 above, specifying `--dtag=TAG` would be legit.
 
+With `--inplace=true`, the destination reuses the source memory, so only source
+strides can be specified; destination strides are rejected as invalid input.
+
 ## Limitations
 
-The option has limited support across drivers in benchdnn.
+The option is not supported by the following drivers:
+- [concat](driver_concat.md).
+- [graph](driver_graph.md).
+- [rnn](driver_rnn.md). It provides `--trivial-strides` instead.
+- [sdpa](driver_sdpa.md).
+- [sum](driver_sum.md).
+- [zeropad](driver_zeropad.md).
+
+The [brgemm](driver_brgemm.md) driver supports weights strides only.

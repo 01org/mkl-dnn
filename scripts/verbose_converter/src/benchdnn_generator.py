@@ -354,34 +354,6 @@ class CommonDataTypeMixin:
         return " ".join(f"--{k}dt={v}" for k, v in dts.items())
 
 
-class TagTripletMixin:
-    entry: ir.Entry
-
-    @property
-    def tags(self):
-        md_map = {md.arg: md for md in self.entry.mds}
-        has_fused_dw = "src_fused" in md_map
-        # Fused dw defines dst tag by src_fused argument
-        dst_name = "src_fused" if has_fused_dw else "dst"
-        tags = []
-        if "src" in md_map:
-            md = md_map["src"]
-            tag = maybe_make_any_tag(md)
-            tags.append(f"--stag={tag}")
-        if "wei" in md_map:
-            md = md_map["wei"]
-            tag = maybe_make_any_tag(md)
-            # pass wtag any for cases with compensation
-            if str(md.flags.value) != "f0":
-                tag = "any"
-            tags.append(f"--wtag={tag}")
-        if dst_name in md_map:
-            md = md_map[dst_name]
-            tag = maybe_make_any_tag(md)
-            tags.append(f"--dtag={tag}")
-        return " ".join(tags)
-
-
 class StridesMixin:
     """
     Converts verbose md strides into the driver `--strides` option. A strided
@@ -390,6 +362,8 @@ class StridesMixin:
     """
 
     entry: ir.Entry
+    # Provided by the host converter for subclasses falling back to it.
+    tags: str
     # Verbose md names in the driver `--strides` option order.
     strides_args: Tuple[str, ...]
 
@@ -403,13 +377,16 @@ class StridesMixin:
                 f"{subclass.__name__} must define strides_args as a tuple"
             )
 
+    def _strides_md_map(self) -> Dict[str, ir.MemoryDescriptor]:
+        return {md.arg: md for md in self.entry.mds}
+
     def _get_strides(self) -> List[str]:
         """
         Returns strides per `strides_args` entry. An entry is empty when the
         md is missing, has no strides, or isn't a plain layout, since benchdnn
         can't reproduce strides for blocked layouts.
         """
-        md_map = {md.arg: md for md in self.entry.mds}
+        md_map = self._strides_md_map()
         strides = []
         for arg in self.strides_args:
             md = md_map.get(arg)
@@ -447,7 +424,7 @@ class PerTensorTagStridesMixin(StridesMixin):
 
     @property
     def tags(self):
-        md_map = {md.arg: md for md in self.entry.mds}
+        md_map = self._strides_md_map()
         strides = self._get_strides()
         tags = []
         for arg, arg_strides in zip(self.strides_args, strides):
@@ -465,6 +442,20 @@ class StridesPairMixin(PerTensorTagStridesMixin):
 
 class StridesTripletMixin(PerTensorTagStridesMixin):
     strides_args = "src", "wei", "dst"
+
+
+class SingleTagStridesMixin(StridesMixin):
+    """
+    Handles drivers with a single `--tag` option which benchdnn rejects in
+    combination with `--strides`.
+    """
+
+    @property
+    def tags(self):
+        strides = self._get_strides()
+        if any(strides):
+            return self._strides_flag(strides)
+        return super().tags
 
 
 class MultiDataTypeMixin:
@@ -588,11 +579,18 @@ class ConcatConverter(CommonDataTypeMixin, MultiSourceMixin, Converter):
 
 class ConvolutionConverter(
     AlgorithmMixin,
-    TagTripletMixin,
+    StridesTripletMixin,
     MultiDataTypeWithBiasMixin,
     Converter,
 ):
     driver: str = "conv"
+
+    def _strides_md_map(self) -> Dict[str, ir.MemoryDescriptor]:
+        md_map = super()._strides_md_map()
+        # Fused dw defines dst by src_fused argument
+        if "src_fused" in md_map:
+            md_map["dst"] = md_map["src_fused"]
+        return md_map
 
     @property
     def aux(self):
@@ -606,8 +604,10 @@ class DeconvolutionConverter(ConvolutionConverter):
     driver: str = "deconv"
 
 
-class EltwiseConverter(Converter):
+class EltwiseConverter(SingleTagStridesMixin, Converter):
     driver: str = "eltwise"
+    # Verbose doesn't print dst, only its position is kept.
+    strides_args = "data", "dst"
 
     @property
     def aux(self):
@@ -622,22 +622,31 @@ class EltwiseConverter(Converter):
 
 
 class GroupNormalizationConverter(
+    StridesMixin,
     MultiDataTypeMixin,
     BatchNormalizationConverter,
 ):
     driver: str = "gnorm"
+    strides_args = "src", "dst"
 
     # --tag=SRC_TAG[:WEI_TAG][:DST_TAG]
     @property
     def tags(self):
         tag_map = {md.arg: maybe_make_any_tag(md) for md in self.entry.mds}
+        strides = self._get_strides()
+        # A strided tensor requires the driver default tag.
+        if strides[0]:
+            tag_map["src"] = "abx"
+        if strides[1]:
+            tag_map["dst"] = "any"
         args = "src", "wei", "dst"
         tags = [tag_map[arg] for arg in args if arg in tag_map]
-        return "--tag=" + ":".join(tags)
+        tag_flag = "--tag=" + ":".join(tags)
+        return f"{tag_flag} {self._strides_flag(strides)}".strip()
 
 
 class InnerProductConverter(
-    TagTripletMixin, MultiDataTypeWithBiasMixin, Converter
+    StridesTripletMixin, MultiDataTypeWithBiasMixin, Converter
 ):
     driver: str = "ip"
 
@@ -667,8 +676,10 @@ class LayerNormalizationConverter(GroupNormalizationConverter):
         return tags.strip()
 
 
-class LRNConverter(AlgorithmMixin, Converter):
+class LRNConverter(AlgorithmMixin, SingleTagStridesMixin, Converter):
     driver: str = "lrn"
+    # Verbose doesn't print dst, only its position is kept.
+    strides_args = "data", "dst"
 
     @property
     def aux(self):
@@ -749,16 +760,19 @@ class MatmulConverter(
         return f"--runtime_dims_masks={rt_dim_masks}"
 
 
-class PoolingConverter(MultiDataTypeMixin, Converter):
+class PoolingConverter(SingleTagStridesMixin, MultiDataTypeMixin, Converter):
     driver: str = "pool"
+    strides_args = "src", "dst"
 
     @property
     def aux(self):
         return f"--alg={self._get_alg()}"
 
 
-class PreLUConverter(Converter):
+class PreLUConverter(StridesMixin, Converter):
     driver: str = "prelu"
+    # Verbose doesn't print dst, only its position is kept.
+    strides_args = "data", "wei", "dst"
 
     @property
     def dts(self):
@@ -782,12 +796,19 @@ class PreLUConverter(Converter):
                 wei_tag = maybe_make_any_tag(md)
             if data_tag and wei_tag:
                 break
-        return f"--stag={data_tag}:{wei_tag}"
+        strides = self._get_strides()
+        # A strided tensor requires the driver default tag.
+        if strides[0]:
+            data_tag = "abx"
+        if strides[1]:
+            wei_tag = "any"
+        tag_flag = f"--stag={data_tag}:{wei_tag}"
+        return f"{tag_flag} {self._strides_flag(strides)}".strip()
 
 
 class ReductionConverter(
     AlgorithmMixin,
-    TagTripletMixin,
+    StridesPairMixin,
     CommonDataTypeMixin,
     Converter,
 ):
@@ -842,8 +863,11 @@ class ReorderConverter(StridesPairMixin, MultiDataTypeMixin, Converter):
         return ""
 
 
-class ResamplingConverter(AlgorithmMixin, CommonDataTypeMixin, Converter):
+class ResamplingConverter(
+    AlgorithmMixin, SingleTagStridesMixin, CommonDataTypeMixin, Converter
+):
     driver: str = "resampling"
+    strides_args = "src", "dst"
 
 
 class RNNConverter(AlgorithmMixin, Converter):
@@ -967,8 +991,10 @@ class RNNConverter(AlgorithmMixin, Converter):
         return " ".join([tag_flag] + other_flags)
 
 
-class ShuffleConverter(Converter):
+class ShuffleConverter(SingleTagStridesMixin, Converter):
     driver: str = "shuffle"
+    # Verbose doesn't print dst, only its position is kept.
+    strides_args = "data", "dst"
 
     @property
     def aux(self):
@@ -982,7 +1008,7 @@ class ShuffleConverter(Converter):
         return " ".join(args)
 
 
-class SoftmaxConverter(TagTripletMixin, CommonDataTypeMixin, Converter):
+class SoftmaxConverter(StridesPairMixin, CommonDataTypeMixin, Converter):
     driver: str = "softmax"
 
     @property

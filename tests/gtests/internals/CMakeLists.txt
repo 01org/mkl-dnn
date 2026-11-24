@@ -66,7 +66,7 @@ if(NOT DNNL_GPU_RUNTIME STREQUAL "NONE" AND DNNL_GPU_VENDOR STREQUAL "INTEL")
             ${CMAKE_CURRENT_SOURCE_DIR}/test_utils.cpp
             ${LIB_DEPS})
     target_include_directories(${TEST_EXE}_sdpa PRIVATE
-            ${PROJECT_SOURCE_DIR}/src/gpu/intel/gemm/jit/include
+            ${PROJECT_SOURCE_DIR}/src/gpu/intel/gemmstone/include
             ${PROJECT_SOURCE_DIR}/src/gpu/intel/jit/config
             ${PROJECT_SOURCE_DIR}/third_party/ngen)
     set_target_properties(${TEST_EXE}_sdpa PROPERTIES CXX_STANDARD 17)

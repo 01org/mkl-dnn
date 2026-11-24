@@ -94,6 +94,16 @@ int verify_input(const settings_t &s, const settings_t &def) {
         }
     }
 
+    for_(const auto &i_strides : s.strides)
+    for (auto i_inplace : s.inplace) {
+        if (i_inplace && !i_strides[1].empty()) {
+            BENCHDNN_PRINT(0, "%s\n",
+                    "ERROR: `dst` strides can't be used with `inplace=true`, "
+                    "only `src` strides are allowed.");
+            return FAIL;
+        }
+    }
+
     return OK;
 }
 

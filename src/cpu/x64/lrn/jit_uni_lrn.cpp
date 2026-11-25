@@ -56,43 +56,14 @@ static int vector_length(cpu_isa_t isa) {
     return isa_max_vlen(isa) / static_cast<int>(sizeof(float));
 }
 
-template <typename... Args>
-static std::unique_ptr<jit_generator_t> make_fwd_kernel(
+template <template <typename> class kernel_t, typename... Args>
+static std::unique_ptr<jit_generator_t> make_kernel(
         cpu_isa_t isa, Args &&...args) {
-    switch (isa) {
-        case avx512_core_fp16:
-            return utils::make_unique<
-                    jit_uni_lrn_fwd_kernel_t<avx512_core_fp16>>(
-                    std::forward<Args>(args)...);
-        case avx512_core:
-            return utils::make_unique<jit_uni_lrn_fwd_kernel_t<avx512_core>>(
-                    std::forward<Args>(args)...);
-        case avx2_vnni_2:
-            return utils::make_unique<jit_uni_lrn_fwd_kernel_t<avx2_vnni_2>>(
-                    std::forward<Args>(args)...);
-        case avx2:
-            return utils::make_unique<jit_uni_lrn_fwd_kernel_t<avx2>>(
-                    std::forward<Args>(args)...);
-        default: assert(!"unsupported isa"); return nullptr;
-    }
-}
-
-template <typename... Args>
-static std::unique_ptr<jit_generator_t> make_bwd_kernel(
-        cpu_isa_t isa, Args &&...args) {
-    switch (isa) {
-        case avx512_core_fp16:
-            return utils::make_unique<
-                    jit_uni_lrn_bwd_kernel_t<avx512_core_fp16>>(
-                    std::forward<Args>(args)...);
-        case avx512_core:
-            return utils::make_unique<jit_uni_lrn_bwd_kernel_t<avx512_core>>(
-                    std::forward<Args>(args)...);
-        case avx2:
-            return utils::make_unique<jit_uni_lrn_bwd_kernel_t<avx2>>(
-                    std::forward<Args>(args)...);
-        default: assert(!"unsupported isa"); return nullptr;
-    }
+    if (is_superset(isa, avx512_core))
+        return utils::make_unique<kernel_t<Xbyak::Zmm>>(
+                std::forward<Args>(args)..., isa);
+    return utils::make_unique<kernel_t<Xbyak::Ymm>>(
+            std::forward<Args>(args)..., isa);
 }
 
 static dnnl_dim_t compute_n_summands(
@@ -127,25 +98,28 @@ status_t jit_uni_lrn_fwd_base_t::init(engine_t *engine) {
     const cpu_isa_t isa = pd()->isa_;
 
     if (dat_tag == nChw8c && ls == 5 && ak == lrn_across_channels) {
-        ker_ = make_fwd_kernel(isa, dt, nchw8c_across_t(H, W, 0), A, K, pk);
-        ker_first_
-                = make_fwd_kernel(isa, dt, nchw8c_across_t(H, W, -1), A, K, pk);
-        ker_last_
-                = make_fwd_kernel(isa, dt, nchw8c_across_t(H, W, +1), A, K, pk);
+        ker_ = make_kernel<jit_uni_lrn_fwd_kernel_t>(
+                isa, dt, nchw8c_across_t(H, W, 0), A, K, pk);
+        ker_first_ = make_kernel<jit_uni_lrn_fwd_kernel_t>(
+                isa, dt, nchw8c_across_t(H, W, -1), A, K, pk);
+        ker_last_ = make_kernel<jit_uni_lrn_fwd_kernel_t>(
+                isa, dt, nchw8c_across_t(H, W, +1), A, K, pk);
     } else if (one_of(dat_tag, nhwc, nChw8c, nChw16c)
             && ak == lrn_within_channel) {
 
-        ker_ = make_fwd_kernel(
+        ker_ = make_kernel<jit_uni_lrn_fwd_kernel_t>(
                 isa, dt, within_config_t(H, W, C, ls, dat_tag), A, K, pk);
     } else if (dat_tag == nchw && ls == 5 && ak == lrn_across_channels) {
-        ker_ = make_fwd_kernel(isa, dt, nchw_across_t(C, H * W, 0), A, K, pk);
+        ker_ = make_kernel<jit_uni_lrn_fwd_kernel_t>(
+                isa, dt, nchw_across_t(C, H * W, 0), A, K, pk);
         const int remind = (H * W) % vector_length(isa);
         if (remind != 0) {
-            ker_last_ = make_fwd_kernel(
+            ker_last_ = make_kernel<jit_uni_lrn_fwd_kernel_t>(
                     isa, dt, nchw_across_t(C, H * W, remind), A, K, pk);
         }
     } else {
-        ker_ = make_fwd_kernel(isa, dt, nhwc_across_t(C), A, K, pk);
+        ker_ = make_kernel<jit_uni_lrn_fwd_kernel_t>(
+                isa, dt, nhwc_across_t(C), A, K, pk);
     }
     CHECK(ker_->create_kernel());
     if (ker_first_) CHECK(ker_first_->create_kernel());
@@ -313,20 +287,20 @@ status_t jit_uni_lrn_bwd_base_t::init(engine_t *engine) {
     const cpu_isa_t isa = pd()->isa_;
 
     if (one_of(dat_tag, nhwc, nChw8c, nChw16c) && ak == lrn_within_channel) {
-        ker_ = make_bwd_kernel(
+        ker_ = make_kernel<jit_uni_lrn_bwd_kernel_t>(
                 isa, dt, within_config_t(H, W, C, ls, dat_tag), A, B);
     } else {
         int use_h_parallelism = 0; // XXX
         if (C / vector_length(isa) == 1) {
-            ker_ = make_bwd_kernel(
+            ker_ = make_kernel<jit_uni_lrn_bwd_kernel_t>(
                     isa, dt, nchw8c_across_t(H, W, 3), A, B, use_h_parallelism);
         } else {
-            ker_ = make_bwd_kernel(
+            ker_ = make_kernel<jit_uni_lrn_bwd_kernel_t>(
                     isa, dt, nchw8c_across_t(H, W, 0), A, B, use_h_parallelism);
-            ker_first_ = make_bwd_kernel(isa, dt, nchw8c_across_t(H, W, -1), A,
-                    B, use_h_parallelism);
-            ker_last_ = make_bwd_kernel(isa, dt, nchw8c_across_t(H, W, +1), A,
-                    B, use_h_parallelism);
+            ker_first_ = make_kernel<jit_uni_lrn_bwd_kernel_t>(isa, dt,
+                    nchw8c_across_t(H, W, -1), A, B, use_h_parallelism);
+            ker_last_ = make_kernel<jit_uni_lrn_bwd_kernel_t>(isa, dt,
+                    nchw8c_across_t(H, W, +1), A, B, use_h_parallelism);
         }
     }
     CHECK(ker_->create_kernel());

@@ -18,6 +18,7 @@
 #define CPU_X64_JIT_UNI_ELTWISE_HPP
 
 #include <assert.h>
+#include <memory>
 
 #include "common/c_types_map.hpp"
 #include "common/primitive.hpp"
@@ -35,38 +36,62 @@ namespace x64 {
 
 struct jit_uni_eltwise_kernel_t;
 
-// ISA-agnostic part of the primitive descriptors, kept out of the ISA template
-// so the dispatching checks are compiled once.
-struct jit_uni_eltwise_fwd_pd_t : public cpu_eltwise_fwd_pd_t {
-    using cpu_eltwise_fwd_pd_t::cpu_eltwise_fwd_pd_t;
+// The implementation is compiled once for all ISAs; `isa` is a runtime
+// argument of `pd_t::init`. `jit_uni_eltwise_fwd_t` below only provides a
+// distinct type per ISA for implementation lists.
+struct jit_uni_eltwise_fwd_base_t : public primitive_t {
+    struct pd_t : public cpu_eltwise_fwd_pd_t {
+        using cpu_eltwise_fwd_pd_t::cpu_eltwise_fwd_pd_t;
 
-protected:
-    status_t init(const engine_t *engine, cpu_isa_t isa);
-};
+        cpu_isa_t isa_ = isa_undef;
 
-struct jit_uni_eltwise_bwd_pd_t : public cpu_eltwise_bwd_pd_t {
-    using cpu_eltwise_bwd_pd_t::cpu_eltwise_bwd_pd_t;
+    protected:
+        status_t init(const engine_t *engine, cpu_isa_t isa);
+    };
 
-protected:
-    status_t init(const engine_t *engine, cpu_isa_t isa);
+    explicit jit_uni_eltwise_fwd_base_t(const pd_t *apd);
+    ~jit_uni_eltwise_fwd_base_t() override;
+
+    status_t init(engine_t *engine) override;
+
+    status_t execute(const exec_ctx_t &ctx) const override;
+
+private:
+    const pd_t *pd() const { return (const pd_t *)primitive_t::pd().get(); }
+    std::unique_ptr<jit_uni_eltwise_kernel_t> kernel_;
 };
 
 template <cpu_isa_t isa>
-struct jit_uni_eltwise_fwd_t : public primitive_t {
-    struct pd_t : public jit_uni_eltwise_fwd_pd_t {
-        using jit_uni_eltwise_fwd_pd_t::jit_uni_eltwise_fwd_pd_t;
+struct jit_uni_eltwise_fwd_t : public jit_uni_eltwise_fwd_base_t {
+    struct pd_t : public jit_uni_eltwise_fwd_base_t::pd_t {
+        using base_pd_t = jit_uni_eltwise_fwd_base_t::pd_t;
+        using base_pd_t::base_pd_t;
 
         DECLARE_COMMON_PD_T(
                 JIT_IMPL_NAME_HELPER("jit:", isa, ""), jit_uni_eltwise_fwd_t);
 
         status_t init(const engine_t *engine) {
-            return jit_uni_eltwise_fwd_pd_t::init(engine, isa);
+            return base_pd_t::init(engine, isa);
         }
     };
 
-    jit_uni_eltwise_fwd_t(const pd_t *apd);
+    explicit jit_uni_eltwise_fwd_t(const pd_t *apd)
+        : jit_uni_eltwise_fwd_base_t(apd) {}
+};
 
-    ~jit_uni_eltwise_fwd_t() override;
+// See `jit_uni_eltwise_fwd_base_t` for the reasoning behind the base class.
+struct jit_uni_eltwise_bwd_base_t : public primitive_t {
+    struct pd_t : public cpu_eltwise_bwd_pd_t {
+        using cpu_eltwise_bwd_pd_t::cpu_eltwise_bwd_pd_t;
+
+        cpu_isa_t isa_ = isa_undef;
+
+    protected:
+        status_t init(const engine_t *engine, cpu_isa_t isa);
+    };
+
+    explicit jit_uni_eltwise_bwd_base_t(const pd_t *apd);
+    ~jit_uni_eltwise_bwd_base_t() override;
 
     status_t init(engine_t *engine) override;
 
@@ -78,29 +103,21 @@ private:
 };
 
 template <cpu_isa_t isa>
-struct jit_uni_eltwise_bwd_t : public primitive_t {
-    struct pd_t : public jit_uni_eltwise_bwd_pd_t {
-        using jit_uni_eltwise_bwd_pd_t::jit_uni_eltwise_bwd_pd_t;
+struct jit_uni_eltwise_bwd_t : public jit_uni_eltwise_bwd_base_t {
+    struct pd_t : public jit_uni_eltwise_bwd_base_t::pd_t {
+        using base_pd_t = jit_uni_eltwise_bwd_base_t::pd_t;
+        using base_pd_t::base_pd_t;
 
         DECLARE_COMMON_PD_T(
                 JIT_IMPL_NAME_HELPER("jit:", isa, ""), jit_uni_eltwise_bwd_t);
 
         status_t init(const engine_t *engine) {
-            return jit_uni_eltwise_bwd_pd_t::init(engine, isa);
+            return base_pd_t::init(engine, isa);
         }
     };
 
-    jit_uni_eltwise_bwd_t(const pd_t *apd);
-
-    ~jit_uni_eltwise_bwd_t() override;
-
-    status_t init(engine_t *engine) override;
-
-    status_t execute(const exec_ctx_t &ctx) const override;
-
-private:
-    const pd_t *pd() const { return (const pd_t *)primitive_t::pd().get(); }
-    std::unique_ptr<jit_uni_eltwise_kernel_t> kernel_;
+    explicit jit_uni_eltwise_bwd_t(const pd_t *apd)
+        : jit_uni_eltwise_bwd_base_t(apd) {}
 };
 
 } // namespace x64

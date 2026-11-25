@@ -281,9 +281,18 @@ private:
     const int emu_kmask_aux_idx_ = 2;
 };
 
+// The kernel is templated on the vector register type only, so all ISAs of the
+// same vector length share a single instantiation.
+jit_uni_eltwise_kernel_t *create_kernel(const eltwise_pd_t *pd, cpu_isa_t isa) {
+    if (is_superset(isa, avx512_core))
+        return new jit_uni_kernel_t<Zmm>(pd, isa);
+    return new jit_uni_kernel_t<Ymm>(pd, isa);
+}
+
 } // namespace
 
-status_t jit_uni_eltwise_fwd_pd_t::init(const engine_t *engine, cpu_isa_t isa) {
+status_t jit_uni_eltwise_fwd_base_t::pd_t::init(
+        const engine_t *engine, cpu_isa_t isa) {
     using namespace alg_kind;
     using namespace data_type;
 
@@ -321,25 +330,22 @@ status_t jit_uni_eltwise_fwd_pd_t::init(const engine_t *engine, cpu_isa_t isa) {
     VDISPATCH_ELTWISE(src_d == memory_desc_wrapper(dst_md()),
             VERBOSE_INCONSISTENT_MDS, "src", "dst");
 
+    isa_ = isa;
+
     return status::success;
 }
 
-template <cpu_isa_t isa>
-jit_uni_eltwise_fwd_t<isa>::jit_uni_eltwise_fwd_t(const pd_t *apd)
+jit_uni_eltwise_fwd_base_t::jit_uni_eltwise_fwd_base_t(const pd_t *apd)
     : primitive_t(apd) {}
 
-template <cpu_isa_t isa>
-jit_uni_eltwise_fwd_t<isa>::~jit_uni_eltwise_fwd_t() = default;
+jit_uni_eltwise_fwd_base_t::~jit_uni_eltwise_fwd_base_t() = default;
 
-template <cpu_isa_t isa>
-status_t jit_uni_eltwise_fwd_t<isa>::init(engine_t *engine) {
-    using Vmm = typename cpu_isa_traits_t<isa>::Vmm;
-    CHECK(safe_ptr_assign(kernel_, new jit_uni_kernel_t<Vmm>(pd(), isa)));
+status_t jit_uni_eltwise_fwd_base_t::init(engine_t *engine) {
+    CHECK(safe_ptr_assign(kernel_, create_kernel(pd(), pd()->isa_)));
     return kernel_->create_kernel();
 }
 
-template <cpu_isa_t isa>
-status_t jit_uni_eltwise_fwd_t<isa>::execute(const exec_ctx_t &ctx) const {
+status_t jit_uni_eltwise_fwd_base_t::execute(const exec_ctx_t &ctx) const {
     auto src = CTX_IN_MEM(const char *, DNNL_ARG_SRC);
     auto dst = CTX_OUT_MEM(char *, DNNL_ARG_DST);
 
@@ -369,7 +375,8 @@ status_t jit_uni_eltwise_fwd_t<isa>::execute(const exec_ctx_t &ctx) const {
     return status::success;
 }
 
-status_t jit_uni_eltwise_bwd_pd_t::init(const engine_t *engine, cpu_isa_t isa) {
+status_t jit_uni_eltwise_bwd_base_t::pd_t::init(
+        const engine_t *engine, cpu_isa_t isa) {
     using namespace alg_kind;
     using namespace data_type;
 
@@ -414,25 +421,22 @@ status_t jit_uni_eltwise_bwd_pd_t::init(const engine_t *engine, cpu_isa_t isa) {
             VERBOSE_INCONSISTENT_MDS, "diff_src", "diff_dst");
     VDISPATCH_ELTWISE(attr()->has_default_values(), VERBOSE_UNSUPPORTED_ATTR);
 
+    isa_ = isa;
+
     return status::success;
 }
 
-template <cpu_isa_t isa>
-jit_uni_eltwise_bwd_t<isa>::jit_uni_eltwise_bwd_t(const pd_t *apd)
+jit_uni_eltwise_bwd_base_t::jit_uni_eltwise_bwd_base_t(const pd_t *apd)
     : primitive_t(apd) {}
 
-template <cpu_isa_t isa>
-jit_uni_eltwise_bwd_t<isa>::~jit_uni_eltwise_bwd_t() = default;
+jit_uni_eltwise_bwd_base_t::~jit_uni_eltwise_bwd_base_t() = default;
 
-template <cpu_isa_t isa>
-status_t jit_uni_eltwise_bwd_t<isa>::init(engine_t *engine) {
-    using Vmm = typename cpu_isa_traits_t<isa>::Vmm;
-    CHECK(safe_ptr_assign(kernel_, new jit_uni_kernel_t<Vmm>(pd(), isa)));
+status_t jit_uni_eltwise_bwd_base_t::init(engine_t *engine) {
+    CHECK(safe_ptr_assign(kernel_, create_kernel(pd(), pd()->isa_)));
     return kernel_->create_kernel();
 }
 
-template <cpu_isa_t isa>
-status_t jit_uni_eltwise_bwd_t<isa>::execute(const exec_ctx_t &ctx) const {
+status_t jit_uni_eltwise_bwd_base_t::execute(const exec_ctx_t &ctx) const {
     auto src = pd()->use_dst() ? CTX_IN_MEM(const char *, DNNL_ARG_DST)
                                : CTX_IN_MEM(const char *, DNNL_ARG_SRC);
     auto diff_dst = CTX_IN_MEM(const char *, DNNL_ARG_DIFF_DST);

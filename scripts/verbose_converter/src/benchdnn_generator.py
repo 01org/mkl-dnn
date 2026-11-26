@@ -18,7 +18,7 @@ import functools
 import logging
 import math
 from collections import defaultdict
-from typing import Dict, List, Mapping, Optional, cast
+from typing import Dict, List, Mapping, Optional, Tuple, cast
 
 from . import ir
 
@@ -382,34 +382,89 @@ class TagTripletMixin:
         return " ".join(tags)
 
 
-class StridesMixin(TagTripletMixin):
-    @property
-    def tags(self):
-        tags = []
-        strides = []
+class StridesMixin:
+    """
+    Converts verbose md strides into the driver `--strides` option. A strided
+    tensor gets no tag option since benchdnn rejects both for a single tensor.
+    Subclasses define how tag options are emitted.
+    """
 
-        def add_strides_or_tag(arg, md: ir.MemoryDescriptor):
+    entry: ir.Entry
+    # Verbose md names in the driver `--strides` option order.
+    strides_args: Tuple[str, ...]
+
+    def __init_subclass__(subclass, **kwargs):
+        super().__init_subclass__(**kwargs)
+        # Fail at import rather than on the first entry hitting the converter.
+        if issubclass(subclass, Converter) and not isinstance(
+            getattr(subclass, "strides_args", None), tuple
+        ):
+            raise TypeError(
+                f"{subclass.__name__} must define strides_args as a tuple"
+            )
+
+    def _get_strides(self) -> List[str]:
+        """
+        Returns strides per `strides_args` entry. An entry is empty when the
+        md is missing, has no strides, or isn't a plain layout, since benchdnn
+        can't reproduce strides for blocked layouts.
+        """
+        md_map = {md.arg: md for md in self.entry.mds}
+        strides = []
+        for arg in self.strides_args:
+            md = md_map.get(arg)
+            if md is None:
+                strides.append("")
+                continue
             if md.format_kind == "sparse":
                 strides.append(md.strides)
-                return
-            tag = maybe_make_any_tag(md)
-            if arg == "wei" and str(md.flags.value) != "f0":
-                tag = "any"
-            if tag != "any" and tag.lower() == tag and md.strides:
-                strides.append(md.strides)
-            else:
-                tags.append(f"--{arg[0]}tag={tag}")
-                strides.append("")
-
-        md_map = {md.arg: md for md in self.entry.mds}
-        args = "src", "wei", "dst"
-        for arg in args:
-            if arg not in md_map:
                 continue
-            md = md_map[arg]
-            add_strides_or_tag(arg, md)
-        stride_flag = "--strides=" + ":".join(strides)
-        return " ".join(tags + [stride_flag])
+            tag = self._get_strides_tag(arg, md)
+            is_plain = tag != "any" and tag.lower() == tag
+            strides.append(md.strides if is_plain else "")
+        return strides
+
+    def _get_strides_tag(self, arg: str, md: ir.MemoryDescriptor) -> str:
+        # Weights with compensation can't be reproduced with a plain tag.
+        if arg == "wei" and str(md.flags.value) != "f0":
+            return "any"
+        return maybe_make_any_tag(md)
+
+    def _strides_flag(self, strides: List[str]) -> str:
+        """
+        Returns the `--strides` option, or an empty string when no tensor is
+        strided to keep the default value implicit.
+        """
+        if not any(strides):
+            return ""
+        return "--strides=" + ":".join(strides)
+
+
+class PerTensorTagStridesMixin(StridesMixin):
+    """
+    Handles drivers with per-tensor `--stag`, `--wtag`, and `--dtag` options.
+    """
+
+    @property
+    def tags(self):
+        md_map = {md.arg: md for md in self.entry.mds}
+        strides = self._get_strides()
+        tags = []
+        for arg, arg_strides in zip(self.strides_args, strides):
+            md = md_map.get(arg)
+            # Sparse md keeps its encoding in the tag field.
+            if md is None or md.format_kind == "sparse" or arg_strides:
+                continue
+            tags.append(f"--{arg[0]}tag={self._get_strides_tag(arg, md)}")
+        return " ".join(tags + [self._strides_flag(strides)]).strip()
+
+
+class StridesPairMixin(PerTensorTagStridesMixin):
+    strides_args = "src", "dst"
+
+
+class StridesTripletMixin(PerTensorTagStridesMixin):
+    strides_args = "src", "wei", "dst"
 
 
 class MultiDataTypeMixin:
@@ -624,7 +679,9 @@ class LRNConverter(AlgorithmMixin, Converter):
         return f"--alg={algs[alg]}"
 
 
-class MatmulConverter(StridesMixin, MultiDataTypeWithBiasMixin, Converter):
+class MatmulConverter(
+    StridesTripletMixin, MultiDataTypeWithBiasMixin, Converter
+):
     driver: str = "matmul"
 
     @property
@@ -745,7 +802,7 @@ class ReductionConverter(
         return " ".join(args)
 
 
-class ReorderConverter(StridesMixin, MultiDataTypeMixin, Converter):
+class ReorderConverter(StridesPairMixin, MultiDataTypeMixin, Converter):
     driver: str = "reorder"
 
     def _convert_flag(self, prefix, md: ir.MemoryDescriptor):

@@ -54,6 +54,7 @@ namespace {
 using mm2_output_t = sdpa_mm2_output_t;
 using schedule_t = sdpa_full_softmax_schedule_t;
 using kv_packing_t = sdpa_full_softmax_kv_packing_t;
+using fused_assignment_t = sdpa_fused_assignment_t;
 using b_packer_t = sdpa_brgemm_copy::b_packer_t;
 
 // Data type of the mm1/mm2 BRGEMM inputs (f32/f16/bf16): Q, K, V and P. The
@@ -600,11 +601,11 @@ struct blocking_hw_t {
     bool is_amx;
 };
 
-bool should_interleave_for_kv_reuse(bool multiple_query_blocks_guaranteed,
+bool should_interleave_for_kv_reuse(bool multiple_query_blocks,
         double concurrent_kv_bytes, const blocking_hw_t &hw,
         double score_tile_bytes) {
     // Interleaving promotes K/V reuse between query blocks of the same head.
-    if (!multiple_query_blocks_guaranteed) return false;
+    if (!multiple_query_blocks) return false;
 
     const double l3_left_bytes = static_cast<double>(hw.nthr)
             * (static_cast<double>(hw.l3_bytes) - score_tile_bytes);
@@ -617,7 +618,6 @@ struct query_blocking_t {
     dim_t min_item_rows;
     dim_t item_rows;
     double concurrent_kv_bytes;
-    bool multiple_query_blocks_guaranteed;
     bool interleave_items;
 };
 
@@ -650,11 +650,9 @@ query_blocking_t choose_query_blocking(const sdpa_desc_t &desc,
     const double estimated_score_tile_bytes
             = nstl::min<double>(score_tile_target_bytes,
                     static_cast<double>(q_block_max) * score_row_bytes);
-    // Both L3 checks skip the budget comparison if the queries fit within
-    // the row cap, even if the chosen block is smaller.
-    const bool multiple_query_blocks_guaranteed = desc.queries() > q_block_max;
+    // Before resolving a query block, use the row cap for this estimate.
     const bool interleave_items
-            = should_interleave_for_kv_reuse(multiple_query_blocks_guaranteed,
+            = should_interleave_for_kv_reuse(desc.queries() > q_block_max,
                     concurrent_kv_bytes, hw, estimated_score_tile_bytes);
     // For one K/V traversal and R query rows, ideal K/V traffic per score is
     // head_sizes * element_size / R bytes. At the unshared minimum-row target
@@ -672,7 +670,7 @@ query_blocking_t choose_query_blocking(const sdpa_desc_t &desc,
             * std::lround(nstl::max(q_rows, q_rows_min) / q_granule);
     item_rows = utils::saturate(q_granule, q_block_max, item_rows);
     return {q_granule, item_rows_min, item_rows, concurrent_kv_bytes,
-            multiple_query_blocks_guaranteed, interleave_items};
+            interleave_items};
 }
 
 // Return the largest query block allowed by the row target of a work item.
@@ -1054,15 +1052,12 @@ schedule_choice_t choose_schedule(const sdpa_desc_t &desc,
         choice.mm2_chunks = split_kv_partition::chunk_count(
                 split_chunks, kv_blocking.mm2_k_block, seq_kv);
     } else if (!choice.interleave_items) {
-        // The minimum row count or grouped-head rounding can exceed the
-        // preliminary estimate. Only enable interleave; keep q_block.
-        // Keep the original row-cap guard: seq_q at or below the cap skips
-        // the L3 comparison even if the resolved q_block gives several blocks.
+        // A grouped or rebalanced query block can create multiple work items
+        // even below the preliminary row cap. Keep the chosen blocks fixed.
         const double chosen_score_tile_bytes = static_cast<double>(
                 heads_per_item * q_block * score_row_bytes);
         choice.interleave_items = should_interleave_for_kv_reuse(
-                query_blocking.multiple_query_blocks_guaranteed,
-                query_blocking.concurrent_kv_bytes, hw,
+                seq_q > q_block, query_blocking.concurrent_kv_bytes, hw,
                 chosen_score_tile_bytes);
     }
     return choice;
@@ -1312,7 +1307,6 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
     conf.query_heads_per_item = choice.heads_per_item;
     conf.q_block = choice.q_block;
     conf.q_tail = seq_q % conf.q_block;
-    conf.interleave_items = choice.interleave_items;
     conf.split_kv.mm1_chunks = choice.mm1_chunks;
     conf.split_kv.mm2_chunks = choice.mm2_chunks;
 
@@ -1321,6 +1315,14 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
     conf.pack_v = need_copy_v;
 
     const bool split_kv = conf.schedule == schedule_t::split_kv;
+    if (!split_kv && choice.interleave_items)
+        conf.fused_assignment = fused_assignment_t::round_robin;
+    if (knobs.fused_assignment != fused_assignment_t::any) {
+        VCONDCHECK(primitive, create, dispatch, sdpa, !split_kv,
+                status::unimplemented, "%s",
+                "ONEDNN_SDPA_FUSED_ASSIGNMENT requires a fused schedule");
+        conf.fused_assignment = knobs.fused_assignment;
+    }
 
     // Per-tile packing avoids a separate pass but can repack tiles across
     // work items. Prefer it when a work item covers all query rows or uses
@@ -1357,7 +1359,8 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                 "batch=%lld heads_per_item=%lld stack_heads=%d "
                 "m_block=%lld q_tail=%lld mm1_tail=%lld mm2_tail=%lld "
                 "requested_chunks=%lld kv_packing=%d pack_k=%d pack_v=%d "
-                "mm2_output=%d scratch_per_thread=%zu shared_scratch=%zu\n",
+                "mm2_output=%d scratch_per_thread=%zu shared_scratch=%zu "
+                "fused_assignment=%d\n",
                 static_cast<long long>(seq_q), static_cast<long long>(seq_kv),
                 static_cast<long long>(desc.num_q_heads()),
                 static_cast<long long>(desc.num_kv_heads()),
@@ -1370,7 +1373,9 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                 static_cast<int>(conf.schedule),
                 static_cast<long long>(conf.split_kv.mm1_chunks),
                 static_cast<long long>(conf.split_kv.mm2_chunks), hw.l2_bytes,
-                hw.l3_bytes, static_cast<int>(conf.interleave_items),
+                hw.l3_bytes,
+                static_cast<int>(conf.fused_assignment
+                        == fused_assignment_t::round_robin),
                 static_cast<int>(conf.mm1_select_postop),
                 static_cast<long long>(desc.batch()),
                 static_cast<long long>(conf.query_heads_per_item),
@@ -1383,7 +1388,8 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                 static_cast<int>(conf.kv_packing),
                 static_cast<int>(conf.pack_k), static_cast<int>(conf.pack_v),
                 static_cast<int>(conf.mm2_output), conf.scratch_per_thread,
-                conf.shared_scratch_bytes);
+                conf.shared_scratch_bytes,
+                static_cast<int>(conf.fused_assignment));
     }
 
     return status::success;
@@ -1952,6 +1958,23 @@ private:
     size_t rhs_per_head_ = 0;
 };
 
+// Balance query rows, then move each boundary to the nearest work item edge.
+// The same rounded boundary ends one worker's range and starts the next.
+std::pair<dim_t, dim_t> weighted_query_range(dim_t groups, dim_t seq_q,
+        dim_t q_block, dim_t n_qblk, int ithr, int nthr) {
+    dim_t start, end;
+    balance211(groups * seq_q, nthr, ithr, start, end);
+    const dim_t full_rows = (n_qblk - 1) * q_block;
+    const dim_t half_tail = utils::div_up(seq_q - full_rows, dim_t {2});
+    const auto to_task = [&](dim_t row) {
+        const dim_t base = row / seq_q * n_qblk;
+        const dim_t offset = row % seq_q;
+        if (offset < full_rows) return base + (offset + q_block / 2) / q_block;
+        return base + n_qblk - 1 + (offset - full_rows >= half_tail);
+    };
+    return {to_task(start), to_task(end)};
+}
+
 // per_head and kv_head_group: each work item computes all keys of its query
 // block in the thread's score, P and pv tiles.
 void execute_fused(const exec_state_t &st) {
@@ -1988,10 +2011,23 @@ void execute_fused(const exec_state_t &st) {
     const dim_t work = desc.batch() * n_items * n_qblk;
     parallel(adjust_num_threads(conf.nthr, work), [&](int ithr, int nthr) {
         thread_state_t thread_state(st, ithr);
-        if (conf.interleave_items) {
+        if (conf.fused_assignment == fused_assignment_t::round_robin) {
             for (dim_t i = ithr; i < work; i += nthr)
                 body(thread_state, i / (n_items * n_qblk),
                         (i / n_qblk) % n_items, i % n_qblk);
+            return;
+        }
+        if (conf.fused_assignment == fused_assignment_t::weighted && n_qblk > 1
+                && conf.q_tail != 0) {
+            const auto range = weighted_query_range(desc.batch() * n_items,
+                    desc.queries(), conf.q_block, n_qblk, ithr, nthr);
+            dim_t b, h, q;
+            utils::nd_iterator_init(
+                    range.first, b, desc.batch(), h, n_items, q, n_qblk);
+            for (dim_t i = range.first; i < range.second; ++i) {
+                body(thread_state, b, h, q);
+                utils::nd_iterator_step(b, desc.batch(), h, n_items, q, n_qblk);
+            }
             return;
         }
         for_nd(ithr, nthr, desc.batch(), n_items, n_qblk,

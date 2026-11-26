@@ -92,12 +92,15 @@ enum class sdpa_full_softmax_schedule_t {
 // packs each tile into its own scratch right before using it.
 enum class sdpa_full_softmax_kv_packing_t { any, ahead, per_tile };
 
+enum class sdpa_fused_assignment_t { any, contiguous, round_robin, weighted };
+
 // Debugging / performance overrides of the strategy choices made by
 // configure(). The defaults let configure() choose everything.
 struct sdpa_full_softmax_knobs_t {
     sdpa_full_softmax_schedule_t schedule = sdpa_full_softmax_schedule_t::any;
     sdpa_full_softmax_kv_packing_t kv_packing
             = sdpa_full_softmax_kv_packing_t::any;
+    sdpa_fused_assignment_t fused_assignment = sdpa_fused_assignment_t::any;
     // seq_kv chunks per work item for split_kv; <= 0 lets configure() choose.
     dim_t split_kv_chunks = 0;
     // Allow stacking the query from each head of a work item into the
@@ -201,11 +204,10 @@ struct sdpa_full_softmax_conf_t {
     // together, so q_block == 1 and m_block == query_heads_per_item.
     dim_t q_block = 0, q_tail = 0;
     dim_t m_block = 0;
-    // per_head and kv_head_group: deal work items to threads round-robin, so
-    // threads running at the same time work on neighboring query blocks of the
-    // same KV head and read its K/V from the shared L3. Otherwise each thread
-    // gets one contiguous range of work items.
-    bool interleave_items = false;
+    // Round-robin can share K/V in L3. Contiguous and weighted assignment
+    // give each thread one task range.
+    sdpa_fused_assignment_t fused_assignment
+            = sdpa_fused_assignment_t::contiguous;
     // BRGEMM row strides: mm1_lda for Q and mm2_ldc for mm2's C. The user
     // output uses out_ld for direct stores, epilogue conversion or scattering.
     dim_t mm1_lda = 0, mm2_ldc = 0;

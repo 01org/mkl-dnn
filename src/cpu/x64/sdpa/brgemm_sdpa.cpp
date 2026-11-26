@@ -203,6 +203,19 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
                 utils::one_of(kv_packing, std::string(), std::string("auto")),
                 "unknown ONEDNN_SDPA_KV_PACKING value '%s'",
                 kv_packing.c_str());
+    // Keep block and schedule selection fixed during assignment sweeps.
+    const std::string assignment = getenv_string_user("SDPA_FUSED_ASSIGNMENT");
+    if (assignment == "contiguous")
+        knobs.fused_assignment = sdpa_fused_assignment_t::contiguous;
+    else if (assignment == "round_robin")
+        knobs.fused_assignment = sdpa_fused_assignment_t::round_robin;
+    else if (assignment == "weighted")
+        knobs.fused_assignment = sdpa_fused_assignment_t::weighted;
+    else
+        VDISPATCH_SDPA(
+                utils::one_of(assignment, std::string(), std::string("auto")),
+                "unknown ONEDNN_SDPA_FUSED_ASSIGNMENT value '%s'",
+                assignment.c_str());
     const std::string stack_heads = getenv_string_user("SDPA_STACK_HEADS");
     VDISPATCH_SDPA(utils::one_of(stack_heads, std::string(), std::string("0"),
                            std::string("1"), std::string("auto")),

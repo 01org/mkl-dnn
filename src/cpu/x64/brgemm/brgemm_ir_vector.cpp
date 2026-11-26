@@ -56,10 +56,8 @@ struct vector_compute_path_t : public compute_path_t {
         return acc;
     }
 
-    // Loads one B vector per N register, then for each M row broadcasts one A
-    // element and multiply-adds it into that row's accumulators. This is the
-    // `!n_bcast_1_load` variant of `gemm_microkernel()` in
-    // `jit_brgemm_kernel.cpp`.
+    // Load B once per N register, then broadcast A for each M row. One K
+    // step consumes one f32 element or four packed INT8 elements.
     void emit_microkernel(ir::ir_t &ir, const conf_t &cfg,
             const out_block_t &blk, const std::vector<ir::vreg_t> &acc,
             ir::vreg_t a_ptr, ir::vreg_t b_ptr, dim_t rd_start, int rd_loop,
@@ -73,24 +71,33 @@ struct vector_compute_path_t : public compute_path_t {
         for (int ld = 0; ld < blk.ld_block2; ld++)
             b[ld] = ir.new_vec(cfg.compute_path.dt_b);
         const ir::vreg_t a = ir.new_vec(cfg.compute_path.dt_a);
+        const bool is_int8 = cfg.compute_path.dt_acc == data_type::s32;
+        const int rd_step = cfg.compute_path.vnni_granularity;
+        assert(rd_start % rd_step == 0);
+        assert(rd_loop % rd_step == 0);
 
-        for (int rd = 0; rd < rd_loop; rd++) {
+        for (int rd = 0; rd < rd_loop; rd += rd_step) {
             const dim_t rd_pos = rd_start + rd;
 
             // Only the last register of a block can be partial, and a block
             // that has one holds nothing else, so the mask covers every B load
             // here.
             for (int ld = 0; ld < blk.ld_block2; ld++) {
-                if (blk.ld_tail_mask == ir::vreg_t::none)
-                    ir.vload(b[ld], b_ptr,
-                            cfg.b_off(rd_pos, cfg.ld_pos(blk, ld)),
+                const dim_t off = cfg.b_off(rd_pos, cfg.ld_pos(blk, ld));
+                if (is_int8) {
+                    if (blk.ld_tail_mask == ir::vreg_t::none)
+                        ir.vload_packed(b[ld], b_ptr, off);
+                    else
+                        ir.vload_packed_masked(
+                                b[ld], b_ptr, off, blk.ld_tail_mask);
+                } else if (blk.ld_tail_mask == ir::vreg_t::none) {
+                    ir.vload(b[ld], b_ptr, off, cfg.compute_path.dt_b,
+                            cfg.compute_path.b_load_hint);
+                } else {
+                    ir.vload_masked(b[ld], b_ptr, off, blk.ld_tail_mask,
                             cfg.compute_path.dt_b,
                             cfg.compute_path.b_load_hint);
-                else
-                    ir.vload_masked(b[ld], b_ptr,
-                            cfg.b_off(rd_pos, cfg.ld_pos(blk, ld)),
-                            blk.ld_tail_mask, cfg.compute_path.dt_b,
-                            cfg.compute_path.b_load_hint);
+                }
             }
 
             // One prefetch per B register, issued on the first `ld_block2`
@@ -98,8 +105,13 @@ struct vector_compute_path_t : public compute_path_t {
             // exactly once.
             int n_pf_b = 0;
             for (int bd = 0; bd < blk.bd_block; bd++) {
-                ir.vload_bcast(a, a_ptr, cfg.a_off(blk.bd_start + bd, rd_pos),
-                        cfg.compute_path.dt_a);
+                const dim_t a_off = cfg.a_off(blk.bd_start + bd, rd_pos);
+                if (is_int8)
+                    // Exactly four bytes: partial K groups are rejected by
+                    // init_conf(), so this never reads past a logical A row.
+                    ir.vload_packed_bcast(a, a_ptr, a_off);
+                else
+                    ir.vload_bcast(a, a_ptr, a_off, cfg.compute_path.dt_a);
                 if (n_pf_b < blk.ld_block2) {
                     // The prefetch address is one K block past the B loads, so
                     // it can be outside B. `check_displacements()` does not
@@ -113,8 +125,13 @@ struct vector_compute_path_t : public compute_path_t {
                     n_pf_b++;
                 }
 
-                for (int ld = 0; ld < blk.ld_block2; ld++)
-                    ir.vdot(acc[bd * blk.ld_block2 + ld], b[ld], a);
+                for (int ld = 0; ld < blk.ld_block2; ld++) {
+                    // `vpdpbusd` takes unsigned A before signed B.
+                    if (is_int8)
+                        ir.vdot(acc[bd * blk.ld_block2 + ld], a, b[ld]);
+                    else
+                        ir.vdot(acc[bd * blk.ld_block2 + ld], b[ld], a);
+                }
             }
         }
     }

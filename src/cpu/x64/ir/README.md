@@ -297,6 +297,10 @@ A group; it must not point the broadcast at fewer readable bytes. Each active B
 group also needs all four bytes physically present. The IR does not infer or
 insert tensor padding. Packed loads allow unaligned addresses.
 
+For INT8 BRGEMM, A is `A[m*LDA+k]` and standard VNNI B is
+`Bpacked[(k/4)*(4*LDB)+n*4+k%4]`, with group-row stride `4*LDB`.
+The microkernel accepts only complete four-element K groups.
+
 The AVX-512 backend also supports s32 `vzero`, `vadd`, `vload`, `vstore`,
 `vload_masked`, `vstore_masked`, `vload_scalar`, `vstore_scalar`, and
 `vload_bcast`. Memory operations require `mem_dt == data_type::s32`; masks count

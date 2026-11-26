@@ -622,12 +622,24 @@ ir::vreg_t load_per_n(ir::ir_t &ir, const out_block_t &blk, int ld,
     return v;
 }
 
+// Returns the inputs of the post-ops injector of the kernel.
+ir::postops_config_t postops_config(const conf_t &cfg) {
+    ir::postops_config_t postops;
+    postops.post_ops = &cfg.output.post_ops;
+    postops.dst_md = &cfg.output.dst_md;
+    postops.rhs_arg_offset = GET_OFF(post_ops_binary_rhs_arg_vec);
+    postops.dst_orig_off = GET_OFF(data_C_ptr_);
+    return postops;
+}
+
 // Loads what `stage` reads for the rows of `blk`, one f32 register for each N
-// register of `blk`. A common value is the same register for each. Returns no
-// register for `injector_postops`, which loads its own arguments.
+// register of `blk`. A common value is the same register for each. For
+// `injector_postops`, the list holds one entry for each right-hand-side
+// argument instead of each N register, as `ir::preload_inject_postops_rhs()`
+// returns it with `store_cfg.max_postops_rhs_regs`.
 std::vector<ir::vreg_t> load_stage_regs(ir::ir_t &ir, const conf_t &cfg,
-        const m_loop_input_regs_t &regs, const out_block_t &blk,
-        output_stage_t stage) {
+        const store_conf_t &store_cfg, const m_loop_input_regs_t &regs,
+        const out_block_t &blk, output_stage_t stage) {
 
     const output_conf_t &output = cfg.output;
     const ir::vreg_t src_scale_ptr = regs.invariant.src_scale_ptr;
@@ -671,7 +683,10 @@ std::vector<ir::vreg_t> load_stage_regs(ir::ir_t &ir, const conf_t &cfg,
                         regs.advancing.bias_ptr, off, output.dt_bias));
             }
             break;
-        case output_stage_t::injector_postops: break;
+        case output_stage_t::injector_postops:
+            stage_regs = ir::preload_inject_postops_rhs(
+                    ir, postops_config(cfg), store_cfg.max_postops_rhs_regs);
+            break;
         case output_stage_t::dst_scale: {
             // The caller passes the destination scale as f32.
             const ir::vreg_t v = load_common(
@@ -684,8 +699,7 @@ std::vector<ir::vreg_t> load_stage_regs(ir::ir_t &ir, const conf_t &cfg,
 }
 
 // One stage of a post-ops call, applied to the rows of `blk` in `acc`.
-// `stage_regs` holds what the stage reads for each N register of `blk`
-// (`load_stage_regs()`).
+// `stage_regs` holds what the stage reads (`load_stage_regs()`).
 void emit_post_ops_stage(ir::ir_t &ir, const conf_t &cfg,
         const store_conf_t &store_cfg, const m_loop_input_regs_t &regs,
         const out_block_t &blk, const std::vector<ir::vreg_t> &acc,
@@ -738,7 +752,7 @@ void emit_post_ops_stage(ir::ir_t &ir, const conf_t &cfg,
             const int n_elems = blk.ld_tail_mask != ir::vreg_t::none
                     ? cfg.blocking.ldb_tail
                     : cfg.blocking.ld_block;
-            ir.inject_postops(acc, blk_ptr, out_byte_off, n_elems);
+            ir.inject_postops(acc, blk_ptr, out_byte_off, n_elems, stage_regs);
             break;
         }
     }
@@ -783,7 +797,7 @@ void emit_output_path(ir::ir_t &ir, const conf_t &cfg,
     for (size_t i = 0; i < store_cfg.stages.size(); i++) {
         const output_stage_t stage = store_cfg.stages[i];
         const std::vector<ir::vreg_t> stage_regs = blk_stage_regs.empty()
-                ? load_stage_regs(ir, cfg, regs, blk, stage)
+                ? load_stage_regs(ir, cfg, store_cfg, regs, blk, stage)
                 : blk_stage_regs[i];
         emit_post_ops_stage(
                 ir, cfg, store_cfg, regs, blk, acc, stage, stage_regs);
@@ -814,11 +828,12 @@ bool uses_output_path(const compute_path_t &cp, const store_conf_t &store_cfg) {
             || store_cfg.convert_acc;
 }
 
-// Returns what each output stage reads for the rows `rows_blk` of `blk`, out of
-// `blk_stage_regs`, which holds what it reads for all of `blk`. Empty when
-// `blk_stage_regs` is.
+// Returns what each output stage of `store_cfg` reads for the rows `rows_blk`
+// of `blk`, out of `blk_stage_regs`, which holds what it reads for all of
+// `blk`. Empty when `blk_stage_regs` is.
 std::vector<std::vector<ir::vreg_t>> rows_stage_regs(const conf_t &cfg,
-        const out_block_t &blk, const out_block_t &rows_blk,
+        const store_conf_t &store_cfg, const out_block_t &blk,
+        const out_block_t &rows_blk,
         const std::vector<std::vector<ir::vreg_t>> &blk_stage_regs) {
 
     // The rows start at N register `ld_first` of the block.
@@ -827,8 +842,12 @@ std::vector<std::vector<ir::vreg_t>> rows_stage_regs(const conf_t &cfg,
     std::vector<std::vector<ir::vreg_t>> stage_regs(blk_stage_regs.size());
 
     for (size_t i = 0; i < blk_stage_regs.size(); i++) {
-        // `injector_postops` reads no register.
-        if (blk_stage_regs[i].empty()) continue;
+        // The list of `injector_postops` holds one entry for each argument,
+        // not for each N register, so the rows get all of it.
+        if (store_cfg.stages[i] == output_stage_t::injector_postops) {
+            stage_regs[i] = blk_stage_regs[i];
+            continue;
+        }
 
         const auto first = blk_stage_regs[i].begin() + ld_first;
         stage_regs[i].assign(first, first + rows_blk.ld_block2);
@@ -902,7 +921,7 @@ prev_block_t emit_block(ir::ir_t &ir, const conf_t &cfg,
         if (cp.passes_block_in_parts()) {
             for (const output_stage_t stage : store_cfg.stages) {
                 blk_stage_regs.push_back(
-                        load_stage_regs(ir, cfg, regs, blk, stage));
+                        load_stage_regs(ir, cfg, store_cfg, regs, blk, stage));
             }
         }
 
@@ -910,7 +929,8 @@ prev_block_t emit_block(ir::ir_t &ir, const conf_t &cfg,
                 [&](const out_block_t &rows_blk,
                         const std::vector<ir::vreg_t> &row_regs) {
             emit_output_path(ir, cfg, store_cfg, regs, rows_blk, row_regs,
-                    rows_stage_regs(cfg, blk, rows_blk, blk_stage_regs));
+                    rows_stage_regs(
+                            cfg, store_cfg, blk, rows_blk, blk_stage_regs));
         });
     } else if (acc_stores == acc_stores_t::none) {
         cp.store_accumulators(ir, cfg, blk, acc, regs.advancing.store_ptr);
@@ -1558,6 +1578,17 @@ status_t init_nest_confs(
         stages.push_back(output_stage_t::injector_postops);
     if (brg.with_dst_scales) stages.push_back(output_stage_t::dst_scale);
 
+    // The TMUL compute path passes a block in parts, so `emit_block()` loads
+    // the right-hand-side arguments of the post-ops once, before the first
+    // part, into the vector registers the rows of an output path call leave.
+    // On the vector compute path the stage runs once per block, and the
+    // accumulators take the registers the arguments would need
+    // (`calculate_max_bcast_block()`), so the injector reads them itself.
+    conf.nest_with_post_ops.store.max_postops_rhs_regs = is_tmul
+            ? isa_num_vregs(brg.isa_impl)
+                    - conf.compute_path.rows_per_output_path_call
+            : 0;
+
     // `jit_brgemm_kernel_t` ignores `prfC`, and the uker emits nothing for its
     // distances other than `dist0`. In a kernel with a post-ops call, the uker
     // prefetches nothing on a call without post-ops.
@@ -1703,11 +1734,7 @@ struct jit_brgemm_ir_kernel_t : public brgemm_kernel_t {
         ir::codegen_config_t codegen_cfg;
         if (conf_.nest_with_post_ops.store.has_stage(
                     output_stage_t::injector_postops)) {
-            ir::postops_config_t &postops = codegen_cfg.postops;
-            postops.post_ops = &conf_.output.post_ops;
-            postops.dst_md = &conf_.output.dst_md;
-            postops.rhs_arg_offset = GET_OFF(post_ops_binary_rhs_arg_vec);
-            postops.dst_orig_off = GET_OFF(data_C_ptr_);
+            codegen_cfg.postops = postops_config(conf_);
         }
         codegen_cfg.tiles = tiles_;
 

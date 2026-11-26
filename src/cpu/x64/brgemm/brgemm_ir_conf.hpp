@@ -230,12 +230,16 @@ struct output_conf_t {
 //                           stores
 //   convert_acc           - the stores convert the accumulators to the data
 //                           type of the destination
+//   max_postops_rhs_regs  - the most right-hand-side arguments of
+//                           `injector_postops` that `load_stage_regs()` loads
+//                           in registers. The injector reads the others itself
 struct store_conf_t {
     bool to_d = false;
     std::vector<output_stage_t> stages;
     bool interleave_acc_stores = false;
     bool prefetch = false;
     bool convert_acc = false;
+    int max_postops_rhs_regs = 0;
 
     bool has_stage(output_stage_t stage) const {
         return std::find(stages.begin(), stages.end(), stage) != stages.end();

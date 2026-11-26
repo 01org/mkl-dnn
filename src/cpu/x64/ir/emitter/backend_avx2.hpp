@@ -136,6 +136,11 @@ struct avx2_backend_t {
         JIT_ASSERT(!"vload_packed_bcast: requires AVX-512 backend");
     }
 
+    void vload_packed_bcast_partial(int /*d*/, int /*base*/, dim_t /*disp*/,
+            data_type_t /*dt*/, dim_t /*n_bytes*/, int /*workspace*/) {
+        JIT_ASSERT(!"vload_packed_bcast_partial: requires AVX-512 backend");
+    }
+
     void vadd(int d, int s, data_type_t dt) { // dst += s0
         if (dt == data_type::f32)
             gen().vaddps(Xbyak::Ymm(d), Xbyak::Ymm(d), Xbyak::Ymm(s));

@@ -504,8 +504,6 @@ void emit_k_level(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
     const std::vector<block_run_t> runs = k_runs(cfg.blocking);
     const dim_t k_size = level_size(runs);
 
-    // K tail needs no mask. A reduction step reads a full B vector along N
-    // and one element of A, so a short tail is just fewer steps.
     dim_t k_pos = 0;
     emit_level(ir, runs, nest_cfg.k_form, k_pos,
             [&](dim_t rd_loop, dim_t rd_start) {
@@ -1331,10 +1329,13 @@ status_t init_vector_conf(
                         && brg.is_b_data_layout_vnni() && brg.ld_block == 16
                         && brg.rd_step == 4 && brg.ld_step == 4,
                 VERBOSE_UNSUPPORTED_FEATURE, "INT8 VNNI layout/blocking");
-        VCONDCHECK_BRGEMM_IR(brg.reduce_dim > 0 && brg.reduce_dim % 4 == 0
-                        && brg.rd_block > 0 && brg.rd_block % 4 == 0
-                        && brg.rdb_tail % 4 == 0,
-                VERBOSE_UNSUPPORTED_FEATURE, "partial INT8 K group");
+        // Only the final K block may end in a partial group. Full blocks
+        // and all pointer steps must stay on VNNI group boundaries.
+        VCONDCHECK_BRGEMM_IR(brg.reduce_dim > 0 && brg.rd_block > 0
+                        && brg.rd_block % 4 == 0 && brg.rdb >= 0
+                        && brg.rdb == brg.reduce_dim / brg.rd_block
+                        && brg.rdb_tail == brg.reduce_dim % brg.rd_block,
+                VERBOSE_UNSUPPORTED_FEATURE, "INT8 K blocking");
         VCONDCHECK_BRGEMM_IR(brg.bcast_dim > 0 && brg.load_dim > 0
                         && brg.brgattr.max_bs > 0 && brg.LDA >= brg.reduce_dim
                         && brg.LDB >= brg.load_dim && brg.LDC >= brg.load_dim,
@@ -1677,8 +1678,13 @@ status_t check_displacements(const conf_t &conf, const nest_conf_t &nest_cfg) {
 
     VCONDCHECK_BRGEMM_IR(fits(conf.a_off(m, k)), VERBOSE_UNSUPPORTED_FEATURE,
             "A displacement overflows int32");
-    VCONDCHECK_BRGEMM_IR(fits(conf.b_off(k, n)), VERBOSE_UNSUPPORTED_FEATURE,
-            "B displacement overflows int32");
+    // INT8 B loads and pointer steps start on group boundaries. A partial
+    // final group does not advance the pointer to the next group.
+    const dim_t packed_k = conf.compute_path.dt_acc == data_type::s32
+            ? utils::rnd_dn(k, conf.compute_path.vnni_granularity)
+            : k;
+    VCONDCHECK_BRGEMM_IR(fits(conf.b_off(packed_k, n)),
+            VERBOSE_UNSUPPORTED_FEATURE, "B displacement overflows int32");
     VCONDCHECK_BRGEMM_IR(fits(conf.c_off(m, n)), VERBOSE_UNSUPPORTED_FEATURE,
             "C displacement overflows int32");
     VCONDCHECK_BRGEMM_IR(

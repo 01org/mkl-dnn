@@ -16,6 +16,7 @@
 
 // The vector compute path of the IR-based BRGEMM kernel.
 
+#include <algorithm>
 #include <cassert>
 #include <memory>
 #include <vector>
@@ -74,7 +75,6 @@ struct vector_compute_path_t : public compute_path_t {
         const bool is_int8 = cfg.compute_path.dt_acc == data_type::s32;
         const int rd_step = cfg.compute_path.vnni_granularity;
         assert(rd_start % rd_step == 0);
-        assert(rd_loop % rd_step == 0);
 
         for (int rd = 0; rd < rd_loop; rd += rd_step) {
             const dim_t rd_pos = rd_start + rd;
@@ -106,12 +106,16 @@ struct vector_compute_path_t : public compute_path_t {
             int n_pf_b = 0;
             for (int bd = 0; bd < blk.bd_block; bd++) {
                 const dim_t a_off = cfg.a_off(blk.bd_start + bd, rd_pos);
-                if (is_int8)
-                    // Exactly four bytes: partial K groups are rejected by
-                    // init_conf(), so this never reads past a logical A row.
-                    ir.vload_packed_bcast(a, a_ptr, a_off);
-                else
+                if (is_int8) {
+                    const int n_bytes = std::min(4, rd_loop - rd);
+                    if (n_bytes == 4)
+                        ir.vload_packed_bcast(a, a_ptr, a_off);
+                    else
+                        // Zero unused A bytes so B padding cannot affect the dot.
+                        ir.vload_packed_bcast_partial(a, a_ptr, a_off, n_bytes);
+                } else {
                     ir.vload_bcast(a, a_ptr, a_off, cfg.compute_path.dt_a);
+                }
                 if (n_pf_b < blk.ld_block2) {
                     // The prefetch address is one K block past the B loads, so
                     // it can be outside B. `check_displacements()` does not

@@ -34,6 +34,7 @@
 
 #include <bitset>
 #include <cassert>
+#include <cstdint>
 
 #include "common/c_types_map.hpp"
 #include "cpu/x64/ir/emitter/emitter.hpp"
@@ -195,6 +196,32 @@ struct avx512_backend_t {
         JIT_ASSERT(jit_generator_t::imm_fits_int32(disp));
         gen().vpbroadcastd(
                 Xbyak::Zmm(d), gen().ptr[Xbyak::Reg64(base) + (int)disp]);
+    }
+
+    void vload_packed_bcast_partial(int d, int base, dim_t disp, data_type_t dt,
+            dim_t n_bytes, int workspace) {
+        JIT_ASSERT(utils::one_of(dt, data_type::u8, data_type::s8)
+                && "partial packed broadcast: expected u8 or s8");
+        JIT_ASSERT(n_bytes >= 1 && n_bytes <= 3
+                && "partial packed broadcast: expected 1..3 bytes");
+        JIT_ASSERT(disp >= INT32_MIN && disp <= INT32_MAX - (n_bytes - 1)
+                && "partial packed broadcast: displacement overflows int32");
+        JIT_ASSERT(workspace != base
+                && "partial packed broadcast: workspace aliases base");
+        const Xbyak::Reg64 ptr(base);
+        const Xbyak::Reg32 tmp(workspace);
+        if (n_bytes == 1) {
+            gen().movzx(tmp, gen().byte[ptr + (int)disp]);
+        } else if (n_bytes == 2) {
+            gen().movzx(tmp, gen().word[ptr + (int)disp]);
+        } else {
+            // Read only the third byte and the first word. Replacing the low
+            // word after shifting preserves byte 2 and leaves byte 3 zero.
+            gen().movzx(tmp, gen().byte[ptr + (int)(disp + 2)]);
+            gen().shl(tmp, 16);
+            gen().mov(Xbyak::Reg16(workspace), gen().word[ptr + (int)disp]);
+        }
+        gen().vpbroadcastd(Xbyak::Zmm(d), tmp);
     }
 
     void vadd(int d, int s, data_type_t dt) { // dst += s0

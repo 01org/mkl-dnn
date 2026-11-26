@@ -305,6 +305,16 @@ void emit(backend_t &be, const ir_t &ir, const reg_alloc_result_t &alloc,
                 if (spilled(op.dst)) spill_store(op.dst, d);
                 break;
             }
+            case op_kind_t::vload_packed_bcast_partial: {
+                int base = gpr_use(op.mem.base).getIdx();
+                int d = reg_of(op.dst);
+                int ws = reg_of(op.s0); // overwritten, no reload needed
+                be.vload_packed_bcast_partial(
+                        d, base, op.mem.disp, dt_of(op.dst), op.imm, ws);
+                if (spilled(op.dst)) spill_store(op.dst, d);
+                // The internal workspace has no users, so no spill store.
+                break;
+            }
             case op_kind_t::vdot: { // rmw: reads and writes dst
                 int d = vec_use(op.dst);
                 int a = vec_use(op.s0);

@@ -195,6 +195,18 @@ void ir_t::vload_packed_bcast(vreg_t dst, vreg_t base, dim_t disp) {
     append_packed_load(op_kind_t::vload_packed_bcast, dst, base, disp);
 }
 
+void ir_t::vload_packed_bcast_partial(
+        vreg_t dst, vreg_t base, dim_t disp, int n_bytes) {
+    assert(n_bytes >= 1 && n_bytes <= 3
+            && "partial packed broadcast: expected 1..3 bytes");
+    // The three-byte load also encodes disp + 2.
+    assert(disp >= INT32_MIN && disp <= INT32_MAX - (n_bytes - 1)
+            && "partial packed broadcast: displacement overflows int32");
+    append_packed_load(op_kind_t::vload_packed_bcast_partial, dst, base, disp);
+    ops_.back().imm = n_bytes;
+    ops_.back().s0 = new_gpr();
+}
+
 void ir_t::vdot(vreg_t dst, vreg_t a, vreg_t b) {
     op_t op;
     op.kind = op_kind_t::vdot;
@@ -466,8 +478,9 @@ void ir_t::assert_innermost_if(int if_idx) const {
 // - Operations that both read and write the same register (like add_imm,
 //   vdot) count as both a use and a def, because they read the old value
 //   and then overwrite it.
-// - vhreduce only writes its workspace (s0). The lowering overwrites the
-//   workspace before reading it, so its old value is never needed.
+// - vhreduce and vload_packed_bcast_partial only write their workspace (s0).
+//   The lowering overwrites it before reading it, so its old value is never
+//   needed.
 // - A base register used for memory access counts as a read (use),
 //   unless it's a fixed parameter register.
 // - Control operations like loop_end both read and write the loop counter.
@@ -510,6 +523,11 @@ void ir_t::def_use(
         case op_kind_t::vload_packed_bcast:
             u(op.mem.base);
             d(op.dst);
+            break;
+        case op_kind_t::vload_packed_bcast_partial:
+            u(op.mem.base);
+            d(op.dst);
+            d(op.s0);
             break;
         case op_kind_t::vstore:
         case op_kind_t::vstore_scalar:

@@ -336,6 +336,7 @@ struct conf_t {
         return dt_sz_a() * (bd * compute_path.lda + rd);
     }
 
+    // At an INT8 K tail, B still holds four bytes per active column.
     dim_t b_off(dim_t rd, dim_t ld) const {
         return dt_sz_b()
                 * (rd * compute_path.ldb + ld * compute_path.vnni_granularity);

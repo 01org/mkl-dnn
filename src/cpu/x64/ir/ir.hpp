@@ -133,6 +133,9 @@ enum class op_kind_t {
     vload_packed_masked,
     // Read exactly four bytes and replicate the group in every dword lane.
     vload_packed_bcast,
+    // Read imm (1..3) bytes, zero the rest of a dword and broadcast it.
+    // s0 is an internally allocated GPR workspace (overwritten).
+    vload_packed_bcast_partial,
     // dst += sum_{i=0}^{N-1} (s0[i] * s1[i]), where N is the dot length
     vdot,
     // dst += s0 (vector add)
@@ -264,11 +267,13 @@ enum class prefetch_kind_t { t0, t1, write };
 // kind - which operation this is. Determines how other fields are used.
 // dst  - virtual register that is written to, or `none` if none is written.
 //        Some ops (e.g. vdot/vadd) both read from and write to dst.
-// s0,s1 - source virtual registers (inputs), or `none` if not used.
+// s0,s1 - source virtual registers (inputs), or `none` if not used. Some ops
+//         use s0 as an overwritten workspace instead (see op_kind_t).
 // imm   - immediate value whose meaning depends on the kind:
 //         * mov_imm        -> literal constant
 //         * loop_begin     -> loop trip count
 //         * set_mask_imm   -> active element count
+//         * vload_packed_bcast_partial -> byte count (1..3)
 //         * inject_postops -> index into inject_postops_args()
 //         * if_begin       -> right-hand side of the comparison when s1 is
 //                             none
@@ -402,10 +407,14 @@ struct DNNL_API ir_t {
     void vload_bcast(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt);
     // Packed memory and register types are identical (u8 or s8); no conversion.
     // On AVX-512 a full load reads 64 bytes, and a mask counts 4-byte groups.
-    // The broadcast requires four readable bytes, including at a K tail.
+    // The full broadcast requires four readable bytes, including at a K tail.
     void vload_packed(vreg_t dst, vreg_t base, dim_t disp);
     void vload_packed_masked(vreg_t dst, vreg_t base, dim_t disp, vreg_t mask);
     void vload_packed_bcast(vreg_t dst, vreg_t base, dim_t disp);
+    // Read exactly n_bytes (1..3), zero unused bytes of the packed dword,
+    // then broadcast. Allocates its own GPR workspace, exposed in op.s0.
+    void vload_packed_bcast_partial(
+            vreg_t dst, vreg_t base, dim_t disp, int n_bytes);
     // f32 += f32*f32, f32 += dot2(bf16,bf16), or
     // s32 += dot4(u8,s8). INT8 order is unsigned a, signed b; accumulation
     // wraps modulo 2^32 (no saturation). ISA support is checked by the backend.

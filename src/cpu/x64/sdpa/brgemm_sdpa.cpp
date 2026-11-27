@@ -220,11 +220,14 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
                 "unknown ONEDNN_SDPA_FUSED_ASSIGNMENT value '%s'",
                 assignment.c_str());
     const std::string scoring = getenv_string_user("SDPA_FUSED_WORKER_SCORING");
-    VDISPATCH_SDPA(utils::one_of(scoring, std::string(), std::string("0"),
-                           std::string("1")),
-            "unknown ONEDNN_SDPA_FUSED_WORKER_SCORING value '%s'",
-            scoring.c_str());
-    knobs.score_fused_workers = scoring == "1";
+    if (scoring == "1")
+        knobs.fused_scoring = sdpa_fused_scoring_t::query_block;
+    else if (scoring == "2")
+        knobs.fused_scoring = sdpa_fused_scoring_t::query_block_and_packing;
+    else
+        VDISPATCH_SDPA(scoring.empty() || scoring == "0",
+                "unknown ONEDNN_SDPA_FUSED_WORKER_SCORING value '%s'",
+                scoring.c_str());
     const std::string q_block = getenv_string_user("SDPA_FUSED_Q_BLOCK");
     if (!q_block.empty()) {
         char *end;

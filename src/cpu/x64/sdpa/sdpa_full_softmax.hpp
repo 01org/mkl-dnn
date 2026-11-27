@@ -93,6 +93,7 @@ enum class sdpa_full_softmax_schedule_t {
 enum class sdpa_full_softmax_kv_packing_t { any, ahead, per_tile };
 
 enum class sdpa_fused_assignment_t { any, contiguous, round_robin, weighted };
+enum class sdpa_fused_scoring_t { off, query_block, query_block_and_packing };
 
 // Debugging / performance overrides of the strategy choices made by
 // configure(). The defaults let configure() choose everything.
@@ -101,7 +102,7 @@ struct sdpa_full_softmax_knobs_t {
     sdpa_full_softmax_kv_packing_t kv_packing
             = sdpa_full_softmax_kv_packing_t::any;
     sdpa_fused_assignment_t fused_assignment = sdpa_fused_assignment_t::any;
-    bool score_fused_workers = false;
+    sdpa_fused_scoring_t fused_scoring = sdpa_fused_scoring_t::off;
     dim_t fused_q_block = 0;
     // seq_kv chunks per work item for split_kv; <= 0 lets configure() choose.
     dim_t split_kv_chunks = 0;

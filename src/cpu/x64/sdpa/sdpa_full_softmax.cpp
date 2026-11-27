@@ -55,6 +55,7 @@ namespace {
 using mm2_output_t = sdpa_mm2_output_t;
 using schedule_t = sdpa_full_softmax_schedule_t;
 using kv_packing_t = sdpa_full_softmax_kv_packing_t;
+using fused_scoring_t = sdpa_fused_scoring_t;
 using fused_assignment_t = sdpa_fused_assignment_t;
 using b_packer_t = sdpa_brgemm_copy::b_packer_t;
 
@@ -1177,27 +1178,73 @@ double fused_worker_cost(const fused_tasks_t &tasks, int nthr, double full_cost,
     return peak;
 }
 
-dim_t choose_fused_worker_q_block(const sdpa_desc_t &desc,
+size_t packed_b_bytes(dim_t rows, dim_t cols, data_type_t dt) {
+    return static_cast<size_t>(b_packer_t::packed_k(rows, dt))
+            * b_packer_t::packed_ld(cols) * types::data_type_size(dt);
+}
+
+struct fused_choice_t {
+    dim_t q_block;
+    kv_packing_t packing;
+};
+
+fused_choice_t choose_fused_plan(const sdpa_desc_t &desc,
         const blocking_hw_t &hw, const query_blocking_t &blocking,
-        data_type_t mm_dt, size_t score_row_bytes, dim_t heads_per_item,
-        dim_t legacy_q_block, fused_assignment_t forced) {
+        const sdpa_full_softmax_conf_t &conf, data_type_t mm_dt,
+        size_t score_row_bytes, const sdpa_full_softmax_knobs_t &knobs,
+        fused_scoring_t scoring) {
     const auto coefs = schedule_cost_coefs(hw.is_amx);
+    const dim_t heads_per_item = conf.query_heads_per_item;
     const dim_t groups = desc.batch() * (desc.num_q_heads() / heads_per_item);
     const dim_t hs = desc.head_size() + desc.values();
     const double keys = static_cast<double>(desc.keys());
-    const double kv_bytes = keys * hs * types::data_type_size(mm_dt);
+    const auto dt_size = types::data_type_size(mm_dt);
+    const double kv_bytes = keys * hs * dt_size;
     const double shared_cost = coefs.total_kv_byte * groups * kv_bytes;
-    const auto task_cost = [&](dim_t rows) {
+    const bool model_packing
+            = scoring == fused_scoring_t::query_block_and_packing
+            && (conf.pack_k || conf.pack_v);
+    const double packed_source = model_packing ? keys * dt_size
+                    * ((conf.pack_k ? desc.head_size() : 0)
+                            + (conf.pack_v ? desc.values() : 0))
+                                               : 0;
+    const double packed_per_head
+            = (model_packing && conf.pack_k
+                              ? static_cast<double>(packed_b_bytes(
+                                        desc.head_size(), desc.keys(), mm_dt))
+                              : 0.)
+            + (model_packing && conf.pack_v
+                            ? packed_b_bytes(desc.keys(), desc.values(), mm_dt)
+                            : 0.);
+    const auto tiled_bytes = [&](dim_t block, bool is_k) {
+        const auto bytes = [&](dim_t n) {
+            return is_k ? packed_b_bytes(desc.head_size(), n, mm_dt)
+                        : packed_b_bytes(n, desc.values(), mm_dt);
+        };
+        return static_cast<double>(desc.keys() / block) * bytes(block)
+                + bytes(desc.keys() % block);
+    };
+    const double tile_writes
+            = (model_packing && conf.pack_k
+                              ? tiled_bytes(conf.mm1_n_block, true)
+                              : 0.)
+            + (model_packing && conf.pack_v
+                            ? tiled_bytes(conf.mm2_k_block, false)
+                            : 0.);
+    const double kv_heads
+            = static_cast<double>(desc.batch()) * desc.num_kv_heads();
+    const double head_reads = head_call_kv_reads(heads_per_item, false);
+    const auto task_cost = [&](dim_t rows, double read_cost) {
         const dim_t mac_rows
                 = hw.is_amx ? utils::rnd_up(rows, blocking.granule) : rows;
-        return coefs.kv_byte * kv_bytes
-                * head_call_kv_reads(heads_per_item, false)
+        return read_cost
                 + keys * heads_per_item
                 * (coefs.mac * mac_rows * hs + coefs.score * 2 * rows);
     };
-    const auto score = [&](dim_t qb) {
+    const auto score = [&](fused_choice_t plan) {
+        const dim_t qb = plan.q_block;
         const auto assignment = select_fused_assignment(desc, hw, blocking,
-                score_row_bytes, heads_per_item, qb, forced);
+                score_row_bytes, heads_per_item, qb, knobs.fused_assignment);
         const fused_tasks_t tasks(groups, desc.queries(), qb, assignment);
         // Mirror adjust_num_threads() for top-level execution, ignoring
         // OpenMP nesting at primitive creation time.
@@ -1207,23 +1254,72 @@ dim_t choose_fused_worker_q_block(const sdpa_desc_t &desc,
         const int nthr
                 = static_cast<int>(nstl::min<dim_t>(hw.nthr, tasks.count));
 #endif
-        return fused_worker_cost(
-                       tasks, nthr, task_cost(qb), task_cost(tasks.tail_rows()))
-                + shared_cost;
+        double read_cost = coefs.kv_byte * kv_bytes * head_reads;
+        double traffic_cost = shared_cost;
+        if (model_packing && plan.packing == kv_packing_t::per_tile) {
+            // Each work item packs once, sharing tiles across its heads.
+            // The source read replaces the packed read for the first head;
+            // subsequent heads consume the same hot tile.
+            read_cost += coefs.kv_byte
+                    * (tile_writes * 0.5 - packed_source * (head_reads - 1));
+            traffic_cost += coefs.total_kv_byte * tasks.count * packed_source;
+        } else if (model_packing) {
+            const double copy_bytes
+                    = kv_heads * (packed_source + packed_per_head);
+            // Provisional launch estimate, used for ranking, not execution.
+            constexpr double packing_launch_ns = 10000;
+            traffic_cost
+                    += packing_launch_ns + copy_bytes * coefs.total_kv_byte;
+
+            if (hw.l3_bytes > 0) {
+                // Source and packed data compete with score/P across calls.
+                const dim_t active = nstl::min<dim_t>(nthr, tasks.count);
+                const double footprint = kv_heads * kv_bytes
+                        + kv_heads * packed_per_head
+                        + static_cast<double>(active) * heads_per_item * qb
+                                * score_row_bytes;
+                const double spill = nstl::max(0.,
+                        1.
+                                - static_cast<double>(hw.l3_bytes) * hw.nthr
+                                        / footprint);
+                read_cost
+                        += coefs.kv_byte * packed_per_head * head_reads * spill;
+                traffic_cost += coefs.total_kv_byte * tasks.count
+                        * packed_per_head * spill;
+            }
+        }
+        return fused_worker_cost(tasks, nthr, task_cost(qb, read_cost),
+                       task_cost(tasks.tail_rows(), read_cost))
+                + traffic_cost;
     };
-    dim_t best = legacy_q_block;
+    fused_choice_t best {conf.q_block, conf.kv_packing};
     double best_cost = score(best);
+    const auto consider = [&](dim_t qb, kv_packing_t packing) {
+        if (qb == best.q_block && packing == best.packing) return;
+        const fused_choice_t candidate {qb, packing};
+        const double cost = score(candidate);
+        if (cost * 1.02 < best_cost) {
+            best = candidate;
+            best_cost = cost;
+        }
+    };
+    const auto consider_block = [&](dim_t qb) {
+        consider(qb, conf.kv_packing);
+        if (model_packing && knobs.kv_packing == kv_packing_t::any)
+            consider(qb,
+                    conf.kv_packing == kv_packing_t::ahead
+                            ? kv_packing_t::per_tile
+                            : kv_packing_t::ahead);
+    };
+    consider_block(conf.q_block);
+    if (knobs.fused_q_block > 0) return best;
+
     const dim_t max_qb = max_q_block(desc, blocking, heads_per_item);
     const dim_t min_qb = nstl::max(blocking.granule,
             utils::div_up(blocking.min_item_rows, heads_per_item));
     for (dim_t qb = max_qb; qb >= min_qb;
             qb = utils::rnd_dn(qb - 1, blocking.granule)) {
-        if (qb == legacy_q_block) continue;
-        const double cost = score(qb);
-        if (cost * 1.02 < best_cost) {
-            best = qb;
-            best_cost = cost;
-        }
+        if (qb != conf.q_block) consider_block(qb);
     }
     return best;
 }
@@ -1287,8 +1383,7 @@ tensor_copy_desc_t make_b_copy_desc(size_t scratch_offset, dim_t rows,
     copy_desc.scratch_offset = scratch_offset;
     copy_desc.padded_k = b_packer_t::packed_k(rows, mm_dt);
     copy_desc.vnni_factor = needs_vnni ? data_type_vnni_granularity(mm_dt) : 1;
-    copy_desc.head_stride = static_cast<size_t>(copy_desc.padded_k)
-            * b_packer_t::packed_ld(cols) * types::data_type_size(mm_dt);
+    copy_desc.head_stride = packed_b_bytes(rows, cols, mm_dt);
     copy_desc.batch_stride
             = static_cast<size_t>(num_head_kv) * copy_desc.head_stride;
     return copy_desc;
@@ -1451,17 +1546,33 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
     conf.pack_k_for_aliasing = kv_blocking.pack_k_for_aliasing;
     conf.pack_k = kv_blocking.pack_k;
     conf.pack_v = need_copy_v;
+    conf.mm1_n_block = kv_blocking.mm1_n_block;
+    conf.mm1_n_tail = seq_kv % conf.mm1_n_block;
+    conf.mm2_k_block = nstl::min(seq_kv, kv_blocking.mm2_k_block);
+    conf.mm2_k_tail = seq_kv % conf.mm2_k_block;
 
     const bool split_kv = conf.schedule == schedule_t::split_kv;
+    // Keep the legacy packing mode for isolated reblocking experiments.
+    conf.kv_packing = knobs.kv_packing;
+    if (conf.kv_packing == kv_packing_t::any)
+        conf.kv_packing = split_kv || choice.q_block == seq_q
+                ? kv_packing_t::per_tile
+                : kv_packing_t::ahead;
+
     VCONDCHECK(primitive, create, dispatch, sdpa,
             !split_kv
                     || (knobs.fused_assignment == fused_assignment_t::any
-                            && !knobs.score_fused_workers
+                            && knobs.fused_scoring
+                                    != fused_scoring_t::query_block
                             && knobs.fused_q_block == 0),
             status::unimplemented, "%s",
             "SDPA fused overrides require a fused schedule");
-    const bool score_fused_workers = knobs.score_fused_workers
-            && knobs.fused_q_block == 0 && seq_q > 1;
+    auto scoring = knobs.fused_scoring;
+    if (split_kv || seq_q == 1
+            || (knobs.fused_q_block > 0
+                    && (scoring == fused_scoring_t::query_block
+                            || knobs.kv_packing != kv_packing_t::any)))
+        scoring = fused_scoring_t::off;
     if (!split_kv) {
         if (knobs.fused_q_block > 0) {
             const dim_t qb = knobs.fused_q_block;
@@ -1475,10 +1586,12 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                     static_cast<long long>(qb),
                     static_cast<long long>(query_blocking.granule));
             conf.q_block = qb;
-        } else if (score_fused_workers) {
-            conf.q_block = choose_fused_worker_q_block(desc, hw, query_blocking,
-                    mm_dt, score_row_bytes, conf.query_heads_per_item,
-                    choice.q_block, knobs.fused_assignment);
+        }
+        if (scoring != fused_scoring_t::off) {
+            const auto plan = choose_fused_plan(desc, hw, query_blocking, conf,
+                    mm_dt, score_row_bytes, knobs, scoring);
+            conf.q_block = plan.q_block;
+            conf.kv_packing = plan.packing;
         }
         conf.fused_assignment = select_fused_assignment(desc, hw,
                 query_blocking, score_row_bytes, conf.query_heads_per_item,
@@ -1486,20 +1599,6 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
     }
     conf.q_tail = seq_q % conf.q_block;
 
-    // Per-tile packing avoids a separate pass but can repack tiles across
-    // work items. Prefer it when a work item covers all query rows or uses
-    // split_kv; chunks of a given query block pack disjoint key ranges.
-    // Keep the baseline packing mode for isolated reblocking experiments.
-    conf.kv_packing = knobs.kv_packing;
-    if (conf.kv_packing == kv_packing_t::any)
-        conf.kv_packing = split_kv || choice.q_block == seq_q
-                ? kv_packing_t::per_tile
-                : kv_packing_t::ahead;
-
-    conf.mm1_n_block = kv_blocking.mm1_n_block;
-    conf.mm1_n_tail = seq_kv % conf.mm1_n_block;
-    conf.mm2_k_block = nstl::min(seq_kv, kv_blocking.mm2_k_block);
-    conf.mm2_k_tail = seq_kv % conf.mm2_k_block;
     // >1 block -> mm2 accumulates across blocks: the first block uses a beta = 0
     // kernel (fresh C) and the rest beta = 1, so no destination pre-zeroing is
     // needed. A single block keeps the original fresh-C (beta = 0) path.
@@ -1554,7 +1653,7 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                 static_cast<int>(conf.mm2_output), conf.scratch_per_thread,
                 conf.shared_scratch_bytes,
                 static_cast<int>(conf.fused_assignment),
-                static_cast<int>(score_fused_workers),
+                static_cast<int>(scoring),
                 static_cast<long long>(choice.q_block));
     }
 

@@ -14,6 +14,9 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <climits>
+#include <cstdlib>
+
 #include "common/host_scalar_memory_storage.hpp"
 #include "common/memory_tracking.hpp"
 #include "common/type_helpers.hpp"
@@ -216,6 +219,23 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
                 utils::one_of(assignment, std::string(), std::string("auto")),
                 "unknown ONEDNN_SDPA_FUSED_ASSIGNMENT value '%s'",
                 assignment.c_str());
+    const std::string scoring = getenv_string_user("SDPA_FUSED_WORKER_SCORING");
+    VDISPATCH_SDPA(utils::one_of(scoring, std::string(), std::string("0"),
+                           std::string("1")),
+            "unknown ONEDNN_SDPA_FUSED_WORKER_SCORING value '%s'",
+            scoring.c_str());
+    knobs.score_fused_workers = scoring == "1";
+    const std::string q_block = getenv_string_user("SDPA_FUSED_Q_BLOCK");
+    if (!q_block.empty()) {
+        char *end;
+        const long long block = std::strtoll(q_block.c_str(), &end, 10);
+        VDISPATCH_SDPA(block > 0 && block <= INT_MAX && *end == '\0'
+                        && q_block.find_first_not_of("0123456789")
+                                == std::string::npos,
+                "invalid ONEDNN_SDPA_FUSED_Q_BLOCK value '%s'",
+                q_block.c_str());
+        knobs.fused_q_block = block;
+    }
     const std::string stack_heads = getenv_string_user("SDPA_STACK_HEADS");
     VDISPATCH_SDPA(utils::one_of(stack_heads, std::string(), std::string("0"),
                            std::string("1"), std::string("auto")),

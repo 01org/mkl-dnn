@@ -16,13 +16,25 @@
 ################################################################################
 
 import argparse
+import contextlib
+import multiprocessing
 import os
 import subprocess
 import sys
 import tempfile
 from argparse import RawTextHelpFormatter
 from collections import defaultdict
-from typing import IO, Dict, List, Tuple
+from concurrent.futures import ProcessPoolExecutor
+from typing import IO, Any, Dict, List, Tuple
+
+# Execution runs are serialized across worker processes since they compete for
+# the device, while creation runs are safe to overlap.
+exec_lock: Any = contextlib.nullcontext()
+
+
+def init_worker(lock):
+    global exec_lock
+    exec_lock = lock
 
 
 class TestingException(RuntimeError):
@@ -127,6 +139,8 @@ def run_benchdnn(path_to_benchdnn, engine, driver, batch, use_exec):
     benchdnn_exe = path_to_benchdnn + "/benchdnn"
     sub_env = os.environ.copy()
     sub_env["ONEDNN_PRIMITIVE_CACHE_CAPACITY"] = "0"
+    # Spinning threads of concurrent benchdnn runs oversubscribe the cores.
+    sub_env.setdefault("OMP_WAIT_POLICY", "passive")
 
     profile_mode = "create"
     benchdnn_mode = "I"
@@ -180,7 +194,8 @@ def generate_verbose(path_to_benchdnn, engine, driver, batch):
     """
     # BRGEMM driver through ukernel API supports verbose only at execution.
     if driver == "brgemm":
-        cases = run_benchdnn(path_to_benchdnn, engine, driver, batch, True)
+        with exec_lock:
+            cases = run_benchdnn(path_to_benchdnn, engine, driver, batch, True)
         return "\n".join(line for line, _ in cases)
 
     cases = run_benchdnn(path_to_benchdnn, engine, driver, batch, False)
@@ -207,9 +222,10 @@ def generate_verbose(path_to_benchdnn, engine, driver, batch):
             for i in rt_ids:
                 opts = filter(is_batch_opt, cases[i][1].split())
                 fd.write(f"--reset {' '.join(opts)}\n")
-        rt_cases = run_benchdnn(
-            path_to_benchdnn, engine, driver, rt_batch, True
-        )
+        with exec_lock:
+            rt_cases = run_benchdnn(
+                path_to_benchdnn, engine, driver, rt_batch, True
+            )
     if len(rt_cases) != len(rt_ids):
         raise TestingException(f"""
              runtime dims cases mismatch: {len(rt_ids)} created,
@@ -220,7 +236,7 @@ def generate_verbose(path_to_benchdnn, engine, driver, batch):
     return "\n".join(lines)
 
 
-def generate_batch(verbose, driver):
+def generate_batch(verbose, driver, name):
     import verbose_converter  # type: ignore[import-not-found]
 
     verbose = verbose.splitlines()
@@ -243,14 +259,14 @@ def generate_batch(verbose, driver):
         agg_keys=aggregate_opts,
     )
 
-    filename = f"{driver}.test.generated"
+    filename = f"{name}.test.generated"
     output = data.get(driver, "")
     with open(filename, "w") as fd:
         fd.write(f"{output}\n")
     return filename
 
 
-def compare(driver, ref_v, comp_v):
+def compare(driver, name, ref_v, comp_v):
     def filter_lines(lines):
         for line in lines.splitlines():
             if driver in line:
@@ -308,7 +324,7 @@ def compare(driver, ref_v, comp_v):
         if accept_results(r, c):
             continue
         for log_type, content in file_map.items():
-            with open(f"{driver}.{log_type}.log", "w") as fd:
+            with open(f"{name}.{log_type}.log", "w") as fd:
                 fd.write(content)
         raise TestingException(f"""
              verboses do not match
@@ -318,19 +334,33 @@ def compare(driver, ref_v, comp_v):
 
 
 def test(path_to_benchdnn, engine, driver, batch):
+    # A driver may appear in a dataset with several batches running at once.
+    name = f"{driver}.{os.path.basename(batch)}"
     ref_verbose = generate_verbose(path_to_benchdnn, engine, driver, batch)
     # XXX: Maybe generate batch and run benchdnn for each verbose line
     # separately to detect error on case level and not on batch level?
     # The reason behind testing on batch level is that ref_verbose generator
     # might introduce multiple verbose lines for single line in batch file
-    com_batch = generate_batch(ref_verbose, driver)
+    com_batch = generate_batch(ref_verbose, driver, name)
     com_verbose = generate_verbose(path_to_benchdnn, engine, driver, com_batch)
-    compare(driver, ref_verbose, com_verbose)
+    compare(driver, name, ref_verbose, com_verbose)
     # XXX: Maybe run an additional loop
     #    ref -> ref verbose -> com 1 -> com 1 verbose -> com 2 -> com 2 verbose
     # Comparing com 1 and com 2 verbose instead would address the special cases
     # in accept_results. We can even compare just the cases where ref and com 1
     # don't match.
+
+
+def run_test(path_to_benchdnn, engine, driver, batch):
+    """
+    Returns the test status. An exception isn't propagated since it may fail
+    to pass through a process boundary.
+    """
+    try:
+        test(path_to_benchdnn, engine, driver, batch)
+    except Exception as e:
+        return f"FAILED {e!s}"
+    return "PASSED"
 
 
 def main():
@@ -367,23 +397,37 @@ def main():
     )
     args = args_parser.parse_args()
 
-    failed = False
+    cases = []
     with open(args.dataset, "r") as dataset:
         for case in dataset.readlines():
             case = case.split("#", 1)[0].strip()
             if not case:
                 continue
             driver, batch = case.split(",")
-            batch = batch.split("\n", 1)[0]
-            batch_file_path = f"{args.inputs_path}/{driver}/{batch}"
-            test_info = f"BENCHDNN TEST: {args.engine}, {driver}, {batch}"
-            try:
-                test(args.benchdnn_path, args.engine, driver, batch_file_path)
-            except Exception as e:
-                print(f"{test_info}: FAILED {e!s}")
-                failed = True
-            else:
-                print(f"{test_info}: PASSED")
+            cases.append((driver, batch.split("\n", 1)[0]))
+    if not cases:
+        return False
+
+    failed = False
+    with ProcessPoolExecutor(
+        max_workers=len(cases),
+        initializer=init_worker,
+        initargs=(multiprocessing.Lock(),),
+    ) as pool:
+        futures = [
+            pool.submit(
+                run_test,
+                args.benchdnn_path,
+                args.engine,
+                driver,
+                f"{args.inputs_path}/{driver}/{batch}",
+            )
+            for driver, batch in cases
+        ]
+        for (driver, batch), future in zip(cases, futures):
+            status = future.result()
+            print(f"BENCHDNN TEST: {args.engine}, {driver}, {batch}: {status}")
+            failed |= status != "PASSED"
     return failed
 
 

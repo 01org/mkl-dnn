@@ -438,6 +438,8 @@ struct brgemm_matmul_conf_utils_t {
 
         // Values based on measured performance difference
         // between plain and copy-to-blocked routine.
+        // Note: the avx512 blocking heuristic also enables the copy for large
+        // plain f32 weights regardless of N (see `tune_b_traffic`).
         const bool is_avx2_f32 = this->is_f32() && bgmmc.isa == avx2;
         size_t big_LDB = is_avx2_f32 ? bgmmc.N >= 128 : bgmmc.N > 256;
         bool is_pow2 = math::is_pow2(bgmmc.N);

@@ -104,6 +104,8 @@ struct sdpa_full_softmax_knobs_t {
     sdpa_fused_assignment_t fused_assignment = sdpa_fused_assignment_t::any;
     sdpa_fused_scoring_t fused_scoring = sdpa_fused_scoring_t::off;
     dim_t fused_q_block = 0;
+    dim_t fused_qk_n_block = 0;
+    dim_t fused_pv_k_block = 0;
     // seq_kv chunks per work item for split_kv; <= 0 lets configure() choose.
     dim_t split_kv_chunks = 0;
     // Allow stacking the query from each head of a work item into the

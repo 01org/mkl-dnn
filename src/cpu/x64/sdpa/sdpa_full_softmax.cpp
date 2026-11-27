@@ -1547,9 +1547,7 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
     conf.pack_k = kv_blocking.pack_k;
     conf.pack_v = need_copy_v;
     conf.mm1_n_block = kv_blocking.mm1_n_block;
-    conf.mm1_n_tail = seq_kv % conf.mm1_n_block;
     conf.mm2_k_block = nstl::min(seq_kv, kv_blocking.mm2_k_block);
-    conf.mm2_k_tail = seq_kv % conf.mm2_k_block;
 
     const bool split_kv = conf.schedule == schedule_t::split_kv;
     // Keep the legacy packing mode for isolated reblocking experiments.
@@ -1564,9 +1562,41 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                     || (knobs.fused_assignment == fused_assignment_t::any
                             && knobs.fused_scoring
                                     != fused_scoring_t::query_block
-                            && knobs.fused_q_block == 0),
+                            && knobs.fused_q_block == 0
+                            && knobs.fused_qk_n_block == 0
+                            && knobs.fused_pv_k_block == 0),
             status::unimplemented, "%s",
             "SDPA fused overrides require a fused schedule");
+
+    if (knobs.fused_qk_n_block > 0) {
+        const dim_t n = knobs.fused_qk_n_block;
+        const dim_t panel_n = b_packer_t::panel_n;
+        // A packed QK block must not straddle two independently stored panels.
+        VCONDCHECK(primitive, create, dispatch, sdpa,
+                n <= seq_kv && (n == seq_kv || n % 16 == 0)
+                        && (!conf.pack_k
+                                || (n <= panel_n
+                                        && (n == seq_kv || panel_n % n == 0))),
+                status::unimplemented,
+                "ONEDNN_SDPA_FUSED_QK_N_BLOCK must be a multiple of 16 or "
+                "the whole key length; packed blocks must fit within a panel");
+        conf.mm1_n_block = n;
+    }
+    if (knobs.fused_pv_k_block > 0) {
+        const dim_t k = knobs.fused_pv_k_block;
+        const dim_t granule = b_packer_t::k_block(mm_dt);
+        // Only the last reduction may use padding instead of real keys.
+        VCONDCHECK(primitive, create, dispatch, sdpa,
+                k <= seq_kv && (k == seq_kv || k % granule == 0),
+                status::unimplemented,
+                "ONEDNN_SDPA_FUSED_PV_K_BLOCK must be the whole key length "
+                "or a multiple of %lld no greater than the key length",
+                static_cast<long long>(granule));
+        conf.mm2_k_block = k;
+    }
+    conf.mm1_n_tail = seq_kv % conf.mm1_n_block;
+    conf.mm2_k_tail = seq_kv % conf.mm2_k_block;
+
     auto scoring = knobs.fused_scoring;
     if (split_kv || seq_q == 1
             || (knobs.fused_q_block > 0

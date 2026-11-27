@@ -228,17 +228,21 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
         VDISPATCH_SDPA(scoring.empty() || scoring == "0",
                 "unknown ONEDNN_SDPA_FUSED_WORKER_SCORING value '%s'",
                 scoring.c_str());
-    const std::string q_block = getenv_string_user("SDPA_FUSED_Q_BLOCK");
-    if (!q_block.empty()) {
+    const auto read_block = [&](const char *name, dim_t &value) -> status_t {
+        const auto text = getenv_string_user(name);
+        if (text.empty()) return status::success;
         char *end;
-        const long long block = std::strtoll(q_block.c_str(), &end, 10);
+        const long long block = std::strtoll(text.c_str(), &end, 10);
         VDISPATCH_SDPA(block > 0 && block <= INT_MAX && *end == '\0'
-                        && q_block.find_first_not_of("0123456789")
+                        && text.find_first_not_of("0123456789")
                                 == std::string::npos,
-                "invalid ONEDNN_SDPA_FUSED_Q_BLOCK value '%s'",
-                q_block.c_str());
-        knobs.fused_q_block = block;
-    }
+                "invalid ONEDNN_%s value '%s'", name, text.c_str());
+        value = block;
+        return status::success;
+    };
+    CHECK(read_block("SDPA_FUSED_Q_BLOCK", knobs.fused_q_block));
+    CHECK(read_block("SDPA_FUSED_QK_N_BLOCK", knobs.fused_qk_n_block));
+    CHECK(read_block("SDPA_FUSED_PV_K_BLOCK", knobs.fused_pv_k_block));
     const std::string stack_heads = getenv_string_user("SDPA_STACK_HEADS");
     VDISPATCH_SDPA(utils::one_of(stack_heads, std::string(), std::string("0"),
                            std::string("1"), std::string("auto")),

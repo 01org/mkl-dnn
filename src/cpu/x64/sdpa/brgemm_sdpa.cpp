@@ -243,6 +243,15 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
     CHECK(read_block("SDPA_FUSED_Q_BLOCK", knobs.fused_q_block));
     CHECK(read_block("SDPA_FUSED_QK_N_BLOCK", knobs.fused_qk_n_block));
     CHECK(read_block("SDPA_FUSED_PV_K_BLOCK", knobs.fused_pv_k_block));
+    const auto k_layout = getenv_string_user("SDPA_FUSED_K_LAYOUT");
+    if (k_layout == "direct")
+        knobs.fused_k_layout = sdpa_fused_k_layout_t::direct;
+    else if (k_layout == "packed")
+        knobs.fused_k_layout = sdpa_fused_k_layout_t::packed;
+    else
+        VDISPATCH_SDPA(k_layout.empty() || k_layout == "auto",
+                "unknown ONEDNN_SDPA_FUSED_K_LAYOUT value '%s'",
+                k_layout.c_str());
     const std::string stack_heads = getenv_string_user("SDPA_STACK_HEADS");
     VDISPATCH_SDPA(utils::one_of(stack_heads, std::string(), std::string("0"),
                            std::string("1"), std::string("auto")),

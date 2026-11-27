@@ -1564,9 +1564,24 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                                     != fused_scoring_t::query_block
                             && knobs.fused_q_block == 0
                             && knobs.fused_qk_n_block == 0
-                            && knobs.fused_pv_k_block == 0),
+                            && knobs.fused_pv_k_block == 0
+                            && knobs.fused_k_layout
+                                    == sdpa_fused_k_layout_t::any),
             status::unimplemented, "%s",
             "SDPA fused overrides require a fused schedule");
+
+    if (knobs.fused_k_layout != sdpa_fused_k_layout_t::any) {
+        VCONDCHECK(primitive, create, dispatch, sdpa,
+                mm_dt == data_type::f32 && !mm1_transpose_k
+                        && !conf.mm1_needs_vnni_b,
+                status::unimplemented, "%s",
+                "ONEDNN_SDPA_FUSED_K_LAYOUT requires directly usable f32 K");
+        conf.pack_k = knobs.fused_k_layout == sdpa_fused_k_layout_t::packed;
+        conf.pack_k_for_aliasing
+                = conf.pack_k && kv_blocking.pack_k_for_aliasing;
+        if (conf.pack_k)
+            conf.mm1_n_block = nstl::min(conf.mm1_n_block, b_packer_t::panel_n);
+    }
 
     if (knobs.fused_qk_n_block > 0) {
         const dim_t n = knobs.fused_qk_n_block;

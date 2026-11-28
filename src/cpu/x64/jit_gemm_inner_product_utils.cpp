@@ -461,8 +461,8 @@ void jit_pp_kernel_t<isa>::apply_postops(const bool apply_mask,
             rhs_arg_params.out_reg = reg_dst;
             if (apply_mask) rhs_arg_params.vmm_tail_idx_.emplace(vmm_idx);
             rhs_arg_params.tail_load_mode = runtime_tail_mask
-                    ? binary_injector::tail_lode_mode_t::DYNAMIC
-                    : binary_injector::tail_lode_mode_t::DEFAULT;
+                    ? binary_injector::tail_load_mode_t::DYNAMIC
+                    : binary_injector::tail_load_mode_t::DEFAULT;
 
             rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(vmm_idx, offset);
 

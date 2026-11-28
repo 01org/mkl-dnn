@@ -217,8 +217,7 @@ struct static_params_t {
  * DYNAMIC - load based on opmask or 64-bit register.
  * DEFAULT - DYNAMIC for avx512, STATIC for others.
  */
-
-enum class tail_lode_mode_t { STATIC, DYNAMIC, DEFAULT };
+enum class tail_load_mode_t { STATIC, DYNAMIC, DEFAULT };
 
 /*
  * Maps rhs_arg_idx of a binary post-op to the index of the vmm that holds its
@@ -253,7 +252,7 @@ struct rhs_arg_dynamic_params_t {
     std::map<int, dim_t> vmm_idx_to_out_elem_off_val;
 
     std::unordered_set<int> vmm_tail_idx_;
-    tail_lode_mode_t tail_load_mode = tail_lode_mode_t::DEFAULT;
+    tail_load_mode_t tail_load_mode = tail_load_mode_t::DEFAULT;
     preloaded_rhs_t preloaded_rhs;
 };
 
@@ -342,7 +341,7 @@ public:
      */
     void load_acc_as_f32(const Vmm &dst, const Xbyak::Reg64 &base,
             dim_t byte_off, data_type_t data_type, bool with_tail,
-            tail_lode_mode_t tail_load_mode = tail_lode_mode_t::DEFAULT) const;
+            tail_load_mode_t tail_load_mode = tail_load_mode_t::DEFAULT) const;
 
 private:
     /*
@@ -389,14 +388,14 @@ private:
      */
     void inject_binary(const dnnl_post_ops::entry_t &post_op, Vmm dst,
             const Xbyak::Address &rhs_addr, bool with_tail,
-            const tail_lode_mode_t tail_load_mode) const;
+            const tail_load_mode_t tail_load_mode) const;
 
     /*
      * Loads data and applies binary operation that require ternary inputs.
      */
     void inject_binary_with_ternary_op(const dnnl_post_ops::entry_t &post_op,
             Vmm dst, const Xbyak::Address &rhs_addr, Vmm tmp_vmm,
-            bool with_tail, const tail_lode_mode_t tail_load_mode) const;
+            bool with_tail, const tail_load_mode_t tail_load_mode) const;
     /*
      * Helper functions responsible for preparing rhs tensor slice address.
      */
@@ -582,11 +581,11 @@ private:
      */
     void execute_broadcast(const data_type_t &data_type, const Vmm &tmp_reg,
             const Xbyak::Address &rhs_addr,
-            const tail_lode_mode_t tail_load_mode,
+            const tail_load_mode_t tail_load_mode,
             bool with_tail = false) const;
     void load_rhs(const data_type_t &data_type, const Vmm &tmp_reg,
             const Xbyak::Address &rhs_addr,
-            const tail_lode_mode_t tail_load_mode,
+            const tail_load_mode_t tail_load_mode,
             bool with_tail = false) const;
     void execute_broadcast_tail_with_opmask(const data_type_t &data_type,
             const Vmm &tmp_reg, const Xbyak::Address &rhs_addr) const;

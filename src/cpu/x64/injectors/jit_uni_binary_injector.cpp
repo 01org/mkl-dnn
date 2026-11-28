@@ -2728,7 +2728,7 @@ template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::inject_binary(
         const dnnl_post_ops::entry_t &post_op, Vmm dst,
         const Xbyak::Address &rhs_addr, bool with_tail,
-        const tail_lode_mode_t tail_load_mode) const {
+        const tail_load_mode_t tail_load_mode) const {
 
     const bool is_prelu = post_op.is_prelu();
     const auto alg = is_prelu ? alg_kind::undef : post_op.binary.alg;
@@ -2787,7 +2787,7 @@ template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::inject_binary_with_ternary_op(
         const dnnl_post_ops::entry_t &post_op, Vmm dst,
         const Xbyak::Address &rhs_addr, Vmm tmp_vmm, bool with_tail,
-        const tail_lode_mode_t tail_load_mode) const {
+        const tail_load_mode_t tail_load_mode) const {
     const auto alg = post_op.binary.alg;
     const auto rhs_arg_data_type
             = get_src1_desc(post_op, rhs_arg_static_params_.dst_d).data_type;
@@ -2860,11 +2860,11 @@ void jit_uni_binary_injector_t<Vmm>::inject_binary_with_ternary_op(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::execute_broadcast(
         const data_type_t &data_type, const Vmm &tmp_reg,
-        const Xbyak::Address &rhs_addr, const tail_lode_mode_t tail_load_mode,
+        const Xbyak::Address &rhs_addr, const tail_load_mode_t tail_load_mode,
         bool with_tail) const {
     if (with_tail) {
-        if (tail_load_mode == tail_lode_mode_t::DYNAMIC
-                || (tail_load_mode == tail_lode_mode_t::DEFAULT
+        if (tail_load_mode == tail_load_mode_t::DYNAMIC
+                || (tail_load_mode == tail_load_mode_t::DEFAULT
                         && has_avx512_core_)) {
             if (has_avx512_core_)
                 execute_broadcast_tail_with_opmask(
@@ -2881,10 +2881,10 @@ void jit_uni_binary_injector_t<Vmm>::execute_broadcast(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::load_rhs(const data_type_t &data_type,
         const Vmm &tmp_reg, const Xbyak::Address &rhs_addr,
-        const tail_lode_mode_t tail_load_mode, bool with_tail) const {
+        const tail_load_mode_t tail_load_mode, bool with_tail) const {
     if (with_tail) {
-        if (tail_load_mode == tail_lode_mode_t::DYNAMIC
-                || (tail_load_mode == tail_lode_mode_t::DEFAULT
+        if (tail_load_mode == tail_load_mode_t::DYNAMIC
+                || (tail_load_mode == tail_load_mode_t::DEFAULT
                         && has_avx512_core_)) {
             if (has_avx512_core_)
                 load_rhs_tail_dynamically_with_opmask(
@@ -2901,7 +2901,7 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs(const data_type_t &data_type,
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::load_acc_as_f32(const Vmm &dst,
         const Xbyak::Reg64 &base, dim_t byte_off, data_type_t data_type,
-        bool with_tail, const tail_lode_mode_t tail_load_mode) const {
+        bool with_tail, const tail_load_mode_t tail_load_mode) const {
 
     // The RHS address register, reused here to point at accumulator memory
     // (see the declaration on reusing the RHS load path).
@@ -2916,7 +2916,7 @@ void jit_uni_binary_injector_t<Vmm>::load_acc_as_f32(const Vmm &dst,
     //   2. A byte offset that doesn't fit int range.
     // No-tail and AVX-512 opmask tail loads take the operand directly.
     const bool load_uses_tmp_reg = with_tail
-            && tail_load_mode == tail_lode_mode_t::DYNAMIC && !has_avx512_core_;
+            && tail_load_mode == tail_load_mode_t::DYNAMIC && !has_avx512_core_;
     const bool need_scratch_reg
             = (load_uses_tmp_reg && base == tmp_reg) || !byte_off_fits;
     // A large offset added to a base held in `addr_reg` goes through

@@ -1807,11 +1807,11 @@ void jit_brgemm_kernel_t<Wmm>::apply_post_ops(int bd_block, int ld_block2,
             const bool set_for_binary
                     = brg.with_binary && with_binary_non_scalar_bcast_;
             if (!set_for_binary && !brg.with_sum) return;
+            rhs_arg_params.out_reg = reg_aux_D;
             for_(int bd = bd_start; bd < bd_end; bd++)
             for (int ld = 0; ld < ld_block2; ld++) {
                 const auto vmm_idx = accm(ld_block2, bd, ld).getIdx();
 
-                rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, reg_aux_D);
                 rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_idx, D_offset(bd, ld));
 

@@ -905,6 +905,7 @@ void jit_uni_i8i8_pooling_fwd_ker_t<isa>::compute_max_step(
 
             injector_utils::vmm_index_set_t vmm_idxs;
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
+            if (jpp.with_binary) rhs_arg_params.out_reg = reg_ptr_dst_i8;
 
             for (int ll = 0; ll < num_active_ll; ll++) {
                 const int vmm_idx = jpp.src_dt == s32
@@ -920,8 +921,6 @@ void jit_uni_i8i8_pooling_fwd_ker_t<isa>::compute_max_step(
                 }
 
                 if (jpp.with_binary) {
-                    rhs_arg_params.vmm_idx_to_out_reg.emplace(
-                            vmm_idx, reg_ptr_dst_i8);
                     rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                             vmm_idx, get_offset_dst(jj, ll));
 
@@ -1029,8 +1028,7 @@ void jit_uni_i8i8_pooling_fwd_ker_t<isa>::compute_avg_step(
                 if (jpp.with_postops) {
                     binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
                     if (jpp.with_binary) {
-                        rhs_arg_params.vmm_idx_to_out_reg.emplace(
-                                reg_dst_f32.getIdx(), reg_ptr_dst_i8);
+                        rhs_arg_params.out_reg = reg_ptr_dst_i8;
                         rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                                 reg_dst_f32.getIdx(), get_offset_dst(jj, ll));
                         const bool tail = ll == post_op_tail_opmask_idx_;

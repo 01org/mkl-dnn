@@ -711,6 +711,9 @@ void jit_uni_pool_kernel_t<Vmm>::apply_postops(int ur_bc, int ur_w, int c_block,
             mov(tmp_gpr, reg_output);
             sub(tmp_gpr, ptr[reg_param + GET_OFF(dst)]);
             add(tmp_gpr, ptr[reg_param + GET_OFF(dst_po_helper)]);
+            rhs_arg_params.out_reg = tmp_gpr;
+        } else {
+            rhs_arg_params.out_reg = reg_output;
         }
 
         for (int jj = 0; jj < ur_w; jj++) {
@@ -721,10 +724,6 @@ void jit_uni_pool_kernel_t<Vmm>::apply_postops(int ur_bc, int ur_w, int c_block,
                 const size_t output_offset
                         = jpp.dt_size * (jj * c_off + bci * c_block);
 
-                rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx,
-                        jpp.tag_kind == jit_memory_tag_kind_t::ncsp
-                                ? tmp_gpr
-                                : reg_output);
                 rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_idx, output_offset);
                 if (is_tail_predicate

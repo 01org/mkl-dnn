@@ -1039,6 +1039,7 @@ void jit_avx512_core_x8s8s32x_deconv_fwd_kernel_t<Vmm>::store_output(
         binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
         // Sum post-op requires binary parameters to be set.
         if (jcp.with_binary || jcp.with_sum) {
+            rhs_arg_params.out_reg = reg_dst;
             for (int ocb = 0; ocb < jcp.nb_oc_blocking; ocb++) {
                 const bool mask_flag
                         = last_oc_block && ocb == jcp.nb_oc_blocking - 1;
@@ -1049,7 +1050,6 @@ void jit_avx512_core_x8s8s32x_deconv_fwd_kernel_t<Vmm>::store_output(
                                     + ur * jcp.oc_without_padding
                                             * jcp.ngroups);
 
-                    rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, reg_dst);
                     rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                             vmm_idx, aux_output_offset);
                     if (mask_flag)

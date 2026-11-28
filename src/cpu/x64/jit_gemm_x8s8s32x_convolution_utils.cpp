@@ -316,9 +316,9 @@ void jit_pp_ker_t::apply_postops(
     if (jcp_.with_eltwise || jcp_.with_binary) {
         if (jcp_.with_binary) {
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
+            rhs_arg_params.out_reg = reg_dst;
             const auto vmm_idx = vreg_dst_idx(idx);
 
-            rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, reg_dst);
             rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                     vmm_idx, offset * dst_data_type_size_);
             rhs_arg_params.vmm_tail_idx_.emplace(vmm_idx);

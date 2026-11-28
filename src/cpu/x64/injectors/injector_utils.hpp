@@ -20,7 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <set>
-#include <stack>
+#include <vector>
 
 #include "cpu/x64/jit_generator.hpp"
 
@@ -54,8 +54,8 @@ class register_preserve_guard_t {
 
 public:
     register_preserve_guard_t(jit_generator_t *host,
-            std::initializer_list<Xbyak::Reg64> reg64_to_preserve,
-            std::initializer_list<Xbyak::Xmm> vmm_to_preserve = {});
+            std::vector<Xbyak::Reg64> reg64_to_preserve,
+            std::vector<Xbyak::Xmm> vmm_to_preserve = {});
     register_preserve_guard_t(register_preserve_guard_t &&other);
     DNNL_DISALLOW_COPY_AND_ASSIGN(register_preserve_guard_t);
     ~register_preserve_guard_t();
@@ -63,8 +63,8 @@ public:
 
 private:
     jit_generator_t *host_;
-    std::stack<Xbyak::Reg64> reg64_stack_;
-    std::stack<Xbyak::Xmm> vmm_stack_;
+    std::vector<Xbyak::Reg64> reg64_to_preserve_;
+    std::vector<Xbyak::Xmm> vmm_to_preserve_;
     int vmm_to_preserve_size_bytes_;
 };
 

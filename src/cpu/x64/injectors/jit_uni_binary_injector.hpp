@@ -597,8 +597,8 @@ private:
             const Vmm &tmp_reg, const Xbyak::Address &rhs_addr) const;
     void load_rhs_tail_dynamically_with_opmask(const data_type_t &data_type,
             const Vmm &tmp_vmm, const Xbyak::Address &rhs_addr) const;
-    void load_rhs_tail_dynamically_with_gpr(
-            const data_type_t &data_type, const Vmm &tmp_vmm) const;
+    void load_rhs_tail_dynamically_with_gpr(const data_type_t &data_type,
+            const Vmm &tmp_vmm, const Xbyak::Address &rhs_addr) const;
     void load_rhs_tail_statically(const data_type_t &data_type,
             const Vmm &tmp_vmm, const Xbyak::Address &rhs_addr) const;
     void execute_broadcast_no_tail(const data_type_t &data_type,

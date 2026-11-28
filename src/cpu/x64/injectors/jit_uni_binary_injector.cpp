@@ -2890,7 +2890,8 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs(const data_type_t &data_type,
                 load_rhs_tail_dynamically_with_opmask(
                         data_type, tmp_reg, rhs_addr);
             else
-                load_rhs_tail_dynamically_with_gpr(data_type, tmp_reg);
+                load_rhs_tail_dynamically_with_gpr(
+                        data_type, tmp_reg, rhs_addr);
         } else
             load_rhs_tail_statically(data_type, tmp_reg, rhs_addr);
     } else
@@ -2905,42 +2906,44 @@ void jit_uni_binary_injector_t<Vmm>::load_acc_as_f32(const Vmm &dst,
     // The RHS address register, reused here to point at accumulator memory
     // (see the declaration on reusing the RHS load path).
     const auto addr_reg = rhs_arg_static_params_.rhs1_regs.addr;
+    const auto tmp_reg = rhs_arg_static_params_.rhs_helper_reg;
     const bool byte_off_fits = byte_off <= std::numeric_limits<int>::max();
 
     // The address needs its own register (`addr_reg`) when it cannot be
     // represented as a `[base + disp]` operand. Two cases force that:
-    //   1. AVX2 tail loads: the helper reads the pointer from `addr_reg` and
-    //      ignores the operand.
+    //   1. AVX2 dynamic tail loads when `base` aliases `tmp_reg`: the helper
+    //      uses `tmp_reg` to calculate address of jump table offset.
     //   2. A byte offset that doesn't fit int range.
     // No-tail and AVX-512 opmask tail loads take the operand directly.
+    const bool load_uses_tmp_reg = with_tail
+            && tail_load_mode == tail_lode_mode_t::DYNAMIC && !has_avx512_core_;
     const bool need_scratch_reg
-            = (with_tail && !has_avx512_core_) || !byte_off_fits;
+            = (load_uses_tmp_reg && base == tmp_reg) || !byte_off_fits;
+    // A large offset added to a base held in `addr_reg` goes through
+    // `tmp_reg`.
+    const bool large_off_uses_tmp_reg = !byte_off_fits && base == addr_reg;
 
     // This is a direct entry point so the register-preserve guard is not in
     // effect here. Since we need to follow the defined ABI we preserve the
     // helper GPRs when the caller requested it.
-    const bool preserve_gpr = rhs_arg_static_params_.preserve_gpr_helpers;
-    if (need_scratch_reg) {
-        if (preserve_gpr) host_->push(addr_reg);
+    std::vector<Xbyak::Reg64> gpr_to_preserve;
+    if (rhs_arg_static_params_.preserve_gpr_helpers) {
+        if (load_uses_tmp_reg || large_off_uses_tmp_reg)
+            gpr_to_preserve.push_back(tmp_reg);
+        if (need_scratch_reg) gpr_to_preserve.push_back(addr_reg);
+    }
+    const injector_utils::register_preserve_guard_t register_guard {
+            host_, std::move(gpr_to_preserve)};
 
-        const auto tmp_reg = rhs_arg_static_params_.rhs_helper_reg;
+    if (need_scratch_reg) {
         if (byte_off_fits) {
             host_->lea(addr_reg, host_->ptr[base + (int)byte_off]);
-        } else if (base == tmp_reg) {
-            // Writing `byte_off` to `tmp_reg` below would overwrite `base`.
-            // So `addr_reg` takes `byte_off` and `base` is added to it. A
-            // `base` in `addr_reg` needs no such care, since `lea` reads it
-            // before writing.
-            host_->mov(addr_reg, byte_off);
-            host_->add(addr_reg, base);
-        } else {
-            // Use a scratch register to handle large offsets.
-            if (preserve_gpr) host_->push(tmp_reg);
-
+        } else if (large_off_uses_tmp_reg) {
             host_->mov(tmp_reg, byte_off);
             host_->lea(addr_reg, host_->ptr[base + tmp_reg]);
-
-            if (preserve_gpr) host_->pop(tmp_reg);
+        } else {
+            host_->mov(addr_reg, byte_off);
+            host_->add(addr_reg, base);
         }
     }
     const auto addr = need_scratch_reg ? host_->ptr[addr_reg]
@@ -2948,7 +2951,6 @@ void jit_uni_binary_injector_t<Vmm>::load_acc_as_f32(const Vmm &dst,
     load_rhs(data_type, dst, addr, tail_load_mode, with_tail);
 
     if (types::is_integral_dt(data_type)) cvt_to_f32(dst);
-    if (need_scratch_reg && preserve_gpr) host_->pop(addr_reg);
 }
 
 template <typename Vmm>
@@ -3298,10 +3300,10 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs_tail_dynamically_with_opmask(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::load_rhs_tail_dynamically_with_gpr(
-        const data_type_t &data_type, const Vmm &tmp_vmm) const {
+        const data_type_t &data_type, const Vmm &tmp_vmm,
+        const Xbyak::Address &rhs_addr) const {
 
     const bool is_ymm = std::is_same<Vmm, Xbyak::Ymm>::value;
-    const Xbyak::Reg64 &reg_addr = rhs_arg_static_params_.rhs1_regs.addr;
     const Xbyak::Reg64 &reg_tmp = rhs_arg_static_params_.rhs_helper_reg;
     const Xbyak::Reg64 &reg_tail_size = rhs_arg_static_params_.reg_tail_size;
     const Xbyak::Xmm x = Xbyak::Xmm(tmp_vmm.getIdx());
@@ -3309,9 +3311,9 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs_tail_dynamically_with_gpr(
 
     auto runtime_tail_load = [&](int load_size) {
         if (is_ymm)
-            host_->load_data(data_type, y, reg_addr, 0, load_size);
+            host_->load_data(data_type, y, rhs_addr, load_size);
         else
-            host_->load_data(data_type, x, reg_addr, 0, load_size);
+            host_->load_data(data_type, x, rhs_addr, load_size);
     };
 
     host_->runtime_tail_process<Vmm>(reg_tail_size, reg_tmp, runtime_tail_load);
@@ -3330,7 +3332,6 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs_tail_statically(
     }
 
     const auto &tail_size = rhs_arg_static_params_.tail_size;
-    const auto &rhs_addr_reg = rhs_arg_static_params_.rhs1_regs.addr;
 
     // Sub-dword floating point is widened in place from a packed tail, so it
     // shares neither the zeroing nor the element assembly the dword paths
@@ -3339,7 +3340,7 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs_tail_statically(
             && utils::one_of(data_type, data_type::bf16, data_type::f16)) {
         const auto tmp_lower_vmm =
                 typename vreg_traits_t<Vmm>::Vmm_lower_t(tmp_vmm.getIdx());
-        host_->load_bytes(tmp_lower_vmm, rhs_addr_reg, 0,
+        host_->load_bytes(tmp_lower_vmm, rhs_addr,
                 static_cast<int>(tail_size * sizeof(bfloat16_t)));
         if (data_type == data_type::bf16) {
             host_->vpmovzxwd(tmp_vmm, tmp_lower_vmm);
@@ -3353,7 +3354,7 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs_tail_statically(
                 data_type::u8))
         assert(!"unsupported data type");
 
-    host_->load_data(data_type, tmp_vmm, rhs_addr_reg, 0, tail_size);
+    host_->load_data(data_type, tmp_vmm, rhs_addr, tail_size);
 }
 
 template <typename Vmm>

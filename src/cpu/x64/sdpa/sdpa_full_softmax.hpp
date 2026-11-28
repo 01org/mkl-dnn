@@ -93,7 +93,12 @@ enum class sdpa_full_softmax_schedule_t {
 enum class sdpa_full_softmax_kv_packing_t { any, ahead, per_tile };
 
 enum class sdpa_fused_assignment_t { any, contiguous, round_robin, weighted };
-enum class sdpa_fused_scoring_t { off, query_block, query_block_and_packing };
+enum class sdpa_fused_scoring_t {
+    off,
+    query_block,
+    query_block_and_packing,
+    query_block_and_k_layout,
+};
 enum class sdpa_fused_k_layout_t { any, direct, packed };
 
 // Debugging / performance overrides of the strategy choices made by

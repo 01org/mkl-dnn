@@ -224,6 +224,8 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
         knobs.fused_scoring = sdpa_fused_scoring_t::query_block;
     else if (scoring == "2")
         knobs.fused_scoring = sdpa_fused_scoring_t::query_block_and_packing;
+    else if (scoring == "3")
+        knobs.fused_scoring = sdpa_fused_scoring_t::query_block_and_k_layout;
     else
         VDISPATCH_SDPA(scoring.empty() || scoring == "0",
                 "unknown ONEDNN_SDPA_FUSED_WORKER_SCORING value '%s'",

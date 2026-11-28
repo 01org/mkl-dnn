@@ -71,39 +71,34 @@ bool is_data_supported(cpu_isa_t isa, data_type_t data_type) {
     }
 }
 
-static bool src1_desc_layout_same_as_dst_d(
-        const dnnl::impl::memory_desc_t &src1_desc,
+static bool src_desc_layout_same_as_dst_d(
+        const dnnl::impl::memory_desc_t &src_desc,
         const memory_desc_wrapper &dst_d) {
     if (dst_d.md_ == nullptr) return false;
-    const auto &lhs = src1_desc;
-    const auto &rhs = *(dst_d.md_);
+    const memory_desc_wrapper lhs(src_desc);
+    const auto &rhs = dst_d;
 
     using namespace dnnl::impl::utils;
     const bool is_format_any
-            = one_of(format_kind::any, lhs.format_kind, rhs.format_kind);
+            = one_of(format_kind::any, lhs.format_kind(), rhs.format_kind());
 
-    return lhs.ndims == rhs.ndims
+    return lhs.ndims() == rhs.ndims()
             && (is_format_any
-                    || (lhs.format_kind == rhs.format_kind
-                            && array_cmp(lhs.format_desc.blocking.strides,
-                                    rhs.format_desc.blocking.strides,
-                                    lhs.ndims)))
-            && array_cmp(lhs.dims, rhs.dims, lhs.ndims)
-            && array_cmp(lhs.padded_dims, rhs.padded_dims, lhs.ndims)
-            && array_cmp(lhs.padded_offsets, rhs.padded_offsets, lhs.ndims)
-            && lhs.offset0 == rhs.offset0;
+                    || lhs.similar_to(rhs, /* with_padding = */ true,
+                            /* with_data_type = */ false))
+            && lhs.offset0() == rhs.offset0();
 }
 
-bool is_bcast_supported(const dnnl::impl::memory_desc_t &src1_desc,
+bool is_bcast_supported(const dnnl::impl::memory_desc_t &src_desc,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
     const auto bcast_type = get_rhs_arg_broadcasting_strategy(
-            src1_desc, dst_d, supported_strategy_set);
+            src_desc, dst_d, supported_strategy_set);
 
     if (bcast_type == broadcasting_strategy_t::no_broadcast) {
-        // in case of no broadcast data layout of dst and src1 have to be the same
-        VCHECK_BIN_INJ_BOOL(src1_desc_layout_same_as_dst_d(src1_desc, dst_d),
-                "Dst and src1 layout are not the same");
+        // in case of no broadcast data layout of dst and src have to be the same
+        VCHECK_BIN_INJ_BOOL(src_desc_layout_same_as_dst_d(src_desc, dst_d),
+                "Dst and src layout are not the same");
         return true;
     }
 
@@ -112,17 +107,17 @@ bool is_bcast_supported(const dnnl::impl::memory_desc_t &src1_desc,
     return true;
 }
 
-bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src1_desc,
+bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src_desc,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
-    VCHECK_BIN_INJ_BOOL(is_data_supported(isa, src1_desc.data_type),
+    VCHECK_BIN_INJ_BOOL(is_data_supported(isa, src_desc.data_type),
             VERBOSE_ISA_DT_MISMATCH);
-    const memory_desc_wrapper rhs_d(src1_desc);
+    const memory_desc_wrapper rhs_d(src_desc);
     const bool rhs_nontrivial_strides = !rhs_d.is_dense(true);
     if (rhs_nontrivial_strides) {
         VCHECK_BIN_INJ_BOOL(rhs_d.is_plain(), VERBOSE_NONTRIVIAL_STRIDE);
         const auto bcast_type = get_rhs_arg_broadcasting_strategy(
-                src1_desc, dst_d, supported_strategy_set);
+                src_desc, dst_d, supported_strategy_set);
         VCHECK_BIN_INJ_BOOL(
                 bcast_type == broadcasting_strategy_t::per_mb_spatial,
                 VERBOSE_NONTRIVIAL_STRIDE);
@@ -131,7 +126,7 @@ bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src1_desc,
                                 == injector_utils::layout_t::ncsp,
                 VERBOSE_NONTRIVIAL_STRIDE);
     }
-    return is_bcast_supported(src1_desc, dst_d, supported_strategy_set);
+    return is_bcast_supported(src_desc, dst_d, supported_strategy_set);
 }
 
 static dim_t rhs_offset_per_mb_spatial(const memory_desc_wrapper &dst_d,
@@ -178,9 +173,16 @@ bool binary_args_broadcast_supported(const post_ops_t &post_ops,
     return std::none_of(post_ops.entry_.cbegin(), post_ops.entry_.cend(),
             [&](const post_ops_t::entry_t &entry) -> bool {
         if (entry.is_like_binary()) {
-            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
+            const auto src1_bcast_type = get_rhs_arg_broadcasting_strategy(
                     get_src1_desc(entry, dst_d), dst_d, supported_strategy_set);
-            return bcast_type == broadcasting_strategy_t::unsupported;
+            if (src1_bcast_type == broadcasting_strategy_t::unsupported)
+                return true;
+            if (entry.is_binary_with_ternary_op()) {
+                const auto src2_bcast_type = get_rhs_arg_broadcasting_strategy(
+                        get_src2_desc(entry, dst_d), dst_d,
+                        supported_strategy_set);
+                return src2_bcast_type == broadcasting_strategy_t::unsupported;
+            }
         }
         return false;
     });
@@ -191,12 +193,20 @@ bool any_binary_postop_rhs_non_scalar_broadcast(
     return std::any_of(post_ops.entry_.cbegin(), post_ops.entry_.cend(),
             [&](const post_ops_t::entry_t &entry) -> bool {
         if (entry.is_like_binary()) {
-            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
+            const auto src1_bcast_type = get_rhs_arg_broadcasting_strategy(
                     get_src1_desc(entry, dst_d), dst_d,
                     get_all_strategies_supported_by_injector());
-            return !utils::one_of(bcast_type, broadcasting_strategy_t::scalar,
-                           broadcasting_strategy_t::unsupported)
-                    || entry.is_binary_with_ternary_op();
+            if (!utils::one_of(src1_bcast_type, broadcasting_strategy_t::scalar,
+                        broadcasting_strategy_t::unsupported))
+                return true;
+            if (entry.is_binary_with_ternary_op()) {
+                const auto src2_bcast_type = get_rhs_arg_broadcasting_strategy(
+                        get_src2_desc(entry, dst_d), dst_d,
+                        get_all_strategies_supported_by_injector());
+                return !utils::one_of(src2_bcast_type,
+                        broadcasting_strategy_t::scalar,
+                        broadcasting_strategy_t::unsupported);
+            }
         }
         return false;
     });
@@ -217,22 +227,25 @@ bool any_binary_postop_rhs_with_ternary_scalar_bcast(
     });
 }
 
-bool is_ternary_bcast_supported(
-        const memory_desc_t &src2_md, const memory_desc_wrapper &dst_d) {
-    if (src2_md.ndims != dst_d.ndims()) return false;
-    return utils::array_cmp(src2_md.dims, dst_d.dims(), dst_d.ndims());
-}
-
 bool any_binary_postop_rhs_per_oc_broadcast(const post_ops_t &post_ops,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
     return std::any_of(post_ops.entry_.cbegin(), post_ops.entry_.cend(),
             [&](const post_ops_t::entry_t &entry) -> bool {
         if (entry.is_like_binary()) {
-            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
+            const auto src1_bcast_type = get_rhs_arg_broadcasting_strategy(
                     get_src1_desc(entry, dst_d), dst_d, supported_strategy_set);
-            return bcast_type == broadcasting_strategy_t::per_oc
-                    || bcast_type == broadcasting_strategy_t::per_oc_spatial;
+            if (utils::one_of(src1_bcast_type, broadcasting_strategy_t::per_oc,
+                        broadcasting_strategy_t::per_oc_spatial))
+                return true;
+            if (entry.is_binary_with_ternary_op()) {
+                const auto src2_bcast_type = get_rhs_arg_broadcasting_strategy(
+                        get_src2_desc(entry, dst_d), dst_d,
+                        supported_strategy_set);
+                return utils::one_of(src2_bcast_type,
+                        broadcasting_strategy_t::per_oc,
+                        broadcasting_strategy_t::per_oc_spatial);
+            }
         }
         return false;
     });
@@ -246,11 +259,22 @@ bool all_binary_postop_rhs_per_oc_broadcast(const post_ops_t &post_ops,
             [&](const post_ops_t::entry_t &entry) -> bool {
         if (entry.is_like_binary()) {
             const auto src1_desc = get_src1_desc(entry, dst_d);
-            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
+            const auto src1_bcast_type = get_rhs_arg_broadcasting_strategy(
                     src1_desc, dst_d, supported_strategy_set);
-            if (bcast_type == broadcasting_strategy_t::per_oc
-                    || bcast_type == broadcasting_strategy_t::per_oc_spatial)
-                return predicate(memory_desc_wrapper(src1_desc));
+            if (utils::one_of(src1_bcast_type, broadcasting_strategy_t::per_oc,
+                        broadcasting_strategy_t::per_oc_spatial)
+                    && !predicate(memory_desc_wrapper(src1_desc)))
+                return false;
+            if (entry.is_binary_with_ternary_op()) {
+                const auto src2_desc = get_src2_desc(entry, dst_d);
+                const auto src2_bcast_type = get_rhs_arg_broadcasting_strategy(
+                        src2_desc, dst_d, supported_strategy_set);
+                if (utils::one_of(src2_bcast_type,
+                            broadcasting_strategy_t::per_oc,
+                            broadcasting_strategy_t::per_oc_spatial)
+                        && !predicate(memory_desc_wrapper(src2_desc)))
+                    return false;
+            }
         }
         return true;
     });
@@ -262,10 +286,19 @@ bool any_binary_postop_rhs_per_w_broadcast(const post_ops_t &post_ops,
     return std::any_of(post_ops.entry_.cbegin(), post_ops.entry_.cend(),
             [&](const post_ops_t::entry_t &entry) -> bool {
         if (entry.is_like_binary()) {
-            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
+            const auto src1_bcast_type = get_rhs_arg_broadcasting_strategy(
                     get_src1_desc(entry, dst_d), dst_d, supported_strategy_set);
-            return bcast_type == broadcasting_strategy_t::per_w
-                    || bcast_type == broadcasting_strategy_t::per_mb_w;
+            if (utils::one_of(src1_bcast_type, broadcasting_strategy_t::per_w,
+                        broadcasting_strategy_t::per_mb_w))
+                return true;
+            if (entry.is_binary_with_ternary_op()) {
+                const auto src2_bcast_type = get_rhs_arg_broadcasting_strategy(
+                        get_src2_desc(entry, dst_d), dst_d,
+                        supported_strategy_set);
+                return utils::one_of(src2_bcast_type,
+                        broadcasting_strategy_t::per_w,
+                        broadcasting_strategy_t::per_mb_w);
+            }
         }
         return false;
     });
@@ -275,26 +308,35 @@ void expand_binary_args_per_w(const post_ops_t &post_ops,
         std::vector<const void *> &post_ops_binary_rhs_arg_vec,
         uint8_t *expanded_rhs, const std::vector<dim_t> &expanded_elems_len) {
     dim_t offset = 0;
-    binary_injector_utils::for_each_post_op_with_rhs_arg_idx(post_ops,
-            [&](int i, const post_ops_t::entry_t &e, int rhs_arg_idx) {
-        const auto expanded_elem_len = expanded_elems_len[i];
-        if (e.is_binary() && expanded_elem_len > 0) {
-            const auto &rhs_md = e.binary.src1_desc;
-            const memory_desc_wrapper rhs_md_wrap(&rhs_md);
-            const auto rhs_len = rhs_md_wrap.nelems();
-            const auto dt_size = types::data_type_size(rhs_md.data_type);
 
-            const auto *src = reinterpret_cast<const uint8_t *>(
-                    post_ops_binary_rhs_arg_vec[rhs_arg_idx]);
-            auto *dst = expanded_rhs + offset;
+    const auto expand = [&](const memory_desc_t &rhs_d, int rhs_arg_idx) {
+        const auto expanded_elem_len = expanded_elems_len[rhs_arg_idx];
+        if (expanded_elem_len <= 0) return;
 
-            for (dim_t j = 0; j < expanded_elem_len; ++j) {
-                const auto src_idx = j % rhs_len;
-                memcpy(dst + j * dt_size, src + src_idx * dt_size, dt_size);
-            }
+        const memory_desc_wrapper rhs_md(&rhs_d);
+        const auto rhs_len = rhs_md.nelems();
+        const auto dt_size = types::data_type_size(rhs_md.data_type());
 
-            post_ops_binary_rhs_arg_vec[rhs_arg_idx] = dst;
-            offset += expanded_elem_len * dt_size;
+        const auto *src = reinterpret_cast<const uint8_t *>(
+                post_ops_binary_rhs_arg_vec[rhs_arg_idx]);
+        auto *dst = expanded_rhs + offset;
+
+        for (dim_t j = 0; j < expanded_elem_len; ++j) {
+            const auto src_idx = j % rhs_len;
+            memcpy(dst + j * dt_size, src + src_idx * dt_size, dt_size);
+        }
+
+        post_ops_binary_rhs_arg_vec[rhs_arg_idx] = dst;
+        offset += expanded_elem_len * dt_size;
+    };
+
+    binary_injector_utils::for_each_post_op_with_rhs_arg_idx(
+            post_ops, [&](int, const post_ops_t::entry_t &e, int rhs_arg_idx) {
+        if (e.is_binary()) {
+            expand(e.binary.src1_desc, rhs_arg_idx);
+
+            if (e.is_binary_with_ternary_op())
+                expand(e.binary.src2_desc, rhs_arg_idx + 1);
         }
     });
 }
@@ -644,8 +686,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
         const Vmm rhs_vmm(vmm_hint);
         const auto rhs_addr = prepare_rhs_arg_addr(start_idx, rhs_arg_idx,
                 post_op, rhs_arg_params, rhs1_broadcasting_strategy,
-                sp.rhs1_regs.addr, sp.rhs1_regs.addr_cache, src1_desc, true,
-                false);
+                sp.rhs1_regs.addr, sp.rhs1_regs.addr_cache, src1_desc, true);
         execute_broadcast_no_tail(
                 rhs1_arg_data_type, rhs_vmm, remove_bcast_bit(rhs_addr));
         for (const auto vmm_idx : vmm_idxs) {
@@ -665,56 +706,48 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
     for (const auto vmm_idx : vmm_idxs) {
         const bool is_start_idx = vmm_idx == start_idx;
         const bool with_tail = sp.is_tail
-                && vmm_tail_idx.find(vmm_idx) != vmm_tail_idx.cend()
-                && IMPLICATION(rhs1_broadcasting_strategy
-                                == broadcasting_strategy_t::scalar,
-                        sp.use_exact_tail_scalar_bcast);
-        const Vmm tern_tmp_vmm(sp.rhs_dt_helper_vmm_idx);
+                && vmm_tail_idx.find(vmm_idx) != vmm_tail_idx.cend();
         const Vmm dst_vmm(vmm_idx);
 
-        // For binary ops with ternary inputs, a temporary vmm will be needed
-        // for the additional input.
-        if (needs_ternary_input) {
-            const auto rhs2_arg_data_type
-                    = get_src2_desc(post_op, dst_d).data_type;
-            rhs2_arg_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx + 1,
-                    post_op, rhs_arg_params,
-                    broadcasting_strategy_t::no_broadcast, sp.rhs2_regs.addr,
-                    sp.rhs2_regs.addr_cache, src2_desc, true, true);
+        const auto rhs_with_tail
+                = [&](broadcasting_strategy_t rhs_broadcasting_strategy) {
+            return with_tail
+                    && IMPLICATION(rhs_broadcasting_strategy
+                                    == broadcasting_strategy_t::scalar,
+                            sp.use_exact_tail_scalar_bcast);
+        };
+        const bool rhs1_with_tail = rhs_with_tail(rhs1_broadcasting_strategy);
 
-            const bool ternary_with_tail = sp.is_tail
-                    && vmm_tail_idx.find(vmm_idx) != vmm_tail_idx.cend();
+        const auto is_start_or_params_differ
+                = [&](broadcasting_strategy_t rhs_broadcasting_strategy) {
+            return is_start_idx
+                    || rhs_arg_params_differ(vmm_idx, vmm_idx - 1,
+                            rhs_arg_params, rhs_broadcasting_strategy);
+        };
 
-            load_rhs(rhs2_arg_data_type, tern_tmp_vmm, rhs2_arg_addr,
-                    tail_load_mode, ternary_with_tail);
-
-            if (types::is_integral_dt(rhs2_arg_data_type))
-                cvt_to_f32(tern_tmp_vmm);
-        }
-
-        // For binary operations with ternary inputs and scalar broadcasting,
-        // the src1 address needs to be reloaded as it is overwritten when src2
-        // address is loaded.
-        const bool load_addr = (rhs1_broadcasting_strategy
-                                       == broadcasting_strategy_t::scalar)
-                && needs_ternary_input;
-
-        if (is_start_idx
-                || rhs_arg_params_differ(vmm_idx, vmm_idx - 1, rhs_arg_params,
-                        rhs1_broadcasting_strategy)
-                || load_addr) {
+        if (is_start_or_params_differ(rhs1_broadcasting_strategy)) {
             rhs1_arg_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx, post_op,
                     rhs_arg_params, rhs1_broadcasting_strategy,
                     sp.rhs1_regs.addr, sp.rhs1_regs.addr_cache, src1_desc,
-                    is_start_idx || load_addr, false);
+                    is_start_idx);
         }
 
-        if (needs_ternary_input)
-            inject_binary_with_ternary_op(post_op, dst_vmm, rhs1_arg_addr,
-                    tern_tmp_vmm, with_tail, tail_load_mode);
-        else
-            inject_binary(
-                    post_op, dst_vmm, rhs1_arg_addr, with_tail, tail_load_mode);
+        if (needs_ternary_input) {
+            if (is_start_or_params_differ(rhs2_broadcasting_strategy)) {
+                rhs2_arg_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx + 1,
+                        post_op, rhs_arg_params, rhs2_broadcasting_strategy,
+                        sp.rhs2_regs.addr, sp.rhs2_regs.addr_cache, src2_desc,
+                        is_start_idx);
+            }
+
+            inject_binary_with_ternary_op(post_op, dst_vmm, Vmm(vmm_hint),
+                    rhs1_arg_addr, rhs2_arg_addr, rhs1_arg_data_type,
+                    rhs1_with_tail, rhs_with_tail(rhs2_broadcasting_strategy),
+                    tail_load_mode);
+        } else {
+            inject_binary(post_op, dst_vmm, rhs1_arg_addr, rhs1_with_tail,
+                    tail_load_mode);
+        }
     }
     if (post_op.is_prelu() && has_avx512_core_)
         pop_opmask(host_, get_aux_kmask());
@@ -800,14 +833,14 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
         broadcasting_strategy_t rhs_broadcasting_strategy,
         const Xbyak::Reg64 &rhs_addr_reg,
         const Xbyak::Reg64 &rhs_addr_cache_reg, const memory_desc_t &rhs_md,
-        bool is_first, bool is_ternary_input) const {
+        bool is_first) const {
 
     static constexpr auto rhs_arg_ptr_size = sizeof(const void *);
     const auto &abi_param_offset = rhs_arg_static_params_.abi_param_offset;
     const auto &rhs_helper_reg = rhs_arg_static_params_.rhs_helper_reg;
     const auto rhs_arg_elem_size = types::data_type_size(rhs_md.data_type);
 
-    if (is_first || is_ternary_input) {
+    if (is_first) {
         host_->mov(rhs_addr_reg, host_->ptr[param1_ + abi_param_offset]);
         host_->mov(rhs_addr_reg,
                 host_->ptr[rhs_addr_reg + rhs_arg_idx * rhs_arg_ptr_size]);
@@ -824,22 +857,9 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
         switch (rhs_broadcasting_strategy) {
             case broadcasting_strategy_t::scalar: break;
             case broadcasting_strategy_t::no_broadcast: {
-                // The address is not cached for the ternary input to avoid
-                // overwriting the address for the binary src input as they are
-                // loaded consecutively.
-                // TODO: not using caching the addresses for the ternary inputs
-                // can slow down the operation. For faster computation,
-                // additional cache registers can be introduced to handle
-                // the ternary operations.
-                // TODO: Currently, there is no broadcasting support for the
-                // ternary tensor, hence the address calculation can be carried
-                // out within the injector. As the support is extended to
-                // include broadcasting strategies like per_oc, it will be
-                // beneficial to move the calculation outside to allow iteration
-                // over multiple kernels.
                 append_no_broadcast_offset(*out_reg, off_val, rhs_addr_reg,
                         rhs_addr_cache_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first, (!is_ternary_input));
+                        is_first);
                 break;
             }
             case broadcasting_strategy_t::per_oc:
@@ -911,17 +931,17 @@ void jit_uni_binary_injector_t<Vmm>::append_no_broadcast_offset(
         const Xbyak::Reg64 &out_reg,
         const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
-        const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
-        bool cache_addr) const {
+        const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+        bool is_first) const {
 
-    if (is_first || !cache_addr) {
+    if (is_first) {
         calculate_no_broadcast_base(out_reg, tmp_reg);
         if (elem_size_bytes > 1) {
             const int shift_val = math::ilog2q(elem_size_bytes);
             host_->sal(tmp_reg, shift_val);
         }
         host_->add(addr_reg, tmp_reg);
-        if (cache_addr) host_->mov(addr_cache_reg, addr_reg);
+        host_->mov(addr_cache_reg, addr_reg);
     } else {
         host_->mov(addr_reg, addr_cache_reg);
     }
@@ -2777,20 +2797,28 @@ void jit_uni_binary_injector_t<Vmm>::inject_binary(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::inject_binary_with_ternary_op(
-        const dnnl_post_ops::entry_t &post_op, Vmm dst,
-        const Xbyak::Address &rhs_addr, Vmm tmp_vmm, bool with_tail,
-        const tail_load_mode_t tail_load_mode) const {
-    const auto alg = post_op.binary.alg;
-    const auto rhs_arg_data_type
-            = get_src1_desc(post_op, rhs_arg_static_params_.dst_d).data_type;
-
-    if (alg == alg_kind::binary_select) {
+        const dnnl_post_ops::entry_t &post_op, Vmm dst, Vmm tmp_vmm,
+        const Xbyak::Address &rhs1_addr, const Xbyak::Address &rhs2_addr,
+        const data_type_t &rhs1_data_type, bool rhs1_with_tail,
+        bool rhs2_with_tail, const tail_load_mode_t tail_load_mode) const {
+    if (post_op.binary.alg == alg_kind::binary_select) {
         // The select op is implemented by adding the results of
         // the src0 tensor ANDed with the select input and the
         // src1 tensor ANDed with the complemented select input.
         // While a more direct implementation can be obtained by
         // blending the tensors, the current approach reserves
         // fewer registers for operation.
+
+        const auto rhs2_data_type = data_type::s8;
+        if (rhs2_addr.isBroadcast())
+            execute_broadcast(rhs2_data_type, tmp_vmm,
+                    remove_bcast_bit(rhs2_addr), tail_load_mode,
+                    rhs2_with_tail);
+        else
+            load_rhs(rhs2_data_type, tmp_vmm, rhs2_addr, tail_load_mode,
+                    rhs2_with_tail);
+        if (types::is_integral_dt(rhs2_data_type)) cvt_to_f32(tmp_vmm);
+
         if (is_superset(isa_, avx512_core)) {
             const auto &cmp_mask = rhs_arg_static_params_.tail_opmask;
             push_opmask(host_, cmp_mask);
@@ -2805,13 +2833,14 @@ void jit_uni_binary_injector_t<Vmm>::inject_binary_with_ternary_op(
             pop_opmask(host_, cmp_mask);
             push_vmm(host_, dst);
 
-            if (rhs_addr.isBroadcast())
-                execute_broadcast(rhs_arg_data_type, dst,
-                        remove_bcast_bit(rhs_addr), tail_load_mode, with_tail);
+            if (rhs1_addr.isBroadcast())
+                execute_broadcast(rhs1_data_type, dst,
+                        remove_bcast_bit(rhs1_addr), tail_load_mode,
+                        rhs1_with_tail);
             else
-                load_rhs(rhs_arg_data_type, dst, rhs_addr, tail_load_mode,
-                        with_tail);
-            if (types::is_integral_dt(rhs_arg_data_type)) cvt_to_f32(dst);
+                load_rhs(rhs1_data_type, dst, rhs1_addr, tail_load_mode,
+                        rhs1_with_tail);
+            if (types::is_integral_dt(rhs1_data_type)) cvt_to_f32(dst);
 
             push_opmask(host_, cmp_mask);
             host_->vpmovb2m(cmp_mask, tmp_vmm);
@@ -2832,13 +2861,14 @@ void jit_uni_binary_injector_t<Vmm>::inject_binary_with_ternary_op(
             host_->vpcmpeqd(dst, dst, dst);
             host_->vpandn(tmp_vmm, tmp_vmm, dst);
 
-            if (rhs_addr.isBroadcast())
-                execute_broadcast(rhs_arg_data_type, dst,
-                        remove_bcast_bit(rhs_addr), tail_load_mode, with_tail);
+            if (rhs1_addr.isBroadcast())
+                execute_broadcast(rhs1_data_type, dst,
+                        remove_bcast_bit(rhs1_addr), tail_load_mode,
+                        rhs1_with_tail);
             else
-                load_rhs(rhs_arg_data_type, dst, rhs_addr, tail_load_mode,
-                        with_tail);
-            if (types::is_integral_dt(rhs_arg_data_type)) cvt_to_f32(dst);
+                load_rhs(rhs1_data_type, dst, rhs1_addr, tail_load_mode,
+                        rhs1_with_tail);
+            if (types::is_integral_dt(rhs1_data_type)) cvt_to_f32(dst);
 
             host_->vpand(tmp_vmm, dst, tmp_vmm);
             pop_vmm(host_, dst);
@@ -3496,8 +3526,7 @@ bool jit_uni_binary_injector_t<Vmm>::preload_scalar_rhs(int vmm_idx,
             rhs_arg_dynamic_params_t(), broadcasting_strategy_t::scalar,
             rhs_arg_static_params_.rhs1_regs.addr,
             rhs_arg_static_params_.rhs1_regs.addr_cache, src1_desc,
-            /* is_first = */ true,
-            /* is_ternary_input = */ false);
+            /* is_first = */ true);
     const auto rhs_dt = src1_desc.data_type;
     execute_broadcast_no_tail(rhs_dt, rhs_vmm, remove_bcast_bit(rhs_addr));
     if (types::is_integral_dt(rhs_dt)) cvt_to_f32(rhs_vmm);

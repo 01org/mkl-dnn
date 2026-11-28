@@ -668,7 +668,11 @@ bool is_gemv_applicable(const brgemm_matmul_conf_t &bgmmc,
         const auto &po = attr.post_ops_;
         for (int i = 0; i < po.len(); i++) {
             const auto &e = po.entry_[i];
-            if (e.is_binary() && !rhs_ok(e.binary.src1_desc)) return false;
+            const bool rhs1_ok = IMPLICATION(e.is_like_binary(),
+                    rhs_ok(binary_injector::get_src1_desc(e, C_md)));
+            const bool rhs2_ok = IMPLICATION(
+                    e.is_binary_with_ternary_op(), rhs_ok(e.binary.src2_desc));
+            if (!rhs1_ok || !rhs2_ok) return false;
         }
     }
 

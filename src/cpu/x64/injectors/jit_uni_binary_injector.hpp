@@ -390,7 +390,9 @@ private:
     Xbyak::Address prepare_rhs_arg_addr(int vmm_idx, int rhs_arg_idx,
             const dnnl_post_ops::entry_t &post_op,
             const rhs_arg_dynamic_params_t &rhs_arg_params,
-            const broadcasting_strategy_t rhs_broadcasting_strategy,
+            broadcasting_strategy_t rhs_broadcasting_strategy,
+            const Xbyak::Reg64 &rhs_addr_reg,
+            const Xbyak::Reg64 &rhs_addr_cache_reg, const memory_desc_t &rhs_md,
             bool is_first, bool is_ternary_input) const;
     /*
      * Loads data and applies particular binary operation.
@@ -410,8 +412,9 @@ private:
      */
     void append_no_broadcast_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first, bool cache_addr) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
+            bool cache_addr) const;
     void calculate_no_broadcast_base(
             const Xbyak::Reg64 &out_reg, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_no_broadcast_partial(const dim_t offset,
@@ -419,8 +422,9 @@ private:
 
     void append_oc_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+            bool is_first) const;
     void calculate_oc_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_oc_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -440,8 +444,9 @@ private:
 
     void append_oc_d_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+            bool is_first) const;
     void calculate_oc_d_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_oc_d_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -449,8 +454,8 @@ private:
 
     void append_mb_sp_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first,
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
             const memory_desc_wrapper &rhs_d) const;
     void calculate_mb_sp_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
@@ -480,8 +485,9 @@ private:
 
     void append_mb_w_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+            bool is_first) const;
     void calculate_mb_w_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_mb_w_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -502,8 +508,9 @@ private:
 
     void append_w_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+            bool is_first) const;
     void calculate_w_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_w_blocked_base(
@@ -515,8 +522,9 @@ private:
 
     void append_mb_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+            bool is_first) const;
     void calculate_mb_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_mb_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -532,8 +540,9 @@ private:
 
     void append_oc_spatial_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+            bool is_first) const;
     void calculate_oc_spatial_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_oc_spatial_ncsp_partial(const dim_t *strides,
@@ -552,8 +561,9 @@ private:
 
     void append_hw_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+            bool is_first) const;
     void calculate_hw_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_hw_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -561,8 +571,9 @@ private:
 
     void append_mb_oc_offset(const Xbyak::Reg64 &out_reg,
             const utils::optional_t<dim_t> &out_elem_off_val,
-            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first) const;
+            const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &addr_cache_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
+            bool is_first) const;
     void calculate_mb_oc_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_mb_oc_ncsp_partial(const dim_t *strides, const dim_t offset,

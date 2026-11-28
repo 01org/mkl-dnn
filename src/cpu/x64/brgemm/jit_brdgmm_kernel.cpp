@@ -285,6 +285,7 @@ void jit_brdgmm_kernel_t<Wmm>::apply_post_ops(
     const bool set_for_binary
             = brg.with_binary && with_binary_non_scalar_bcast_;
     if (set_for_binary || brg.with_sum) {
+        rhs_arg_params.out_reg = reg_aux_D;
         for_(int v_i = 0; v_i < v_substep; ++v_i)
         for_(int m_i = 0; m_i < m_blocks; m_i++)
         for (int n_i = 0; n_i < n_blocks; n_i++) {
@@ -292,7 +293,6 @@ void jit_brdgmm_kernel_t<Wmm>::apply_post_ops(
             if (substep_simd <= 0) continue;
             const auto vmm_idx
                     = accm(m_blocks, n_blocks, m_i, n_i, v_i).getIdx();
-            rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, reg_aux_D);
             rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                     vmm_idx, D_offset(m_i, n_i, v_i));
 

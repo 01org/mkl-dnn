@@ -177,6 +177,7 @@ void jit_avx512_core_bf16_fwd_kernel_vmm_t<Vmm>::apply_postops(int ur_w) {
         if (jcp.with_binary) {
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params,
                     rhs_arg_params_tail;
+            rhs_arg_params_tail.out_reg = reg_dst;
             const auto mask_tail = jcp.oc_without_padding % jcp.simd_w;
             const bool oc_blk_is_smaller_than_vmm
                     = jcp.oc_block < isa_simd_width_;
@@ -187,8 +188,6 @@ void jit_avx512_core_bf16_fwd_kernel_vmm_t<Vmm>::apply_postops(int ur_w) {
                 const auto vmm_idx = vmm_dst_idx(j, k);
                 vmm_idxs.emplace(vmm_idx);
 
-                rhs_arg_params_tail.vmm_idx_to_out_reg.emplace(
-                        vmm_idx, reg_dst);
                 rhs_arg_params_tail.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_idx, aux_output_l_off);
                 if (mask_flag)

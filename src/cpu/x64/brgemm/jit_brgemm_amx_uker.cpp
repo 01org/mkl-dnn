@@ -1422,13 +1422,13 @@ void jit_brgemm_amx_uker_t::apply_post_ops_to_range(
     // Sum post-op requires binary parameters to be set.
     const bool set_for_binary = brg.with_binary && handle_binary_po_offset_;
     if (set_for_binary || brg.with_sum) {
+        rhs_arg_params.out_reg = reg_D;
         for (auto bd = bd_start; bd < bd_finish; bd++) {
             // We have no way to tell the injector to skip some vectors.
             // Therefore, we must set parameters correctly for all registers.
             // TODO: Make it possible to specify "skipped" vectors to injector
             const auto idx = accm(bd).getIdx();
             if (is_ld_tail) rhs_arg_params.vmm_tail_idx_.emplace(idx);
-            rhs_arg_params.vmm_idx_to_out_reg.emplace(idx, reg_D);
 
             // Rows that are not stored keep the default zero offset. Sum then
             // reads the head of `reg_D`, which stays in bounds, and the result

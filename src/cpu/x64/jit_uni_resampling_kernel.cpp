@@ -244,7 +244,7 @@ void jit_uni_resampling_kernel_t<isa, Vmm>::apply_postops(
 
     // Sum post-op requires binary parameters to be set.
     if (apply_rhs_binary || conf_.with_sum) {
-        rhs_arg_params.vmm_idx_to_out_reg.emplace(data_idx, reg_dst_);
+        rhs_arg_params.out_reg = reg_dst_;
         rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(data_idx, offset);
         if (is_tail) rhs_arg_params.vmm_tail_idx_.emplace(data_idx);
         postops_injector_->compute_vector(data_idx, rhs_arg_params);

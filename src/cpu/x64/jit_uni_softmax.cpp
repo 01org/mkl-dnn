@@ -86,6 +86,7 @@ struct jit_softmax_dense_kernel_t : jit_softmax_kernel_base_t,
     Reg64 reg_dst_spat_offt = r15;
     Reg64 reg_diff_dst_spat_offt = reg_log_injector_table;
     Reg64 reg_tmp2 = reg_log_injector_table;
+    Reg64 reg_dst_addr = rbp;
     Reg64 reg_interim = reg_diff_dst;
     Reg64 reg_interim_spat_offt = abi_not_param1;
     Reg64 reg_src_scales = rsi;
@@ -229,6 +230,13 @@ struct jit_softmax_dense_kernel_t : jit_softmax_kernel_base_t,
 
     Address diff_dst_ptr(size_t offt = 0) {
         return vmmword[reg_diff_dst + reg_diff_dst_spat_offt + offt];
+    }
+
+    // Points the binary post-op output base at the current dst slice.
+    void set_binary_injector_out_reg(
+            binary_injector::rhs_arg_dynamic_params_t &rhs_arg_params) {
+        lea(reg_dst_addr, dst_ptr());
+        rhs_arg_params.out_reg = reg_dst_addr;
     }
 
     enum class op_t : unsigned { max, sum };
@@ -769,8 +777,7 @@ struct jit_softmax_dense_kernel_t : jit_softmax_kernel_base_t,
                         binary_injector::rhs_arg_dynamic_params_t
                                 rhs_arg_params;
                         if (with_binary_) {
-                            rhs_arg_params.vmm_idx_to_out_addr.emplace(
-                                    vreg_tmp_src.getIdx(), dst_ptr());
+                            set_binary_injector_out_reg(rhs_arg_params);
                             rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                                     vreg_tmp_src.getIdx(),
                                     dst_next_vreg_stride_ * (i + i_odd));
@@ -832,8 +839,7 @@ struct jit_softmax_dense_kernel_t : jit_softmax_kernel_base_t,
                 if (with_postops_) {
                     binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
                     if (with_binary_) {
-                        rhs_arg_params.vmm_idx_to_out_addr.emplace(
-                                vreg_tmp_src.getIdx(), dst_ptr());
+                        set_binary_injector_out_reg(rhs_arg_params);
                         rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                                 vreg_tmp_src.getIdx(),
                                 dst_next_vreg_stride_ * i);
@@ -1070,6 +1076,7 @@ struct jit_softmax_strided_kernel_t : jit_softmax_kernel_base_t,
     Reg64 reg_reverse_n_elems = r12;
     Reg64 reg_tmp = r13;
     Reg64 reg_tmp2 = reg_log_injector_table;
+    Reg64 reg_dst_addr = rbp;
     Reg64 reg_interim = r14;
     Reg64 reg_reverse_axis_elems = r11;
 
@@ -1185,6 +1192,13 @@ struct jit_softmax_strided_kernel_t : jit_softmax_kernel_base_t,
 
     Address dst_ptr(size_t offt = 0) {
         return vmmword[reg_dst + reg_dst_spat_offt + offt];
+    }
+
+    // Points the binary post-op output base at the current dst slice.
+    void set_binary_injector_out_reg(
+            binary_injector::rhs_arg_dynamic_params_t &rhs_arg_params) {
+        lea(reg_dst_addr, dst_ptr());
+        rhs_arg_params.out_reg = reg_dst_addr;
     }
 
     void uni_vaddps_maybe_tail(
@@ -1371,8 +1385,7 @@ struct jit_softmax_strided_kernel_t : jit_softmax_kernel_base_t,
                 if (with_postops_) {
                     binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
                     if (with_binary_) {
-                        rhs_arg_params.vmm_idx_to_out_addr.emplace(
-                                vreg_tmp_src.getIdx(), dst_ptr());
+                        set_binary_injector_out_reg(rhs_arg_params);
                         rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                                 vreg_tmp_src.getIdx(), get_dst_stride(a, i));
                         if (tail)

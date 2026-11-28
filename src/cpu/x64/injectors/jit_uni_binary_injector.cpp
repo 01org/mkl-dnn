@@ -391,28 +391,16 @@ jit_uni_binary_injector_t<Vmm>::jit_uni_binary_injector_t(
     , param1_(static_params.param1)
     , supported_strategy_set_(static_params.supported_strategy_set) {}
 
-template <typename ParamsMap>
-static bool params_differ(ParamsMap &params,
-        const typename ParamsMap::key_type key1,
-        const typename ParamsMap::key_type key2) {
-    const auto &it1 = params.find(key1);
-    const auto &it2 = params.find(key2);
-    if (utils::one_of(params.end(), it1, it2)) return it1 != it2;
-    return it1->second != it2->second;
-}
-
 static bool rhs_arg_params_differ(int vmm_idx1, int vmm_idx2,
         const rhs_arg_dynamic_params_t &rhs_arg_params,
         broadcasting_strategy_t rhs_broadcasting_strategy) {
-
-    const auto &out_addr = rhs_arg_params.vmm_idx_to_out_addr;
-    const auto &out_reg = rhs_arg_params.vmm_idx_to_out_reg;
-    const auto &out_elem_off_val = rhs_arg_params.vmm_idx_to_out_elem_off_val;
-
     if (rhs_broadcasting_strategy != broadcasting_strategy_t::scalar) {
-        return params_differ(out_addr, vmm_idx1, vmm_idx2)
-                || params_differ(out_reg, vmm_idx1, vmm_idx2)
-                || params_differ(out_elem_off_val, vmm_idx1, vmm_idx2);
+        const auto &out_elem_off_val
+                = rhs_arg_params.vmm_idx_to_out_elem_off_val;
+        const auto &it1 = out_elem_off_val.find(vmm_idx1);
+        const auto &it2 = out_elem_off_val.find(vmm_idx2);
+        if (utils::one_of(out_elem_off_val.end(), it1, it2)) return it1 != it2;
+        return it1->second != it2->second;
     }
     return false;
 }
@@ -477,6 +465,14 @@ static void restore_stack(jit_generator_t *host, const Vmm &vmm) {
     host->add(host->rsp, vreg_traits_t<Vmm>::vlen);
 }
 
+static bool rhs_addr_with_broadcast(
+        broadcasting_strategy_t rhs_broadcasting_strategy) {
+    return utils::one_of(rhs_broadcasting_strategy,
+            broadcasting_strategy_t::scalar,
+            broadcasting_strategy_t::per_oc_spatial,
+            broadcasting_strategy_t::per_oc_d, broadcasting_strategy_t::per_mb);
+}
+
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::compute_vector_range(int start_idx,
         int end_idx, int rhs_arg_idx, const dnnl_post_ops::entry_t &post_op,
@@ -493,73 +489,49 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
         const dnnl_post_ops::entry_t &post_op,
         const rhs_arg_dynamic_params_t &rhs_arg_params) const {
 
-    // The helper gprs are written before the output base registers are read.
-    // A base held in a helper gpr would be lost, so each such base is copied
-    // to its own free gpr for the call. Those gprs are saved and restored
-    // around it.
+    // The helper gprs are written before the output base register is read.
+    // A base held in a helper gpr would be lost, so it is copied to a free gpr
+    // for the call. That gpr is saved and restored around it.
     const auto &sp = rhs_arg_static_params_;
     const auto is_helper_gpr = [&](const Xbyak::Reg64 &reg) {
         return utils::one_of(
                 reg, sp.rhs_addr_reg, sp.rhs_helper_reg, sp.rhs_addr_cache_reg);
     };
 
-    std::vector<int> aliased;
-    for (const auto &out : rhs_arg_params.vmm_idx_to_out_reg) {
-        const int idx = out.second.getIdx();
-        if (is_helper_gpr(out.second)
-                && std::find(aliased.begin(), aliased.end(), idx)
-                        == aliased.end())
-            aliased.push_back(idx);
-    }
-
-    if (aliased.empty()) {
+    if (!rhs_arg_params.out_reg || !is_helper_gpr(*rhs_arg_params.out_reg)) {
         compute_vector_range_impl(
                 vmm_idxs, rhs_arg_idx, post_op, rhs_arg_params);
         return;
     }
 
-    // A base held in a helper gpr moves to a gpr the call does not use. That
-    // rules out:
-    //   - the helper gprs
+    // The copy must be a gpr the call does not use. That rules out:
+    //   - the helper gprs, including the output base
     //   - rax, rdx, r8 and r9, used for offset conversions
     //   - the tail size register
     //   - rsp and the parameter pointer
-    //   - the output bases
-    std::vector<int> free_gprs;
+    int free_gpr_idx = -1;
     for (int idx = 0; idx < 16; idx++) {
         const Xbyak::Reg64 reg(idx);
-        bool is_out_reg = false;
-
-        for (const auto &out : rhs_arg_params.vmm_idx_to_out_reg) {
-            is_out_reg = is_out_reg || out.second == reg;
-        }
-
-        if (is_helper_gpr(reg) || is_out_reg
+        const bool reg_used = is_helper_gpr(reg)
                 || utils::one_of(reg, host_->rax, host_->rdx, host_->r8,
-                        host_->r9, host_->rsp, sp.reg_tail_size, param1_)) {
-            continue;
+                        host_->r9, host_->rsp, sp.reg_tail_size, param1_);
+        if (!reg_used) {
+            free_gpr_idx = idx;
+            break;
         }
-        free_gprs.push_back(idx);
     }
 
-    JIT_ASSERT(free_gprs.size() >= aliased.size()
+    JIT_ASSERT(free_gpr_idx >= 0
             && "binary injector: no free gpr for an output base");
 
+    const Xbyak::Reg64 copy(free_gpr_idx);
     rhs_arg_dynamic_params_t params = rhs_arg_params;
-    for (size_t i = 0; i < aliased.size(); i++) {
-        const Xbyak::Reg64 base(aliased[i]), copy(free_gprs[i]);
-        host_->push(copy);
-        host_->mov(copy, base);
-        for (auto &out : params.vmm_idx_to_out_reg) {
-            if (out.second == base) out.second = copy;
-        }
-    }
+    params.out_reg = copy;
 
+    host_->push(copy);
+    host_->mov(copy, *rhs_arg_params.out_reg);
     compute_vector_range_impl(vmm_idxs, rhs_arg_idx, post_op, params);
-
-    for (size_t i = aliased.size(); i > 0; i--) {
-        host_->pop(Xbyak::Reg64(free_gprs[i - 1]));
-    }
+    host_->pop(copy);
 }
 
 template <typename Vmm>
@@ -594,11 +566,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
     // Strategies that read the right-hand side through a broadcast address,
     // which `inject_binary` loads into the helper vmm on non-avx512.
     const bool bcast_f32_non_avx512 = !has_avx512_core_
-            && utils::one_of(rhs_broadcasting_strategy,
-                    broadcasting_strategy_t::scalar,
-                    broadcasting_strategy_t::per_oc_spatial,
-                    broadcasting_strategy_t::per_oc_d,
-                    broadcasting_strategy_t::per_mb)
+            && rhs_addr_with_broadcast(rhs_broadcasting_strategy)
             && rhs_arg_data_type == data_type::f32;
     const bool should_preserve_vmm_tail = tail_exists_in_range
             && (!has_avx512_core_
@@ -633,9 +601,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
     const int simd_w = static_cast<int>(
             isa_max_vlen(isa_) / types::data_type_size(dst_d.data_type()));
     const int blk_size = static_cast<int>(dst_d.blocking_desc().inner_blks[0]);
-    const bool use_offset_conversions
-            = (!rhs_arg_params.vmm_idx_to_out_addr.empty()
-                    || !rhs_arg_params.vmm_idx_to_out_reg.empty());
+    const bool use_offset_conversions = rhs_arg_params.out_reg.has_value();
     const bool should_preserve_oc_offset_conversion_regs
             = use_offset_conversions
             && utils::one_of(rhs_broadcasting_strategy,
@@ -807,15 +773,6 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
                 = (rhs_broadcasting_strategy == broadcasting_strategy_t::scalar)
                 && needs_ternary_input;
 
-        assert(IMPLICATION(rhs_broadcasting_strategy
-                               != broadcasting_strategy_t::scalar,
-                       !params_differ(rhs_arg_params.vmm_idx_to_out_addr,
-                               vmm_idx, start_idx)
-                               && !params_differ(
-                                       rhs_arg_params.vmm_idx_to_out_reg,
-                                       vmm_idx, start_idx))
-                && "the destination base must be the same over the vmm range");
-
         if (is_start_idx
                 || rhs_arg_params_differ(vmm_idx, vmm_idx - 1, rhs_arg_params,
                         rhs_broadcasting_strategy)
@@ -859,162 +816,132 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
                 host_->ptr[rhs_addr_reg + rhs_arg_idx * rhs_arg_ptr_size]);
     }
 
-    switch (rhs_broadcasting_strategy) {
-        case broadcasting_strategy_t::scalar: return host_->ptr_b[rhs_addr_reg];
-        case broadcasting_strategy_t::no_broadcast: {
-            // The address is not cached for the ternary input to avoid
-            // overwriting the address for the binary src input as they are
-            // loaded consecutively.
-            // TODO: not using caching the addresses for the ternary inputs
-            // can slow down the operation. For faster computation,
-            // additional cache registers can be introduced to handle
-            // the ternary operations.
-            // TODO: Currently, there is no broadcasting support for the
-            // ternary tensor, hence the address calculation can be carried out
-            // within the injector. As the support is extended to include
-            // broadcasting strategies like per_oc, it will be beneficial to
-            // move the calculation outside to allow iteration over multiple
-            // kernels.
-            append_no_broadcast_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first,
-                    (!is_ternary_input));
+    const auto &out_reg = rhs_arg_params.out_reg;
+    if (out_reg) {
+        const auto &out_elem_off_vals
+                = rhs_arg_params.vmm_idx_to_out_elem_off_val;
 
-            return host_->ptr[rhs_addr_reg];
+        switch (rhs_broadcasting_strategy) {
+            case broadcasting_strategy_t::scalar: break;
+            case broadcasting_strategy_t::no_broadcast: {
+                // The address is not cached for the ternary input to avoid
+                // overwriting the address for the binary src input as they are
+                // loaded consecutively.
+                // TODO: not using caching the addresses for the ternary inputs
+                // can slow down the operation. For faster computation,
+                // additional cache registers can be introduced to handle
+                // the ternary operations.
+                // TODO: Currently, there is no broadcasting support for the
+                // ternary tensor, hence the address calculation can be carried
+                // out within the injector. As the support is extended to
+                // include broadcasting strategies like per_oc, it will be
+                // beneficial to move the calculation outside to allow iteration
+                // over multiple kernels.
+                append_no_broadcast_offset(*out_reg, out_elem_off_vals,
+                        vmm_idx, rhs_addr_reg, rhs_helper_reg,
+                        rhs_arg_elem_size, is_first, (!is_ternary_input));
+                break;
+            }
+            case broadcasting_strategy_t::per_oc:
+            case broadcasting_strategy_t::per_oc_spatial: {
+                append_oc_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first);
+                break;
+            }
+            case broadcasting_strategy_t::per_oc_d: {
+                append_oc_d_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first);
+                break;
+            }
+            case broadcasting_strategy_t::per_mb_spatial: {
+                append_mb_sp_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first, rhs_md);
+                break;
+            }
+            case broadcasting_strategy_t::per_mb_w: {
+                append_mb_w_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first);
+                break;
+            }
+            case broadcasting_strategy_t::per_w: {
+                append_w_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first);
+                break;
+            }
+            case broadcasting_strategy_t::per_mb: {
+                append_mb_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first);
+                break;
+            }
+            case broadcasting_strategy_t::per_hw: {
+                append_hw_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first);
+                break;
+            }
+            case broadcasting_strategy_t::batch: {
+                append_oc_spatial_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first);
+                break;
+            }
+            case broadcasting_strategy_t::spatial: {
+                append_mb_oc_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first);
+                break;
+            }
+            default: assert(!"Broadcasting type not supported");
         }
-        case broadcasting_strategy_t::per_oc:
-        case broadcasting_strategy_t::per_oc_spatial: {
-            append_oc_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
-
-            return rhs_broadcasting_strategy
-                            == broadcasting_strategy_t::per_oc_spatial
-                    ? host_->ptr_b[rhs_addr_reg]
-                    : host_->ptr[rhs_addr_reg];
-        }
-        case broadcasting_strategy_t::per_oc_d: {
-            append_oc_d_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
-            return host_->ptr_b[rhs_addr_reg];
-        }
-        case broadcasting_strategy_t::per_mb_spatial: {
-            append_mb_sp_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first,
-                    rhs_d);
-
-            return host_->ptr[rhs_addr_reg];
-        }
-        case broadcasting_strategy_t::per_mb_w: {
-            append_mb_w_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
-
-            return host_->ptr[rhs_addr_reg];
-        }
-        case broadcasting_strategy_t::per_w: {
-            append_w_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
-
-            return host_->ptr[rhs_addr_reg];
-        }
-        case broadcasting_strategy_t::per_mb: {
-            append_mb_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
-
-            return host_->ptr_b[rhs_addr_reg];
-        }
-        case broadcasting_strategy_t::per_hw: {
-            append_hw_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
-
-            return host_->ptr[rhs_addr_reg];
-        }
-        case broadcasting_strategy_t::batch: {
-            append_oc_spatial_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
-
-            return host_->ptr[rhs_addr_reg];
-        }
-        case broadcasting_strategy_t::spatial: {
-            append_mb_oc_offset(rhs_arg_params.vmm_idx_to_out_addr,
-                    rhs_arg_params.vmm_idx_to_out_reg,
-                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
-                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
-
-            return host_->ptr[rhs_addr_reg];
-        }
-        default: assert(false && "Broadcasting type not supported");
     }
 
-    return host_->ptr[rhs_addr_reg];
+    return rhs_addr_with_broadcast(rhs_broadcasting_strategy)
+            ? host_->ptr_b[rhs_addr_reg]
+            : host_->ptr[rhs_addr_reg];
 }
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_no_broadcast_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first, bool cache_addr) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
-
-        if (is_first || !cache_addr) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
-            if (elem_size_bytes > 1) {
-                const int shift_val = math::ilog2q(elem_size_bytes);
-                host_->sal(tmp_reg, shift_val);
-            }
-            host_->add(addr_reg, tmp_reg);
-            if (cache_addr) host_->mov(addr_cache_reg, addr_reg);
-        } else {
-            host_->mov(addr_reg, addr_cache_reg);
+    if (is_first || !cache_addr) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
+        if (elem_size_bytes > 1) {
+            const int shift_val = math::ilog2q(elem_size_bytes);
+            host_->sal(tmp_reg, shift_val);
         }
+        host_->add(addr_reg, tmp_reg);
+        if (cache_addr) host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            calculate_no_broadcast_partial(
-                    it_off_val->second, tmp_reg, elem_size_bytes);
-            host_->add(addr_reg, tmp_reg);
-        }
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        calculate_no_broadcast_partial(
+                it_off_val->second, tmp_reg, elem_size_bytes);
+        host_->add(addr_reg, tmp_reg);
     }
 }
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::calculate_no_broadcast_base(
-        Xbyak::Address addr, const Xbyak::Reg64 &out_reg) const {
-    // addr may carry a zword[] (512-bit) size annotation because it was built
-    // for a Zmm vmm access. LEA only needs the address computation, not the
-    // size, so strip the annotation to avoid xbyak STRICT_CHECK_MEM_REG_SIZE
-    // flagging the Reg64 vs zword size mismatch.
-    host_->lea(out_reg, host_->ptr[addr.getRegExp()]);
-    host_->sub(out_reg,
+        const Xbyak::Reg64 &out_reg, const Xbyak::Reg64 &tmp_reg) const {
+    host_->mov(tmp_reg, out_reg);
+    host_->sub(tmp_reg,
             host_->ptr[param1_ + rhs_arg_static_params_.dst_orig_offset]);
-    host_->shr(out_reg,
+    host_->shr(tmp_reg,
             math::ilog2q(types::data_type_size(
                     rhs_arg_static_params_.dst_d.data_type())));
 }
@@ -1032,94 +959,79 @@ void jit_uni_binary_injector_t<Vmm>::calculate_no_broadcast_partial(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_oc_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto layout = injector_utils::get_layout_type(dst_d);
 
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
 
-        const auto dst_d = rhs_arg_static_params_.dst_d;
-        const auto strides = dst_d.blocking_desc().strides;
-        const auto layout = injector_utils::get_layout_type(dst_d);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
+        const auto r8 = host_->r8;
 
-        if (is_first) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {
+                        utils::one_of(out_reg, rax, rdx, r8), host_, {out_reg}};
 
-            const auto rax = host_->rax;
-            const auto rdx = host_->rdx;
-            const auto r8 = host_->r8;
-
-            const injector_utils::conditional_register_preserve_guard_t
-                    register_guard {is_out_reg
-                                    ? utils::one_of(
-                                              it_out_reg->second, rax, rdx, r8)
-                                    : false,
-                            host_,
-                            {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
-
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_oc_ncsp_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    calculate_oc_blocked_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_oc_nspc_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_oc_cspn_base(strides, tmp_reg);
-                    break;
-                default: assert(!"Unknown layout");
-            }
-
-            if (elem_size_bytes == 1) {
-                host_->add(addr_reg, rax);
-            } else {
-                const int shift_val = math::ilog2q(elem_size_bytes);
-                host_->mov(tmp_reg, rax);
-                host_->sal(tmp_reg, shift_val);
-                host_->add(addr_reg, tmp_reg);
-            }
-            host_->mov(addr_cache_reg, addr_reg);
-        } else {
-            host_->mov(addr_reg, addr_cache_reg);
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_oc_ncsp_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                calculate_oc_blocked_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_oc_nspc_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_oc_cspn_base(strides, tmp_reg);
+                break;
+            default: assert(!"Unknown layout");
         }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_oc_ncsp_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    calculate_oc_blocked_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_oc_nspc_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_oc_cspn_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                default: assert(!"Unknown layout");
-            }
+        if (elem_size_bytes == 1) {
+            host_->add(addr_reg, rax);
+        } else {
+            const int shift_val = math::ilog2q(elem_size_bytes);
+            host_->mov(tmp_reg, rax);
+            host_->sal(tmp_reg, shift_val);
             host_->add(addr_reg, tmp_reg);
         }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_oc_ncsp_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                calculate_oc_blocked_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_oc_nspc_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_oc_cspn_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            default: assert(!"Unknown layout");
+        }
+        host_->add(addr_reg, tmp_reg);
     }
 }
 
@@ -1262,71 +1174,57 @@ void jit_uni_binary_injector_t<Vmm>::calculate_oc_cspn_partial(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_oc_d_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto layout = injector_utils::get_layout_type(dst_d);
 
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
 
-        const auto dst_d = rhs_arg_static_params_.dst_d;
-        const auto strides = dst_d.blocking_desc().strides;
-        const auto layout = injector_utils::get_layout_type(dst_d);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
 
-        if (is_first) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {
+                        utils::one_of(out_reg, rax, rdx), host_, {out_reg}};
 
-            const auto rax = host_->rax;
-            const auto rdx = host_->rdx;
-
-            const injector_utils::conditional_register_preserve_guard_t
-                    register_guard {is_out_reg
-                                    ? utils::one_of(
-                                              it_out_reg->second, rax, rdx)
-                                    : false,
-                            host_, {it_out_reg->second}};
-
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_oc_d_ncsp_base(strides, tmp_reg);
-                    break;
-                default: assert(!"unimplemented layout");
-            }
-
-            if (elem_size_bytes == 1) {
-                host_->add(addr_reg, rax);
-            } else {
-                const int shift_val = math::ilog2q(elem_size_bytes);
-                host_->mov(tmp_reg, rax);
-                host_->sal(tmp_reg, shift_val);
-                host_->add(addr_reg, tmp_reg);
-            }
-            host_->mov(addr_cache_reg, addr_reg);
-        } else {
-            host_->mov(addr_reg, addr_cache_reg);
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_oc_d_ncsp_base(strides, tmp_reg);
+                break;
+            default: assert(!"unimplemented layout");
         }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_oc_d_ncsp_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                default: assert(!"unimplemented layout");
-            }
+        if (elem_size_bytes == 1) {
+            host_->add(addr_reg, rax);
+        } else {
+            const int shift_val = math::ilog2q(elem_size_bytes);
+            host_->mov(tmp_reg, rax);
+            host_->sal(tmp_reg, shift_val);
             host_->add(addr_reg, tmp_reg);
         }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_oc_d_ncsp_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            default: assert(!"unimplemented layout");
+        }
+        host_->add(addr_reg, tmp_reg);
     }
 }
 
@@ -1382,107 +1280,92 @@ void jit_uni_binary_injector_t<Vmm>::calculate_oc_d_ncsp_partial(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_mb_sp_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first,
         const memory_desc_wrapper &rhs_d) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto layout = injector_utils::get_layout_type(dst_d);
 
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
 
-        const auto dst_d = rhs_arg_static_params_.dst_d;
-        const auto strides = dst_d.blocking_desc().strides;
-        const auto layout = injector_utils::get_layout_type(dst_d);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
+        const auto r8 = host_->r8;
+        const auto r9 = host_->r9;
 
-        if (is_first) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {utils::one_of(out_reg, rax, rdx, r8, r9), host_,
+                        {out_reg}};
 
-            const auto rax = host_->rax;
-            const auto rdx = host_->rdx;
-            const auto r8 = host_->r8;
-            const auto r9 = host_->r9;
-
-            const injector_utils::conditional_register_preserve_guard_t
-                    register_guard {is_out_reg
-                                    ? utils::one_of(it_out_reg->second, rax,
-                                              rdx, r8, r9)
-                                    : false,
-                            host_,
-                            {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
-
-            if (layout == injector_utils::layout_t::ncsp && rhs_d.is_plain()
-                    && !rhs_d.is_dense(true)) {
-                calculate_mb_sp_ncsp_base_rhs_strided(dst_d, rhs_d, strides,
-                        addr_reg, tmp_reg, elem_size_bytes);
-            } else {
-                switch (layout) {
-                    case injector_utils::layout_t::ncsp:
-                        calculate_mb_sp_ncsp_base(strides, tmp_reg);
-                        break;
-                    case injector_utils::layout_t::c_blocked:
-                        calculate_mb_sp_blocked_base(strides, tmp_reg);
-                        break;
-                    case injector_utils::layout_t::nspc:
-                        calculate_mb_sp_nspc_base(strides, tmp_reg);
-                        break;
-                    case injector_utils::layout_t::cspn:
-                        calculate_mb_sp_cspn_base(strides, tmp_reg);
-                        break;
-                    default: assert(!"Unknown layout");
-                }
-
-                if (elem_size_bytes == 1) {
-                    host_->add(addr_reg, rax);
-                } else {
-                    const int shift_val = math::ilog2q(elem_size_bytes);
-                    host_->mov(tmp_reg, rax);
-                    host_->sal(tmp_reg, shift_val);
-                    host_->add(addr_reg, tmp_reg);
-                }
-            }
-            host_->mov(addr_cache_reg, addr_reg);
+        if (layout == injector_utils::layout_t::ncsp && rhs_d.is_plain()
+                && !rhs_d.is_dense(true)) {
+            calculate_mb_sp_ncsp_base_rhs_strided(
+                    dst_d, rhs_d, strides, addr_reg, tmp_reg, elem_size_bytes);
         } else {
-            host_->mov(addr_reg, addr_cache_reg);
-        }
+            switch (layout) {
+                case injector_utils::layout_t::ncsp:
+                    calculate_mb_sp_ncsp_base(strides, tmp_reg);
+                    break;
+                case injector_utils::layout_t::c_blocked:
+                    calculate_mb_sp_blocked_base(strides, tmp_reg);
+                    break;
+                case injector_utils::layout_t::nspc:
+                    calculate_mb_sp_nspc_base(strides, tmp_reg);
+                    break;
+                case injector_utils::layout_t::cspn:
+                    calculate_mb_sp_cspn_base(strides, tmp_reg);
+                    break;
+                default: assert(!"Unknown layout");
+            }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            if (layout == injector_utils::layout_t::ncsp && rhs_d.is_plain()
-                    && !rhs_d.is_dense(true)) {
-                calculate_mb_sp_ncsp_partial_rhs_strided(dst_d, rhs_d,
-                        it_off_val->second, addr_reg, tmp_reg, elem_size_bytes);
+            if (elem_size_bytes == 1) {
+                host_->add(addr_reg, rax);
             } else {
-                switch (layout) {
-                    case injector_utils::layout_t::ncsp:
-                        calculate_mb_sp_ncsp_partial(strides,
-                                it_off_val->second, tmp_reg, elem_size_bytes);
-                        break;
-                    case injector_utils::layout_t::c_blocked:
-                        calculate_mb_sp_blocked_partial(strides,
-                                it_off_val->second, tmp_reg, elem_size_bytes);
-                        break;
-                    case injector_utils::layout_t::nspc:
-                        calculate_mb_sp_nspc_partial(strides,
-                                it_off_val->second, tmp_reg, elem_size_bytes);
-                        break;
-                    case injector_utils::layout_t::cspn:
-                        calculate_mb_sp_cspn_partial(strides,
-                                it_off_val->second, tmp_reg, elem_size_bytes);
-                        break;
-                    default: assert(!"Unknown layout");
-                }
+                const int shift_val = math::ilog2q(elem_size_bytes);
+                host_->mov(tmp_reg, rax);
+                host_->sal(tmp_reg, shift_val);
                 host_->add(addr_reg, tmp_reg);
             }
+        }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        if (layout == injector_utils::layout_t::ncsp && rhs_d.is_plain()
+                && !rhs_d.is_dense(true)) {
+            calculate_mb_sp_ncsp_partial_rhs_strided(dst_d, rhs_d,
+                    it_off_val->second, addr_reg, tmp_reg, elem_size_bytes);
+        } else {
+            switch (layout) {
+                case injector_utils::layout_t::ncsp:
+                    calculate_mb_sp_ncsp_partial(strides, it_off_val->second,
+                            tmp_reg, elem_size_bytes);
+                    break;
+                case injector_utils::layout_t::c_blocked:
+                    calculate_mb_sp_blocked_partial(strides, it_off_val->second,
+                            tmp_reg, elem_size_bytes);
+                    break;
+                case injector_utils::layout_t::nspc:
+                    calculate_mb_sp_nspc_partial(strides, it_off_val->second,
+                            tmp_reg, elem_size_bytes);
+                    break;
+                case injector_utils::layout_t::cspn:
+                    calculate_mb_sp_cspn_partial(strides, it_off_val->second,
+                            tmp_reg, elem_size_bytes);
+                    break;
+                default: assert(!"Unknown layout");
+            }
+            host_->add(addr_reg, tmp_reg);
         }
     }
 }
@@ -1782,95 +1665,80 @@ void jit_uni_binary_injector_t<Vmm>::calculate_mb_sp_cspn_partial(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_mb_w_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto layout = injector_utils::get_layout_type(dst_d);
 
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
 
-        const auto dst_d = rhs_arg_static_params_.dst_d;
-        const auto strides = dst_d.blocking_desc().strides;
-        const auto layout = injector_utils::get_layout_type(dst_d);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
+        const auto r8 = host_->r8;
+        const auto r9 = host_->r9;
 
-        if (is_first) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {utils::one_of(out_reg, rax, rdx, r8, r9), host_,
+                        {out_reg}};
 
-            const auto rax = host_->rax;
-            const auto rdx = host_->rdx;
-            const auto r8 = host_->r8;
-            const auto r9 = host_->r9;
-
-            const injector_utils::conditional_register_preserve_guard_t
-                    register_guard {is_out_reg
-                                    ? utils::one_of(it_out_reg->second, rax,
-                                              rdx, r8, r9)
-                                    : false,
-                            host_,
-                            {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
-
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_mb_w_ncsp_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    calculate_mb_w_blocked_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_mb_w_nspc_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_mb_w_cspn_base(strides, tmp_reg);
-                    break;
-                default: assert(!"Unknown layout");
-            }
-
-            if (elem_size_bytes == 1) {
-                host_->add(addr_reg, rax);
-            } else {
-                const int shift_val = math::ilog2q(elem_size_bytes);
-                host_->mov(tmp_reg, rax);
-                host_->sal(tmp_reg, shift_val);
-                host_->add(addr_reg, tmp_reg);
-            }
-            host_->mov(addr_cache_reg, addr_reg);
-        } else {
-            host_->mov(addr_reg, addr_cache_reg);
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_mb_w_ncsp_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                calculate_mb_w_blocked_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_mb_w_nspc_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_mb_w_cspn_base(strides, tmp_reg);
+                break;
+            default: assert(!"Unknown layout");
         }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_mb_w_ncsp_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    calculate_mb_w_blocked_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_mb_w_nspc_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_mb_w_cspn_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                default: assert(!"Unknown layout");
-            }
+        if (elem_size_bytes == 1) {
+            host_->add(addr_reg, rax);
+        } else {
+            const int shift_val = math::ilog2q(elem_size_bytes);
+            host_->mov(tmp_reg, rax);
+            host_->sal(tmp_reg, shift_val);
             host_->add(addr_reg, tmp_reg);
         }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_mb_w_ncsp_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                calculate_mb_w_blocked_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_mb_w_nspc_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_mb_w_cspn_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            default: assert(!"Unknown layout");
+        }
+        host_->add(addr_reg, tmp_reg);
     }
 }
 
@@ -2093,91 +1961,76 @@ void jit_uni_binary_injector_t<Vmm>::calculate_mb_w_cspn_partial(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_hw_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto layout = injector_utils::get_layout_type(dst_d);
 
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
 
-        const auto dst_d = rhs_arg_static_params_.dst_d;
-        const auto strides = dst_d.blocking_desc().strides;
-        const auto layout = injector_utils::get_layout_type(dst_d);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
+        const auto r8 = host_->r8;
 
-        if (is_first) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {
+                        utils::one_of(out_reg, rax, rdx, r8), host_, {out_reg}};
 
-            const auto rax = host_->rax;
-            const auto rdx = host_->rdx;
-            const auto r8 = host_->r8;
-
-            const injector_utils::conditional_register_preserve_guard_t
-                    register_guard {is_out_reg
-                                    ? utils::one_of(
-                                              it_out_reg->second, rax, rdx, r8)
-                                    : false,
-                            host_,
-                            {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
-
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_hw_ncsp_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::nspc:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::cspn:
-                    assert(!"Unimplemented");
-                    break;
-                default: assert(!"Unknown layout");
-            }
-
-            if (elem_size_bytes == 1) {
-                host_->add(addr_reg, rax);
-            } else {
-                const int shift_val = math::ilog2q(elem_size_bytes);
-                host_->mov(tmp_reg, rax);
-                host_->sal(tmp_reg, shift_val);
-                host_->add(addr_reg, tmp_reg);
-            }
-            host_->mov(addr_cache_reg, addr_reg);
-        } else {
-            host_->mov(addr_reg, addr_cache_reg);
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_hw_ncsp_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::nspc:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::cspn:
+                assert(!"Unimplemented");
+                break;
+            default: assert(!"Unknown layout");
         }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_hw_ncsp_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::nspc:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::cspn:
-                    assert(!"Unimplemented");
-                    break;
-                default: assert(!"Unknown layout");
-            }
+        if (elem_size_bytes == 1) {
+            host_->add(addr_reg, rax);
+        } else {
+            const int shift_val = math::ilog2q(elem_size_bytes);
+            host_->mov(tmp_reg, rax);
+            host_->sal(tmp_reg, shift_val);
             host_->add(addr_reg, tmp_reg);
         }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_hw_ncsp_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::nspc:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::cspn:
+                assert(!"Unimplemented");
+                break;
+            default: assert(!"Unknown layout");
+        }
+        host_->add(addr_reg, tmp_reg);
     }
 }
 template <typename Vmm>
@@ -2227,22 +2080,11 @@ void jit_uni_binary_injector_t<Vmm>::calculate_hw_ncsp_base(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_w_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
-
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
-
-    if (!is_out_addr && !is_out_reg) return;
-
-    Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                          : host_->ptr[it_out_reg->second];
     const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
@@ -2268,7 +2110,7 @@ void jit_uni_binary_injector_t<Vmm>::append_w_offset(
     else
         host_->mov(addr_reg, addr_cache_reg);
 
-    calculate_no_broadcast_base(out_addr, tmp_reg);
+    calculate_no_broadcast_base(out_reg, tmp_reg);
     if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
         const auto off_elems = it_off_val->second
                 >> math::ilog2q(types::data_type_size(dst_d.data_type()));
@@ -2276,9 +2118,7 @@ void jit_uni_binary_injector_t<Vmm>::append_w_offset(
     }
 
     const injector_utils::conditional_register_preserve_guard_t register_guard {
-            is_out_reg ? utils::one_of(it_out_reg->second, rax, rdx, r8)
-                       : false,
-            host_, {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
+            utils::one_of(out_reg, rax, rdx, r8), host_, {out_reg}};
 
     switch (layout) {
         case injector_utils::layout_t::ncsp:
@@ -2377,93 +2217,78 @@ void jit_uni_binary_injector_t<Vmm>::calculate_w_cspn_base(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_mb_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto layout = injector_utils::get_layout_type(dst_d);
 
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
 
-        const auto dst_d = rhs_arg_static_params_.dst_d;
-        const auto strides = dst_d.blocking_desc().strides;
-        const auto layout = injector_utils::get_layout_type(dst_d);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
+        const auto r8 = host_->r8;
 
-        if (is_first) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {
+                        utils::one_of(out_reg, rax, rdx, r8), host_, {out_reg}};
 
-            const auto rax = host_->rax;
-            const auto rdx = host_->rdx;
-            const auto r8 = host_->r8;
-
-            const injector_utils::conditional_register_preserve_guard_t
-                    register_guard {is_out_reg
-                                    ? utils::one_of(
-                                              it_out_reg->second, rax, rdx, r8)
-                                    : false,
-                            host_,
-                            {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
-
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_mb_ncsp_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_mb_nspc_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_mb_cspn_base(strides, tmp_reg);
-                    break;
-                default: assert(!"Unknown layout");
-            }
-
-            if (elem_size_bytes == 1) {
-                host_->add(addr_reg, rax);
-            } else {
-                const int shift_val = math::ilog2q(elem_size_bytes);
-                host_->mov(tmp_reg, rax);
-                host_->sal(tmp_reg, shift_val);
-                host_->add(addr_reg, tmp_reg);
-            }
-            host_->mov(addr_cache_reg, addr_reg);
-        } else {
-            host_->mov(addr_reg, addr_cache_reg);
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_mb_ncsp_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_mb_nspc_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_mb_cspn_base(strides, tmp_reg);
+                break;
+            default: assert(!"Unknown layout");
         }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_mb_ncsp_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_mb_nspc_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_mb_cspn_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                default: assert(!"Unknown layout");
-            }
+        if (elem_size_bytes == 1) {
+            host_->add(addr_reg, rax);
+        } else {
+            const int shift_val = math::ilog2q(elem_size_bytes);
+            host_->mov(tmp_reg, rax);
+            host_->sal(tmp_reg, shift_val);
             host_->add(addr_reg, tmp_reg);
         }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_mb_ncsp_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_mb_nspc_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_mb_cspn_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            default: assert(!"Unknown layout");
+        }
+        host_->add(addr_reg, tmp_reg);
     }
 }
 
@@ -2554,93 +2379,78 @@ void jit_uni_binary_injector_t<Vmm>::calculate_mb_cspn_partial(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_oc_spatial_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto layout = injector_utils::get_layout_type(dst_d);
 
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
 
-        const auto dst_d = rhs_arg_static_params_.dst_d;
-        const auto strides = dst_d.blocking_desc().strides;
-        const auto layout = injector_utils::get_layout_type(dst_d);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
+        const auto r8 = host_->r8;
 
-        if (is_first) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {
+                        utils::one_of(out_reg, rax, rdx, r8), host_, {out_reg}};
 
-            const auto rax = host_->rax;
-            const auto rdx = host_->rdx;
-            const auto r8 = host_->r8;
-
-            const injector_utils::conditional_register_preserve_guard_t
-                    register_guard {is_out_reg
-                                    ? utils::one_of(
-                                              it_out_reg->second, rax, rdx, r8)
-                                    : false,
-                            host_,
-                            {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
-
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_oc_spatial_ncsp_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_oc_spatial_nspc_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_oc_spatial_cspn_base(strides, tmp_reg);
-                    break;
-                default: assert(!"Unknown layout");
-            }
-
-            if (elem_size_bytes == 1) {
-                host_->add(addr_reg, rax);
-            } else {
-                const int shift_val = math::ilog2q(elem_size_bytes);
-                host_->mov(tmp_reg, rax);
-                host_->sal(tmp_reg, shift_val);
-                host_->add(addr_reg, tmp_reg);
-            }
-            host_->mov(addr_cache_reg, addr_reg);
-        } else {
-            host_->mov(addr_reg, addr_cache_reg);
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_oc_spatial_ncsp_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_oc_spatial_nspc_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_oc_spatial_cspn_base(strides, tmp_reg);
+                break;
+            default: assert(!"Unknown layout");
         }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_oc_spatial_ncsp_partial(strides,
-                            it_off_val->second, tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_oc_spatial_nspc_partial(strides,
-                            it_off_val->second, tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_oc_spatial_cspn_partial(strides,
-                            it_off_val->second, tmp_reg, elem_size_bytes);
-                    break;
-                default: assert(!"Unknown layout");
-            }
+        if (elem_size_bytes == 1) {
+            host_->add(addr_reg, rax);
+        } else {
+            const int shift_val = math::ilog2q(elem_size_bytes);
+            host_->mov(tmp_reg, rax);
+            host_->sal(tmp_reg, shift_val);
             host_->add(addr_reg, tmp_reg);
         }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_oc_spatial_ncsp_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_oc_spatial_nspc_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_oc_spatial_cspn_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            default: assert(!"Unknown layout");
+        }
+        host_->add(addr_reg, tmp_reg);
     }
 }
 
@@ -2725,93 +2535,78 @@ void jit_uni_binary_injector_t<Vmm>::calculate_oc_spatial_cspn_partial(
 
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_mb_oc_offset(
-        const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-        const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+        const Xbyak::Reg64 &out_reg,
         const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
-    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
-    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
-    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto layout = injector_utils::get_layout_type(dst_d);
 
-    if (is_out_addr || is_out_reg) {
-        Xbyak::Address out_addr = is_out_addr ? it_out_addr->second
-                                              : host_->ptr[it_out_reg->second];
-        const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
-        const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
 
-        const auto dst_d = rhs_arg_static_params_.dst_d;
-        const auto strides = dst_d.blocking_desc().strides;
-        const auto layout = injector_utils::get_layout_type(dst_d);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
+        const auto r8 = host_->r8;
 
-        if (is_first) {
-            calculate_no_broadcast_base(out_addr, tmp_reg);
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {
+                        utils::one_of(out_reg, rax, rdx, r8), host_, {out_reg}};
 
-            const auto rax = host_->rax;
-            const auto rdx = host_->rdx;
-            const auto r8 = host_->r8;
-
-            const injector_utils::conditional_register_preserve_guard_t
-                    register_guard {is_out_reg
-                                    ? utils::one_of(
-                                              it_out_reg->second, rax, rdx, r8)
-                                    : false,
-                            host_,
-                            {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
-
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_mb_oc_ncsp_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_mb_oc_nspc_base(strides, tmp_reg);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_mb_oc_cspn_base(strides, tmp_reg);
-                    break;
-                default: assert(!"Unknown layout");
-            }
-
-            if (elem_size_bytes == 1) {
-                host_->add(addr_reg, rax);
-            } else {
-                const int shift_val = math::ilog2q(elem_size_bytes);
-                host_->mov(tmp_reg, rax);
-                host_->sal(tmp_reg, shift_val);
-                host_->add(addr_reg, tmp_reg);
-            }
-            host_->mov(addr_cache_reg, addr_reg);
-        } else {
-            host_->mov(addr_reg, addr_cache_reg);
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_mb_oc_ncsp_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_mb_oc_nspc_base(strides, tmp_reg);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_mb_oc_cspn_base(strides, tmp_reg);
+                break;
+            default: assert(!"Unknown layout");
         }
 
-        if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            switch (layout) {
-                case injector_utils::layout_t::ncsp:
-                    calculate_mb_oc_ncsp_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::c_blocked:
-                    assert(!"Unimplemented");
-                    break;
-                case injector_utils::layout_t::nspc:
-                    calculate_mb_oc_nspc_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                case injector_utils::layout_t::cspn:
-                    calculate_mb_oc_cspn_partial(strides, it_off_val->second,
-                            tmp_reg, elem_size_bytes);
-                    break;
-                default: assert(!"Unknown layout");
-            }
+        if (elem_size_bytes == 1) {
+            host_->add(addr_reg, rax);
+        } else {
+            const int shift_val = math::ilog2q(elem_size_bytes);
+            host_->mov(tmp_reg, rax);
+            host_->sal(tmp_reg, shift_val);
             host_->add(addr_reg, tmp_reg);
         }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+        switch (layout) {
+            case injector_utils::layout_t::ncsp:
+                calculate_mb_oc_ncsp_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::c_blocked:
+                assert(!"Unimplemented");
+                break;
+            case injector_utils::layout_t::nspc:
+                calculate_mb_oc_nspc_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            case injector_utils::layout_t::cspn:
+                calculate_mb_oc_cspn_partial(
+                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                break;
+            default: assert(!"Unknown layout");
+        }
+        host_->add(addr_reg, tmp_reg);
     }
 }
 

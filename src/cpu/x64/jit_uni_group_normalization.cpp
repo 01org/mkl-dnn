@@ -299,8 +299,7 @@ protected:
         if (with_postops_) {
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
             if (with_binary_) {
-                rhs_arg_params.vmm_idx_to_out_addr.emplace(
-                        vmm_dst.getIdx(), dst_ptr());
+                rhs_arg_params.out_reg = reg_dst;
                 rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_dst.getIdx(), offt_elems * dst_d_.data_type_size());
                 if (tail)

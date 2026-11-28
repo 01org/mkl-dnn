@@ -144,13 +144,13 @@ void postops_injector_t::inject(const std::vector<int> &acc_phys, int base_phys,
     // in bounds. `init()` has put that pattern in the tail opmask.
     const bool is_tail = tail_elems_ > 0 && n_elems == tail_elems_;
 
-    // Map each accumulator to its destination address. A binary post-op uses it
-    // to locate the corresponding right-hand-side slice, and the sum operation
-    // uses it to access the previous destination value.
+    // Point the injector at the destination base and give each accumulator its
+    // byte offset from it. A binary post-op uses these to locate the
+    // corresponding right-hand-side slice, and the sum operation uses them to
+    // access the previous destination value.
     binary_injector::rhs_arg_dynamic_params_t rhs_args;
-    const Xbyak::Reg64 out_reg(base_phys);
+    rhs_args.out_reg = Xbyak::Reg64(base_phys);
     for (size_t i = 0; i < acc_phys.size(); i++) {
-        rhs_args.vmm_idx_to_out_reg.emplace(acc_phys[i], out_reg);
         rhs_args.vmm_idx_to_out_elem_off_val.emplace(
                 acc_phys[i], (size_t)out_byte_off[i]);
         if (is_tail) rhs_args.vmm_tail_idx_.emplace(acc_phys[i]);

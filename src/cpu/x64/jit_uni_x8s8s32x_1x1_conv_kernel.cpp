@@ -157,6 +157,7 @@ void jit_uni_x8s8s32x_1x1_conv_kernel_vmm_t<isa, Vmm>::apply_postops(
         vmm_index_set_t vmm_idxs;
         // Sum post-op requires binary parameters to be set.
         if (jcp.with_binary || jcp.with_sum) {
+            rhs_arg_params_tail.out_reg = aux_reg_output_data;
             iterate(ur, load_loop_blk, [&](const int i_ur, const int i_load) {
                 const dim_t ur_stride
                         = jcp.oc_without_padding * jcp.ngroups * i_ur;
@@ -166,8 +167,6 @@ void jit_uni_x8s8s32x_1x1_conv_kernel_vmm_t<isa, Vmm>::apply_postops(
                         = vreg_accum_idx(load_loop_blk, i_load, i_ur);
                 vmm_idxs.emplace(vmm_idx);
 
-                rhs_arg_params_tail.vmm_idx_to_out_reg.emplace(
-                        vmm_idx, aux_reg_output_data);
                 rhs_arg_params_tail.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_idx, aux_output_offset);
                 if (mask_flag_in && (i_load + 1 == load_loop_blk))

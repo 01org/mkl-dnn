@@ -27,6 +27,7 @@
 
 #include "common/broadcast_strategy.hpp"
 #include "common/c_types_map.hpp"
+#include "common/optional.hpp"
 #include "common/primitive_attr.hpp"
 #include "common/primitive_exec_types.hpp"
 #include "cpu/binary_injector_utils.hpp"
@@ -219,21 +220,16 @@ using preloaded_rhs_t = std::map<int, int>;
 /*
  * Represents params passed to compute_vector_range method of
  * jit_uni_binary_injector_t that can be different for each call.
- * Contains configurable std::maps where key is vmm index and value is
- * offset in elements. The offset value identifies tensor slice in particular
- * vmm. This is utilized by broadcasting mechanism. Offset, depending on the
- * implementation particular kernels, can be passed as value (usually during
- * unrolling), inside operand, under memory address.
+ * Describes where the destination slice held in each vmm is located. This is
+ * utilized by broadcasting mechanism.
  *
- * @param vmm_idx_to_out_addr - vmm mapped to address of destination tensor with offset,
- * used to calculate offset in no_broadcast strategy, but also in other strategies whose
- * calculations are based on no_broadcast strategy.
- * @param vmm_idx_to_out_reg - vmm mapped to register containing address of destination
- * with offset, used to calculate offset in no_broadcast strategy, but also in other
- * strategies whose calculations are based on no_broadcast strategy.
- * @param vmm_idx_to_out_elem_off_val - vmm mapped to offset in elements passed as raw
- * value intended to use in no_broadcast strategy, but also in other
- * strategies whose calculations are based on no_broadcast strategy.
+ * @param out_reg - register containing the destination address, shared by all
+ * vmms of the call. It is used to calculate offset in no_broadcast strategy,
+ * but also in other strategies whose calculations are based on no_broadcast
+ * strategy. Without it, no offset is appended to the rhs address.
+ * @param vmm_idx_to_out_elem_off_val - vmm mapped to the offset in bytes of its
+ * destination slice from out_reg, passed as raw value (usually during
+ * unrolling). A vmm without an entry is at offset 0.
  * @param vmm_tail_idx - vmm indices that contains data don't fill the whole vector (tail).
  * @param is_dynamic_tail_load - determines whether to load with tail in
  * runtime (based on the value from reg_tail_size or opmask) or based on given
@@ -244,8 +240,7 @@ using preloaded_rhs_t = std::map<int, int>;
  */
 
 struct rhs_arg_dynamic_params_t {
-    std::map<int, Xbyak::Address> vmm_idx_to_out_addr;
-    std::map<int, Xbyak::Reg64> vmm_idx_to_out_reg;
+    utils::optional_t<Xbyak::Reg64> out_reg;
     std::map<int, dim_t> vmm_idx_to_out_elem_off_val;
 
     std::unordered_set<int> vmm_tail_idx_;
@@ -342,7 +337,7 @@ public:
 
 private:
     /*
-     * Like the set-based `compute_vector_range()`, but every output base
+     * Like the set-based `compute_vector_range()`, but the output base
      * register must differ from the helper gprs.
      */
     void compute_vector_range_impl(
@@ -396,21 +391,17 @@ private:
     /*
      * Helper functions responsible for preparing rhs tensor slice address.
      */
-    void append_no_broadcast_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_no_broadcast_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
             bool cache_addr) const;
     void calculate_no_broadcast_base(
-            Xbyak::Address addr, const Xbyak::Reg64 &out_reg) const;
+            const Xbyak::Reg64 &out_reg, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_no_broadcast_partial(const dim_t offset,
             const Xbyak::Reg64 &out_reg, dim_t elem_size_bytes) const;
 
-    void append_oc_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_oc_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
@@ -432,9 +423,7 @@ private:
     void calculate_oc_cspn_partial(const dim_t *strides, const dim_t offset,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes) const;
 
-    void append_oc_d_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_oc_d_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
@@ -444,9 +433,7 @@ private:
     void calculate_oc_d_ncsp_partial(const dim_t *strides, const dim_t offset,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes) const;
 
-    void append_mb_sp_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_mb_sp_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
@@ -477,9 +464,7 @@ private:
     void calculate_mb_sp_cspn_partial(const dim_t *strides, const dim_t offset,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes) const;
 
-    void append_mb_w_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_mb_w_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
@@ -502,9 +487,7 @@ private:
     void calculate_mb_w_cspn_partial(const dim_t *strides, const dim_t offset,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes) const;
 
-    void append_w_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_w_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
@@ -518,9 +501,7 @@ private:
     void calculate_w_cspn_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
 
-    void append_mb_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_mb_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
@@ -538,9 +519,7 @@ private:
     void calculate_mb_cspn_partial(const dim_t *strides, const dim_t offset,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes) const;
 
-    void append_oc_spatial_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_oc_spatial_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
@@ -561,9 +540,7 @@ private:
             const dim_t offset, const Xbyak::Reg64 &tmp_reg,
             dim_t elem_size_bytes) const;
 
-    void append_hw_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_hw_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
@@ -573,9 +550,7 @@ private:
     void calculate_hw_ncsp_partial(const dim_t *strides, const dim_t offset,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes) const;
 
-    void append_mb_oc_offset(
-            const std::map<int, Xbyak::Address> &vmm_idx_to_out_addr,
-            const std::map<int, Xbyak::Reg64> &vmm_idx_to_out_reg,
+    void append_mb_oc_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,

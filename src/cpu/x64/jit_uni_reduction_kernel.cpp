@@ -352,7 +352,7 @@ void jit_uni_reduction_kernel_t<isa, Vmm>::apply_postops(const int data_idx) {
 
     // Sum post-op requires binary parameters to be set.
     if (conf_.with_binary || conf_.with_sum) {
-        rhs_arg_params.vmm_idx_to_out_reg.emplace(data_idx, reg_dst_);
+        rhs_arg_params.out_reg = reg_dst_;
         rhs_arg_params.vmm_tail_idx_.emplace(data_idx);
     }
 

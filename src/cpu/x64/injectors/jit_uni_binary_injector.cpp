@@ -820,6 +820,9 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
     if (out_reg) {
         const auto &out_elem_off_vals
                 = rhs_arg_params.vmm_idx_to_out_elem_off_val;
+        const auto it_off_val = out_elem_off_vals.find(vmm_idx);
+        utils::optional_t<dim_t> off_val;
+        if (it_off_val != out_elem_off_vals.end()) off_val = it_off_val->second;
 
         switch (rhs_broadcasting_strategy) {
             case broadcasting_strategy_t::scalar: break;
@@ -837,64 +840,55 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
                 // include broadcasting strategies like per_oc, it will be
                 // beneficial to move the calculation outside to allow iteration
                 // over multiple kernels.
-                append_no_broadcast_offset(*out_reg, out_elem_off_vals,
-                        vmm_idx, rhs_addr_reg, rhs_helper_reg,
-                        rhs_arg_elem_size, is_first, (!is_ternary_input));
+                append_no_broadcast_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first,
+                        (!is_ternary_input));
                 break;
             }
             case broadcasting_strategy_t::per_oc:
             case broadcasting_strategy_t::per_oc_spatial: {
-                append_oc_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first);
+                append_oc_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first);
                 break;
             }
             case broadcasting_strategy_t::per_oc_d: {
-                append_oc_d_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first);
+                append_oc_d_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first);
                 break;
             }
             case broadcasting_strategy_t::per_mb_spatial: {
-                append_mb_sp_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first, rhs_md);
+                append_mb_sp_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first, rhs_md);
                 break;
             }
             case broadcasting_strategy_t::per_mb_w: {
-                append_mb_w_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first);
+                append_mb_w_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first);
                 break;
             }
             case broadcasting_strategy_t::per_w: {
-                append_w_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first);
+                append_w_offset(*out_reg, off_val, rhs_addr_reg, rhs_helper_reg,
+                        rhs_arg_elem_size, is_first);
                 break;
             }
             case broadcasting_strategy_t::per_mb: {
-                append_mb_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first);
+                append_mb_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first);
                 break;
             }
             case broadcasting_strategy_t::per_hw: {
-                append_hw_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first);
+                append_hw_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first);
                 break;
             }
             case broadcasting_strategy_t::batch: {
-                append_oc_spatial_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first);
+                append_oc_spatial_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first);
                 break;
             }
             case broadcasting_strategy_t::spatial: {
-                append_mb_oc_offset(*out_reg, out_elem_off_vals, vmm_idx,
-                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
-                        is_first);
+                append_mb_oc_offset(*out_reg, off_val, rhs_addr_reg,
+                        rhs_helper_reg, rhs_arg_elem_size, is_first);
                 break;
             }
             default: assert(!"Broadcasting type not supported");
@@ -909,11 +903,10 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_no_broadcast_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first, bool cache_addr) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     if (is_first || !cache_addr) {
@@ -928,9 +921,9 @@ void jit_uni_binary_injector_t<Vmm>::append_no_broadcast_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         calculate_no_broadcast_partial(
-                it_off_val->second, tmp_reg, elem_size_bytes);
+                *out_elem_off_val, tmp_reg, elem_size_bytes);
         host_->add(addr_reg, tmp_reg);
     }
 }
@@ -960,11 +953,10 @@ void jit_uni_binary_injector_t<Vmm>::calculate_no_broadcast_partial(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_oc_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -1011,23 +1003,23 @@ void jit_uni_binary_injector_t<Vmm>::append_oc_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         switch (layout) {
             case injector_utils::layout_t::ncsp:
                 calculate_oc_ncsp_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::c_blocked:
                 calculate_oc_blocked_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::nspc:
                 calculate_oc_nspc_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::cspn:
                 calculate_oc_cspn_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             default: assert(!"Unknown layout");
         }
@@ -1175,11 +1167,10 @@ void jit_uni_binary_injector_t<Vmm>::calculate_oc_cspn_partial(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_oc_d_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -1216,11 +1207,11 @@ void jit_uni_binary_injector_t<Vmm>::append_oc_d_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         switch (layout) {
             case injector_utils::layout_t::ncsp:
                 calculate_oc_d_ncsp_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             default: assert(!"unimplemented layout");
         }
@@ -1281,12 +1272,11 @@ void jit_uni_binary_injector_t<Vmm>::calculate_oc_d_ncsp_partial(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_mb_sp_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first,
         const memory_desc_wrapper &rhs_d) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -1340,27 +1330,27 @@ void jit_uni_binary_injector_t<Vmm>::append_mb_sp_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         if (layout == injector_utils::layout_t::ncsp && rhs_d.is_plain()
                 && !rhs_d.is_dense(true)) {
             calculate_mb_sp_ncsp_partial_rhs_strided(dst_d, rhs_d,
-                    it_off_val->second, addr_reg, tmp_reg, elem_size_bytes);
+                    *out_elem_off_val, addr_reg, tmp_reg, elem_size_bytes);
         } else {
             switch (layout) {
                 case injector_utils::layout_t::ncsp:
-                    calculate_mb_sp_ncsp_partial(strides, it_off_val->second,
+                    calculate_mb_sp_ncsp_partial(strides, *out_elem_off_val,
                             tmp_reg, elem_size_bytes);
                     break;
                 case injector_utils::layout_t::c_blocked:
-                    calculate_mb_sp_blocked_partial(strides, it_off_val->second,
+                    calculate_mb_sp_blocked_partial(strides, *out_elem_off_val,
                             tmp_reg, elem_size_bytes);
                     break;
                 case injector_utils::layout_t::nspc:
-                    calculate_mb_sp_nspc_partial(strides, it_off_val->second,
+                    calculate_mb_sp_nspc_partial(strides, *out_elem_off_val,
                             tmp_reg, elem_size_bytes);
                     break;
                 case injector_utils::layout_t::cspn:
-                    calculate_mb_sp_cspn_partial(strides, it_off_val->second,
+                    calculate_mb_sp_cspn_partial(strides, *out_elem_off_val,
                             tmp_reg, elem_size_bytes);
                     break;
                 default: assert(!"Unknown layout");
@@ -1666,11 +1656,10 @@ void jit_uni_binary_injector_t<Vmm>::calculate_mb_sp_cspn_partial(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_mb_w_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -1718,23 +1707,23 @@ void jit_uni_binary_injector_t<Vmm>::append_mb_w_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         switch (layout) {
             case injector_utils::layout_t::ncsp:
                 calculate_mb_w_ncsp_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::c_blocked:
                 calculate_mb_w_blocked_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::nspc:
                 calculate_mb_w_nspc_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::cspn:
                 calculate_mb_w_cspn_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             default: assert(!"Unknown layout");
         }
@@ -1962,11 +1951,10 @@ void jit_uni_binary_injector_t<Vmm>::calculate_mb_w_cspn_partial(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_hw_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -2013,11 +2001,11 @@ void jit_uni_binary_injector_t<Vmm>::append_hw_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         switch (layout) {
             case injector_utils::layout_t::ncsp:
                 calculate_hw_ncsp_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::c_blocked:
                 assert(!"Unimplemented");
@@ -2081,11 +2069,10 @@ void jit_uni_binary_injector_t<Vmm>::calculate_hw_ncsp_base(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_w_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -2111,8 +2098,8 @@ void jit_uni_binary_injector_t<Vmm>::append_w_offset(
         host_->mov(addr_reg, addr_cache_reg);
 
     calculate_no_broadcast_base(out_reg, tmp_reg);
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-        const auto off_elems = it_off_val->second
+    if (out_elem_off_val) {
+        const auto off_elems = *out_elem_off_val
                 >> math::ilog2q(types::data_type_size(dst_d.data_type()));
         if (off_elems) host_->add(tmp_reg, off_elems);
     }
@@ -2218,11 +2205,10 @@ void jit_uni_binary_injector_t<Vmm>::calculate_w_cspn_base(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_mb_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -2269,22 +2255,22 @@ void jit_uni_binary_injector_t<Vmm>::append_mb_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         switch (layout) {
             case injector_utils::layout_t::ncsp:
                 calculate_mb_ncsp_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::c_blocked:
                 assert(!"Unimplemented");
                 break;
             case injector_utils::layout_t::nspc:
                 calculate_mb_nspc_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::cspn:
                 calculate_mb_cspn_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             default: assert(!"Unknown layout");
         }
@@ -2380,11 +2366,10 @@ void jit_uni_binary_injector_t<Vmm>::calculate_mb_cspn_partial(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_oc_spatial_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -2431,22 +2416,22 @@ void jit_uni_binary_injector_t<Vmm>::append_oc_spatial_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         switch (layout) {
             case injector_utils::layout_t::ncsp:
                 calculate_oc_spatial_ncsp_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::c_blocked:
                 assert(!"Unimplemented");
                 break;
             case injector_utils::layout_t::nspc:
                 calculate_oc_spatial_nspc_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::cspn:
                 calculate_oc_spatial_cspn_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             default: assert(!"Unknown layout");
         }
@@ -2536,11 +2521,10 @@ void jit_uni_binary_injector_t<Vmm>::calculate_oc_spatial_cspn_partial(
 template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::append_mb_oc_offset(
         const Xbyak::Reg64 &out_reg,
-        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const utils::optional_t<dim_t> &out_elem_off_val,
         const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
         dim_t elem_size_bytes, bool is_first) const {
 
-    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
     const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
@@ -2587,22 +2571,22 @@ void jit_uni_binary_injector_t<Vmm>::append_mb_oc_offset(
         host_->mov(addr_reg, addr_cache_reg);
     }
 
-    if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
+    if (out_elem_off_val) {
         switch (layout) {
             case injector_utils::layout_t::ncsp:
                 calculate_mb_oc_ncsp_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::c_blocked:
                 assert(!"Unimplemented");
                 break;
             case injector_utils::layout_t::nspc:
                 calculate_mb_oc_nspc_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             case injector_utils::layout_t::cspn:
                 calculate_mb_oc_cspn_partial(
-                        strides, it_off_val->second, tmp_reg, elem_size_bytes);
+                        strides, *out_elem_off_val, tmp_reg, elem_size_bytes);
                 break;
             default: assert(!"Unknown layout");
         }

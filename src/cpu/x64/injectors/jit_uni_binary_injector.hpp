@@ -394,9 +394,9 @@ private:
      * Loads data and applies particular binary operation.
      */
     void inject_binary(const dnnl_post_ops::entry_t &post_op, Vmm dst,
-            const Xbyak::Address &rhs_addr, bool with_tail,
+            Vmm tmp_vmm, const Xbyak::Address &rhs_addr,
+            const data_type_t &data_type, bool with_tail,
             const tail_load_mode_t tail_load_mode) const;
-
     /*
      * Loads data and applies binary operation that require ternary inputs.
      */
@@ -405,6 +405,12 @@ private:
             const Xbyak::Address &rhs2_addr, const data_type_t &rhs1_data_type,
             bool rhs1_with_tail, bool rhs2_with_tail,
             const tail_load_mode_t tail_load_mode) const;
+    /*
+     * Helper that loads rhs as f32, executes broadcast if needed.
+     */
+    void load_rhs_as_f32(Vmm dst, const Xbyak::Address &rhs_addr,
+            data_type_t data_type, bool with_tail,
+            tail_load_mode_t tail_load_mode) const;
     /*
      * Helper functions responsible for preparing rhs tensor slice address.
      */

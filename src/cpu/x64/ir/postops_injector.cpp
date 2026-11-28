@@ -82,9 +82,10 @@ postops_injector_t::postops_injector_t(jit_generator_t &gen, cpu_isa_t isa,
     // element count a partial load reads, as an integer on avx2 and through
     // `binary_tail_opmask` on avx512.
     const binary_injector::rhs_arg_static_params_t rhs_sp {
-            rhs_dt_helper_vmm_idx, gen.r14, gen.r15, gen.r13, preserve_gpr,
-            preserve_vmm, rhs_arg_offset, dst_orig_off, dst_d, tail_elems,
-            Xbyak::Opmask(binary_tail_opmask), use_exact_tail_scalar_bcast};
+            rhs_dt_helper_vmm_idx, {gen.r14, gen.r13}, {gen.r11, gen.r12},
+            gen.r15, preserve_gpr, preserve_vmm, rhs_arg_offset, dst_orig_off,
+            dst_d, tail_elems, Xbyak::Opmask(binary_tail_opmask),
+            use_exact_tail_scalar_bcast};
 
     const binary_injector::static_params_t bsp {param_reg, bcast_set, rhs_sp};
 

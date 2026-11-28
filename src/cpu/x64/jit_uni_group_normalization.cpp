@@ -138,10 +138,10 @@ struct kernel_t : public jit_uni_group_normalization_fwd_t::kernel_base_t,
                     false /*use_dst*/);
 
             const binary_injector::rhs_arg_static_params_t rhs_sp {
-                    tmp_vmm_injector, this->r14, this->r15, this->r13,
-                    preserve_gpr, preserve_vmm,
-                    PARAM_OFF(post_ops_binary_rhs_arg_vec), PARAM_OFF(dst),
-                    dst_d_, axis_simd_tail_, tail_opmask,
+                    tmp_vmm_injector, {this->r14, this->r13},
+                    {this->r11, this->r12}, this->r15, preserve_gpr,
+                    preserve_vmm, PARAM_OFF(post_ops_binary_rhs_arg_vec),
+                    PARAM_OFF(dst), dst_d_, axis_simd_tail_, tail_opmask,
                     use_exact_tail_scalar_bcast};
 
             const binary_injector::static_params_t bsp {

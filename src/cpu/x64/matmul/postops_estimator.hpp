@@ -76,10 +76,10 @@ private:
                 Xbyak::Zmm(27), this->r12);
 
         const dnnl::impl::cpu::x64::binary_injector::rhs_arg_static_params_t
-                rhs_sp(Xbyak::Zmm(1).getIdx(), this->r14, this->r15, this->r13,
-                        false, false, static_cast<size_t>(0),
-                        static_cast<size_t>(0), dsc, static_cast<size_t>(0),
-                        Xbyak::Opmask(0), false);
+                rhs_sp(Xbyak::Zmm(1).getIdx(), {this->r14, this->r13},
+                        {this->r11, this->r12}, this->r15, false, false,
+                        static_cast<size_t>(0), static_cast<size_t>(0), dsc,
+                        static_cast<size_t>(0), Xbyak::Opmask(0), false);
 
         const dnnl::impl::cpu::x64::binary_injector::static_params_t bsp(
                 this->param1,

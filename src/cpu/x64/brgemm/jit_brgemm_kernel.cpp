@@ -120,13 +120,13 @@ struct jit_brgemm_kernel_t : public brgemm_kernel_t {
                     : (brg.gemv_acc_is_vector() ? brg.gemv_tail : 1);
             const auto k_mask = !brg.is_gemv ? ld_tail_mask : gemv_partial_mask;
 
-            // The address cache register must not be `reg64_fp8_aux` (see the
+            // The address cache registers must not be `reg64_fp8_aux` (see the
             // note on fp8 emulator registers).
             const binary_injector::rhs_arg_static_params_t rhs_sp {
-                    vmm_tmp(0).getIdx(), this->r14, this->r15, this->rbx,
-                    preserve_gpr, preserve_vmm,
-                    GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(data_C_ptr_),
-                    dst_md_wrapper, tail_size, k_mask,
+                    vmm_tmp(0).getIdx(), {this->r14, this->rbx},
+                    {this->r11, this->r12}, this->r15, preserve_gpr,
+                    preserve_vmm, GET_OFF(post_ops_binary_rhs_arg_vec),
+                    GET_OFF(data_C_ptr_), dst_md_wrapper, tail_size, k_mask,
                     use_exact_tail_scalar_bcast};
 
             // The transA GEMV kernel with `y` as a column vectorizes the

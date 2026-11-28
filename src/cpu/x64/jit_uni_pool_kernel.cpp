@@ -85,8 +85,8 @@ jit_uni_pool_kernel_t<isa>::jit_uni_pool_kernel_t(
         static constexpr bool use_exact_tail_scalar_bcast = false;
 
         const binary_injector::rhs_arg_static_params_t rhs_sp {
-                this->xmm4.getIdx(), this->r14, this->r15, this->r13,
-                preserve_gpr, preserve_vmm,
+                this->xmm4.getIdx(), {this->r14, this->r13},
+                {this->r10, this->r11}, this->r15, preserve_gpr, preserve_vmm,
                 GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(dst_orig),
                 memory_desc_wrapper(jpp.tag_kind == jit_memory_tag_kind_t::ncsp
                                 ? jpp.tmp_md

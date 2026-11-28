@@ -56,10 +56,10 @@ jit_uni_resampling_kernel_t<isa, Vmm>::jit_uni_resampling_kernel_t(
         static constexpr bool use_exact_tail_scalar_bcast = true;
 
         const binary_injector::rhs_arg_static_params_t rhs_sp {
-                vmm_post_op_helper_.getIdx(), r14, r15, r13, preserve_gpr,
-                preserve_vmm, GET_OFF(post_ops_binary_rhs_arg_vec),
-                GET_OFF(dst_orig), dst_d, tail_size_, k_tail_mask_,
-                use_exact_tail_scalar_bcast};
+                vmm_post_op_helper_.getIdx(), {r14, r13}, {r11, r12}, r15,
+                preserve_gpr, preserve_vmm,
+                GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(dst_orig), dst_d,
+                tail_size_, k_tail_mask_, use_exact_tail_scalar_bcast};
 
         const bcast_set_t accepted_broadcasts
                 = {broadcasting_strategy_t::scalar,

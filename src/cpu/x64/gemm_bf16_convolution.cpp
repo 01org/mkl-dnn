@@ -100,10 +100,11 @@ gemm_bf16_convolution_fwd_t::pp_ker_t::pp_ker_t(const pd_t *pd)
         static constexpr size_t tail_size = 1;
         static constexpr bool use_exact_tail_scalar_bcast = false;
         const binary_injector::rhs_arg_static_params_t rhs_arg_static_params {
-                helper_vmm_idx, reserved_eltwise_gpr, r14, r15, preserve_gpr,
-                preserve_vmm, PARAM_OFF(post_ops_binary_rhs_arg_vec),
-                PARAM_OFF(dst_orig), memory_desc_wrapper(pd->dst_md()),
-                tail_size, kreg_rem_mask, use_exact_tail_scalar_bcast};
+                helper_vmm_idx, {reserved_eltwise_gpr, r15}, {r11, r13}, r14,
+                preserve_gpr, preserve_vmm,
+                PARAM_OFF(post_ops_binary_rhs_arg_vec), PARAM_OFF(dst_orig),
+                memory_desc_wrapper(pd->dst_md()), tail_size, kreg_rem_mask,
+                use_exact_tail_scalar_bcast};
         const binary_injector::static_params_t binary_static_params {
                 this->reg_param, rhs_arg_static_params};
         static constexpr bool save_state = true;

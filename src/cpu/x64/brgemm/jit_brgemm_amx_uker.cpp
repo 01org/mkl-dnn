@@ -90,11 +90,11 @@ struct jit_brgemm_amx_uker_t : public brgemm_kernel_t {
             const auto dst_md_wrapper = memory_desc_wrapper(brg.dst_md());
 
             const binary_injector::rhs_arg_static_params_t rhs_sp {
-                    Xbyak::Zmm(1).getIdx(), this->r14, this->r15, this->r13,
-                    preserve_gpr, preserve_vmm,
-                    GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(data_C_ptr_),
-                    dst_md_wrapper, brg.ldb_tail, ld_tail_mask,
-                    use_exact_tail_scalar_bcast};
+                    Xbyak::Zmm(1).getIdx(), {this->r14, this->r13},
+                    {this->r10, this->r11}, this->r15, preserve_gpr,
+                    preserve_vmm, GET_OFF(post_ops_binary_rhs_arg_vec),
+                    GET_OFF(data_C_ptr_), dst_md_wrapper, brg.ldb_tail,
+                    ld_tail_mask, use_exact_tail_scalar_bcast};
 
             const binary_injector::static_params_t bsp(this->param1,
                     binary_injector::get_all_strategies_supported_by_injector(),

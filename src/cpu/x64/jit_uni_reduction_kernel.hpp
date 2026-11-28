@@ -129,8 +129,10 @@ private:
 
     const Xbyak::Opmask elt_inj_opmask_ = k1;
     const Xbyak::Reg64 reg_po_injector_helper_1_ = r14;
-    const Xbyak::Reg64 reg_po_injector_helper_2_ = r15;
-    const Xbyak::Reg64 reg_po_injector_helper_3_ = r12;
+    const Xbyak::Reg64 reg_po_injector_helper_2_ = r11;
+    const Xbyak::Reg64 reg_po_injector_helper_3_ = r15;
+    const Xbyak::Reg64 reg_po_injector_helper_4_ = r12;
+    const Xbyak::Reg64 reg_po_injector_helper_5_ = r13;
 
     std::unique_ptr<injector::jit_uni_postops_injector_t<Vmm>>
             postops_injector_;

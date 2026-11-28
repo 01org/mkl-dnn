@@ -63,7 +63,7 @@ jit_brdgmm_kernel_t<Wmm>::jit_brdgmm_kernel_t(const brgemm_desc_t &abrd)
                         broadcasting_strategy_t::per_oc,
                         broadcasting_strategy_t::no_broadcast};
         const binary_injector::rhs_arg_static_params_t rhs_sp {vmm_b().getIdx(),
-                r14, r15, r13, preserve_gpr, preserve_vmm,
+                {r14, r13}, {r11, r12}, r15, preserve_gpr, preserve_vmm,
                 GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(data_C_ptr_),
                 dst_md_wrapper, tail, k_mask, use_exact_tail_scalar_bcast};
         const binary_injector::static_params_t bsp {

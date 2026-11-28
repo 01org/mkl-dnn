@@ -62,8 +62,8 @@ jit_avx2_conv_fwd_kernel_f32_t::jit_avx2_conv_fwd_kernel_f32_t(
         static constexpr bool use_exact_tail_scalar_bcast = false;
         const int tail_size = jcp.oc_without_padding % isa_simd_width_;
 
-        rhs_arg_static_params_t rhs_arg_static_params {helper_vmm_idx, r13, r14,
-                r15, preserve_gpr, preserve_vmm,
+        rhs_arg_static_params_t rhs_arg_static_params {helper_vmm_idx,
+                {r13, r15}, {r11, r12}, r14, preserve_gpr, preserve_vmm,
                 GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(dst_orig),
                 memory_desc_wrapper(dst_md), tail_size,
                 use_exact_tail_scalar_bcast};

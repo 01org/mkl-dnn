@@ -75,6 +75,20 @@ void expand_binary_args_per_w(const post_ops_t &post_ops,
         uint8_t *expanded_rhs, const std::vector<dim_t> &expanded_elems_len);
 
 /*
+ * Contains gpr registers used to calculate the address of one rhs tensor slice.
+ *
+ * @param addr - the currently processed address of the rhs tensor slice. Data
+ * of the rhs for the binary operation is loaded from the address stored inside
+ * it.
+ * @param addr_cache - used for caching part of the calculated offset, this
+ * register is always preserved.
+ */
+struct rhs_addr_regs_t {
+    Xbyak::Reg64 addr;
+    Xbyak::Reg64 addr_cache;
+};
+
+/*
  * Represents params related to all binary post-ops right-hand side arguments
  * (arg1) that don't change during jit_uni_binary_injector_t object lifetime
  * and between compute_vector_range calls.
@@ -83,16 +97,15 @@ void expand_binary_args_per_w(const post_ops_t &post_ops,
  * calculations. Treated as hint from user. If inside compute_vector_range the
  * hint is one of the vmms the post-op is applied to, it is overwritten with a
  * vmm outside that set.
- * @param rhs_addr_reg - gpr register, used as the currently processed address of
- * rhs tensor slice. Data of rhs(arg1) for the binary operation is loaded from address
- * stored inside rhs_addr_reg.
+ * @param rhs1_regs - gpr registers used to address the first rhs (arg1) tensor
+ * slice.
+ * @param rhs2_regs - gpr registers used to address the second rhs (arg2) tensor
+ * slice of a ternary post-op.
  * @param rhs_helper_reg - gpr register used as helper for calculations during data
  * loading phase.
- * @param rhs_addr_cache_reg - gpr register used for caching part of calculated
- * offset, this register is always preserved.
- * @param preserve_gpr_helpers - determines whether gpr registers specified above
- * should be preserved (pushed to stack and poped back afterwords) between
- * compute_vector_range calls.
+ * @param preserve_gpr_helpers - determines whether the rhs1 and rhs2 addr
+ * registers and rhs_helper_reg should be preserved (pushed to stack and popped
+ * back afterwards) between compute_vector_range calls.
  * @param preserve_vmm_helper - determines whether vmm helper register specified
  * above should be preserved between compute_vector_range calls.
  * @param abi_param_offset - offset to rhs tensor from first binary post-op operation
@@ -113,24 +126,21 @@ void expand_binary_args_per_w(const post_ops_t &post_ops,
  */
 struct rhs_arg_static_params_t {
     rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-            const Xbyak::Reg64 &rhs_addr_reg,
-            const Xbyak::Reg64 &rhs_helper_reg,
-            const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+            const rhs_addr_regs_t &rhs1_regs, const rhs_addr_regs_t &rhs2_regs,
+            const Xbyak::Reg64 &rhs_helper_reg, bool preserve_gpr_helpers,
             bool preserve_vmm_helper, int abi_param_offset,
             dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
             int tail_size = 0, bool use_exact_tail_scalar_bcast = false);
     rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-            const Xbyak::Reg64 &rhs_addr_reg,
-            const Xbyak::Reg64 &rhs_helper_reg,
-            const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+            const rhs_addr_regs_t &rhs1_regs, const rhs_addr_regs_t &rhs2_regs,
+            const Xbyak::Reg64 &rhs_helper_reg, bool preserve_gpr_helpers,
             bool preserve_vmm_helper, int abi_param_offset,
             dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
             int tail_size, const Xbyak::Opmask &tail_opmask,
             bool use_exact_tail_scalar_bcast);
     rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-            const Xbyak::Reg64 &rhs_addr_reg,
-            const Xbyak::Reg64 &rhs_helper_reg,
-            const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+            const rhs_addr_regs_t &rhs1_regs, const rhs_addr_regs_t &rhs2_regs,
+            const Xbyak::Reg64 &rhs_helper_reg, bool preserve_gpr_helpers,
             bool preserve_vmm_helper, int abi_param_offset,
             dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
             int tail_size, const Xbyak::Opmask &tail_opmask,
@@ -140,9 +150,9 @@ struct rhs_arg_static_params_t {
     bool is_opmask_set() const noexcept { return is_opmask_set_; }
 
     mutable int rhs_dt_helper_vmm_idx;
-    Xbyak::Reg64 rhs_addr_reg;
+    rhs_addr_regs_t rhs1_regs;
+    rhs_addr_regs_t rhs2_regs;
     Xbyak::Reg64 rhs_helper_reg;
-    Xbyak::Reg64 rhs_addr_cache_reg;
     bool preserve_gpr_helpers;
     bool preserve_vmm_helper;
     int abi_param_offset;
@@ -156,9 +166,8 @@ struct rhs_arg_static_params_t {
 
 private:
     rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-            const Xbyak::Reg64 &rhs_addr_reg,
-            const Xbyak::Reg64 &rhs_helper_reg,
-            const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+            const rhs_addr_regs_t &rhs1_regs, const rhs_addr_regs_t &rhs2_regs,
+            const Xbyak::Reg64 &rhs_helper_reg, bool preserve_gpr_helpers,
             bool preserve_vmm_helper, int abi_param_offset,
             dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
             int tail_size, const Xbyak::Opmask &tail_opmask,

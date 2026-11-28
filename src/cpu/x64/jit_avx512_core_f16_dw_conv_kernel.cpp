@@ -46,8 +46,8 @@ jit_avx512_dw_conv_fwd_kernel_f16_t::jit_avx512_dw_conv_fwd_kernel_f16_t(
         static constexpr auto preserve_zmm = false;
         static constexpr auto helper_zmm_idx = 31;
         static constexpr auto use_exact_tail_scalar_bcast = true;
-        rhs_arg_static_params_t rhs_arg_static_params {helper_zmm_idx, r14, r15,
-                r12, preserve_gpr, preserve_zmm,
+        rhs_arg_static_params_t rhs_arg_static_params {helper_zmm_idx,
+                {r14, r12}, {r10, r11}, r15, preserve_gpr, preserve_zmm,
                 GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(dst_orig),
                 memory_desc_wrapper(dst_md), tail_size, k_oc_tail_mask,
                 use_exact_tail_scalar_bcast};

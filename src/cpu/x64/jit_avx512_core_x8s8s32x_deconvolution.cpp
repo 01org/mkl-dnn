@@ -61,8 +61,8 @@ jit_avx512_core_x8s8s32x_deconv_fwd_kernel_t<Vmm>::
         static constexpr bool use_exact_tail_scalar_bcast = false;
 
         const binary_injector::rhs_arg_static_params_t rhs_sp {
-                Xbyak::Xmm(31).getIdx(), this->r14, this->r15, this->r13,
-                preserve_gpr, preserve_vmm,
+                Xbyak::Xmm(31).getIdx(), {this->r14, this->r13},
+                {this->r11, this->r12}, this->r15, preserve_gpr, preserve_vmm,
                 GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(dst_orig),
                 memory_desc_wrapper(dst_md), tail_size, ktail_mask,
                 use_exact_tail_scalar_bcast};

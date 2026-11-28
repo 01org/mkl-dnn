@@ -281,10 +281,10 @@ struct jit_uni_i8i8_pooling_fwd_ker_t : public jit_generator_t {
             static constexpr int tmp_vmm_injector = 0;
 
             const binary_injector::rhs_arg_static_params_t rhs_sp {
-                    tmp_vmm_injector, r14, r15, r13, preserve_gpr, preserve_vmm,
-                    GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(dst_orig),
-                    memory_desc_wrapper(*dst_md), post_op_tail,
-                    mask(post_op_tail_opmask_idx_),
+                    tmp_vmm_injector, {r14, r13}, {r11, r12}, r15, preserve_gpr,
+                    preserve_vmm, GET_OFF(post_ops_binary_rhs_arg_vec),
+                    GET_OFF(dst_orig), memory_desc_wrapper(*dst_md),
+                    post_op_tail, mask(post_op_tail_opmask_idx_),
                     use_exact_tail_scalar_bcast};
             const binary_injector::static_params_t bsp {
                     reg_param, get_supported_bcast_strategies(), rhs_sp};

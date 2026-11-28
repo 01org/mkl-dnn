@@ -395,6 +395,13 @@ private:
             const injector_utils::vmm_index_set_t &vmm_idxs,
             int max_vmm_idx) const;
     /*
+     * Returns gprs that should be preserved. The cache register is saved
+     * whenever offset conversions may run, regardless of preserve_gpr_helpers.
+     */
+    std::vector<Xbyak::Reg64> get_gpr_to_preserve(
+            broadcasting_strategy_t rhs_broadcasting_strategy,
+            bool use_offset_conversions, bool only_rhs_addr_reg_used) const;
+    /*
      * Taking into account rhs_broadcasting_strategy and information from user
      * about tensor slice (rhs_arg_params) stored in Vmm(vmm_idx) calculates
      * address of rhs tensor slice needed for binary operation and returns

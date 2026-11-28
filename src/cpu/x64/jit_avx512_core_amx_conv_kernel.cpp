@@ -1103,7 +1103,8 @@ jit_avx512_core_amx_fwd_kernel_t::jit_avx512_core_amx_fwd_kernel_t(
                 preserve_gpr, preserve_vmm,
                 GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(dst_orig),
                 memory_desc_wrapper(dst_md), tail_size, ktail_mask,
-                use_exact_tail_scalar_bcast};
+                use_exact_tail_scalar_bcast, bin_injector_helper_reg_4,
+                bin_injector_helper_reg_5};
         const binary_injector::static_params_t static_params {
                 this->param1, rhs_arg_static_params};
 
@@ -1608,7 +1609,9 @@ void jit_avx512_core_amx_fwd_kernel_t::store_output(dim_t width, int tail,
                     cond_register_guard(jcp.with_binary, this,
                             {bin_injector_helper_reg_1,
                                     bin_injector_helper_reg_2,
-                                    bin_injector_helper_reg_3});
+                                    bin_injector_helper_reg_3,
+                                    bin_injector_helper_reg_4,
+                                    bin_injector_helper_reg_5});
 
             for (int tw = 0; tw < width && do_store; tw++) {
                 // height
@@ -1685,7 +1688,8 @@ void jit_avx512_core_amx_fwd_kernel_t::interleave_store(dim_t width,
         // preserve registers used by binary post_ops injector
         const injector_utils::conditional_register_preserve_guard_t
                 cond_register_guard(jcp.with_binary, this,
-                        {bin_injector_helper_reg_1, bin_injector_helper_reg_2});
+                        {bin_injector_helper_reg_1, bin_injector_helper_reg_2,
+                                bin_injector_helper_reg_4});
 
         // height
         const dim_t oh_index = ohb;

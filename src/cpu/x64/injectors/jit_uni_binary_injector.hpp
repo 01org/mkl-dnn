@@ -427,6 +427,12 @@ private:
             Vmm dst, const Xbyak::Address &rhs_addr, Vmm tmp_vmm,
             bool with_tail, const tail_lode_mode_t tail_load_mode) const;
     /*
+     * Helper that loads rhs as f32, executes broadcast if needed.
+     */
+    void load_rhs_as_f32(Vmm dst, const Xbyak::Address &rhs_addr,
+            data_type_t data_type, bool with_tail,
+            tail_lode_mode_t tail_load_mode) const;
+    /*
      * Helper functions responsible for preparing rhs tensor slice address.
      */
     void append_no_broadcast_offset(const Xbyak::Reg64 &out_reg,

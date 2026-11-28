@@ -2785,14 +2785,8 @@ void jit_uni_binary_injector_t<Vmm>::inject_binary(
 
         const Vmm tmp_vmm = Vmm(rhs_arg_static_params_.rhs_dt_helper_vmm_idx);
 
-        if (rhs_addr.isBroadcast())
-            execute_broadcast(rhs_arg_data_type, tmp_vmm,
-                    remove_bcast_bit(rhs_addr), tail_load_mode, with_tail);
-        else
-            load_rhs(rhs_arg_data_type, tmp_vmm, rhs_addr, tail_load_mode,
-                    with_tail);
-
-        if (types::is_integral_dt(rhs_arg_data_type)) cvt_to_f32(tmp_vmm);
+        load_rhs_as_f32(tmp_vmm, rhs_addr, rhs_arg_data_type, with_tail,
+                tail_load_mode);
 
         if (is_prelu)
             execute_prelu(dst, tmp_vmm);
@@ -2845,13 +2839,8 @@ void jit_uni_binary_injector_t<Vmm>::inject_binary_with_ternary_op(
             pop_opmask(host_, cmp_mask);
             push_vmm(host_, dst);
 
-            if (rhs_addr.isBroadcast())
-                execute_broadcast(rhs_arg_data_type, dst,
-                        remove_bcast_bit(rhs_addr), tail_load_mode, with_tail);
-            else
-                load_rhs(rhs_arg_data_type, dst, rhs_addr, tail_load_mode,
-                        with_tail);
-            if (types::is_integral_dt(rhs_arg_data_type)) cvt_to_f32(dst);
+            load_rhs_as_f32(dst, rhs_addr, rhs_arg_data_type, with_tail,
+                    tail_load_mode);
 
             push_opmask(host_, cmp_mask);
             host_->vpmovb2m(cmp_mask, tmp_vmm);
@@ -2872,13 +2861,8 @@ void jit_uni_binary_injector_t<Vmm>::inject_binary_with_ternary_op(
             host_->vpcmpeqd(dst, dst, dst);
             host_->vpandn(tmp_vmm, tmp_vmm, dst);
 
-            if (rhs_addr.isBroadcast())
-                execute_broadcast(rhs_arg_data_type, dst,
-                        remove_bcast_bit(rhs_addr), tail_load_mode, with_tail);
-            else
-                load_rhs(rhs_arg_data_type, dst, rhs_addr, tail_load_mode,
-                        with_tail);
-            if (types::is_integral_dt(rhs_arg_data_type)) cvt_to_f32(dst);
+            load_rhs_as_f32(dst, rhs_addr, rhs_arg_data_type, with_tail,
+                    tail_load_mode);
 
             host_->vpand(tmp_vmm, dst, tmp_vmm);
             pop_vmm(host_, dst);
@@ -2887,6 +2871,18 @@ void jit_uni_binary_injector_t<Vmm>::inject_binary_with_ternary_op(
     } else {
         assert(!"unsupported algorithm");
     }
+}
+
+template <typename Vmm>
+void jit_uni_binary_injector_t<Vmm>::load_rhs_as_f32(Vmm dst,
+        const Xbyak::Address &rhs_addr, data_type_t data_type, bool with_tail,
+        tail_lode_mode_t tail_load_mode) const {
+    if (rhs_addr.isBroadcast())
+        execute_broadcast(data_type, dst, remove_bcast_bit(rhs_addr),
+                tail_load_mode, with_tail);
+    else
+        load_rhs(data_type, dst, rhs_addr, tail_load_mode, with_tail);
+    if (types::is_integral_dt(data_type)) cvt_to_f32(dst);
 }
 
 template <typename Vmm>

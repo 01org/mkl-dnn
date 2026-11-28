@@ -30,7 +30,7 @@ static int get_vmm_size_bytes(const Xbyak::Xmm &vmm) {
 }
 
 static int calc_vmm_to_preserve_size_bytes(
-        const std::initializer_list<Xbyak::Xmm> &vmm_to_preserve) {
+        const std::vector<Xbyak::Xmm> &vmm_to_preserve) {
 
     return std::accumulate(vmm_to_preserve.begin(), vmm_to_preserve.end(), 0,
             [](int accum, const Xbyak::Xmm &vmm) {
@@ -39,22 +39,22 @@ static int calc_vmm_to_preserve_size_bytes(
 }
 
 register_preserve_guard_t::register_preserve_guard_t(jit_generator_t *host,
-        std::initializer_list<Xbyak::Reg64> reg64_to_preserve,
-        std::initializer_list<Xbyak::Xmm> vmm_to_preserve)
+        std::vector<Xbyak::Reg64> reg64_to_preserve,
+        std::vector<Xbyak::Xmm> vmm_to_preserve)
     : host_(host)
-    , reg64_stack_(reg64_to_preserve)
-    , vmm_stack_(vmm_to_preserve)
+    , reg64_to_preserve_(std::move(reg64_to_preserve))
+    , vmm_to_preserve_(std::move(vmm_to_preserve))
     , vmm_to_preserve_size_bytes_(
-              calc_vmm_to_preserve_size_bytes(vmm_to_preserve)) {
+              calc_vmm_to_preserve_size_bytes(vmm_to_preserve_)) {
 
-    for (const auto &reg : reg64_to_preserve)
+    for (const auto &reg : reg64_to_preserve_)
         host_->push(reg);
 
-    if (!vmm_stack_.empty()) {
+    if (!vmm_to_preserve_.empty()) {
         host_->sub(host_->rsp, vmm_to_preserve_size_bytes_);
 
         auto stack_offset = vmm_to_preserve_size_bytes_;
-        for (const auto &vmm : vmm_to_preserve) {
+        for (const auto &vmm : vmm_to_preserve_) {
             stack_offset -= get_vmm_size_bytes(vmm);
             const auto idx = vmm.getIdx();
             if (vmm.isXMM())
@@ -73,13 +73,13 @@ register_preserve_guard_t::register_preserve_guard_t(jit_generator_t *host,
 register_preserve_guard_t::register_preserve_guard_t(
         register_preserve_guard_t &&other)
     : host_(other.host_)
-    , reg64_stack_(std::move(other.reg64_stack_))
-    , vmm_stack_(std::move(other.vmm_stack_))
+    , reg64_to_preserve_(std::move(other.reg64_to_preserve_))
+    , vmm_to_preserve_(std::move(other.vmm_to_preserve_))
     , vmm_to_preserve_size_bytes_(other.vmm_to_preserve_size_bytes_) {
 
     other.host_ = nullptr;
-    other.reg64_stack_ = std::stack<Xbyak::Reg64>();
-    other.vmm_stack_ = std::stack<Xbyak::Xmm>();
+    other.reg64_to_preserve_ = std::vector<Xbyak::Reg64>();
+    other.vmm_to_preserve_ = std::vector<Xbyak::Xmm>();
     other.vmm_to_preserve_size_bytes_ = 0;
 }
 
@@ -87,8 +87,9 @@ register_preserve_guard_t::~register_preserve_guard_t() {
 
     auto tmp_stack_offset = 0;
 
-    while (!vmm_stack_.empty()) {
-        const Xbyak::Xmm &vmm = vmm_stack_.top();
+    for (auto it = vmm_to_preserve_.crbegin(); it != vmm_to_preserve_.crend();
+            ++it) {
+        const Xbyak::Xmm &vmm = *it;
         const auto idx = vmm.getIdx();
         if (vmm.isXMM())
             host_->uni_vmovups(
@@ -101,22 +102,20 @@ register_preserve_guard_t::~register_preserve_guard_t() {
                     Xbyak::Zmm(idx), host_->ptr[host_->rsp + tmp_stack_offset]);
 
         tmp_stack_offset += get_vmm_size_bytes(vmm);
-        vmm_stack_.pop();
     }
 
     if (vmm_to_preserve_size_bytes_)
         host_->add(host_->rsp, vmm_to_preserve_size_bytes_);
 
-    while (!reg64_stack_.empty()) {
-        host_->pop(reg64_stack_.top());
-        reg64_stack_.pop();
-    }
+    for (auto it = reg64_to_preserve_.crbegin();
+            it != reg64_to_preserve_.crend(); ++it)
+        host_->pop(*it);
 }
 
 size_t register_preserve_guard_t::stack_space_occupied() const {
     constexpr static size_t reg64_size = 8;
-    const size_t stack_space_occupied
-            = vmm_to_preserve_size_bytes_ + reg64_stack_.size() * reg64_size;
+    const size_t stack_space_occupied = vmm_to_preserve_size_bytes_
+            + reg64_to_preserve_.size() * reg64_size;
 
     return stack_space_occupied;
 }

@@ -78,8 +78,11 @@ struct jit_uni_shuffle_t : public primitive_t {
             // so we support all the data 32/16 sized types.
             VDISPATCH_SHUFFLE(utils::one_of(dt, f32, s32, f16, bf16),
                     VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_SHUFFLE(platform::has_data_type_support(dt),
-                    VERBOSE_UNSUPPORTED_DT);
+            // Preserve the existing low-precision dispatch restrictions.
+            VDISPATCH_SHUFFLE(IMPLICATION(dt == f16, mayiuse(zvfh)),
+                    VERBOSE_UNSUPPORTED_ISA);
+            VDISPATCH_SHUFFLE(IMPLICATION(dt == bf16, mayiuse(zvfbfwma)),
+                    VERBOSE_UNSUPPORTED_ISA);
             VDISPATCH_SHUFFLE(axis() == 1, VERBOSE_BAD_AXIS);
             VDISPATCH_SHUFFLE(
                     set_default_formats_common(), VERBOSE_UNSUPPORTED_TAG);

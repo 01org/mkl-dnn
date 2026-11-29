@@ -63,13 +63,11 @@ struct rvv_layer_normalization_fwd_t : public primitive_t {
 
             // Set the ISA that drives the impl name (jit_lnorm:rvv vs
             // jit_lnorm:rvv_zvfh) once the dtype is validated and before any
-            // mayiuse()/has_data_type_support() rejection, so a declined f16 PD
+            // ISA rejection, so a declined f16 PD
             // is not mislabeled jit_lnorm:rvv in the dispatch log.
             isa_ = (src_md()->data_type == f16) ? zvfh : v;
 
             if (src_md()->data_type == f16) {
-                VDISPATCH_LNORM(platform::has_data_type_support(f16),
-                        VERBOSE_UNSUPPORTED_DT);
                 // f16 path computes statistics in a single fused pass; it does
                 // not support externally provided (global) mean/variance.
                 VDISPATCH_LNORM(!stats_are_src(), VERBOSE_UNSUPPORTED_FEATURE,
@@ -85,7 +83,7 @@ struct rvv_layer_normalization_fwd_t : public primitive_t {
 
             VDISPATCH_LNORM(
                     attr()->has_default_values(), VERBOSE_UNSUPPORTED_ATTR);
-            VDISPATCH_LNORM(mayiuse(v), VERBOSE_UNSUPPORTED_ISA);
+            VDISPATCH_LNORM(mayiuse(isa_), VERBOSE_UNSUPPORTED_ISA);
 
             VDISPATCH_LNORM(!(desc()->flags & dnnl_rms_norm),
                     VERBOSE_UNSUPPORTED_FEATURE, "RMSNorm not supported");

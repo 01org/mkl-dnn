@@ -58,10 +58,7 @@ struct jit_uni_batch_normalization_fwd_t : public primitive_t {
             const data_type_t expected_dt = isa == zvfh ? f16
                     : isa == zvfbfwma                   ? bf16
                                                         : f32;
-            const bool types_ok = dtsrc == expected_dt && dtdst == dtsrc
-                    && platform::has_data_type_support(dtsrc)
-                    && IMPLICATION(is_training(),
-                            platform::has_training_support(dtsrc));
+            const bool types_ok = dtsrc == expected_dt && dtdst == dtsrc;
             VDISPATCH_BNORM(types_ok, VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_BNORM(check_scale_shift_data_type(),
                     VERBOSE_UNSUPPORTED_FEATURE,
@@ -194,9 +191,7 @@ struct jit_uni_batch_normalization_bwd_t : public primitive_t {
                                                         : f32;
             VDISPATCH_BNORM(dt == expected_dt
                             && utils::everyone_is(dt, diff_dst_md()->data_type,
-                                    diff_src_md()->data_type)
-                            && platform::has_data_type_support(dt)
-                            && platform::has_training_support(dt),
+                                    diff_src_md()->data_type),
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_BNORM(check_scale_shift_data_type(),
                     VERBOSE_UNSUPPORTED_FEATURE,

@@ -65,8 +65,6 @@ struct rvv_layer_normalization_fwd_t : public primitive_t {
                                                  : v;
 
             if (src_md()->data_type == f16) {
-                VDISPATCH_LNORM(platform::has_data_type_support(f16),
-                        VERBOSE_UNSUPPORTED_DT);
                 // f16 path computes statistics in a single fused pass; it does
                 // not support externally provided (global) mean/variance.
                 VDISPATCH_LNORM(!stats_are_src(), VERBOSE_UNSUPPORTED_FEATURE,
@@ -79,8 +77,6 @@ struct rvv_layer_normalization_fwd_t : public primitive_t {
                         VERBOSE_UNSUPPORTED_FEATURE,
                         "unsupported scale or shift data type");
             } else {
-                VDISPATCH_LNORM(platform::has_data_type_support(bf16),
-                        VERBOSE_UNSUPPORTED_DT);
                 // Avoid the per-row JIT setup cost for very short bf16 axes.
                 VDISPATCH_LNORM(norm_axis() >= 8, VERBOSE_UNSUPPORTED_FEATURE,
                         "short bf16 normalization axis");
@@ -93,7 +89,7 @@ struct rvv_layer_normalization_fwd_t : public primitive_t {
 
             VDISPATCH_LNORM(
                     attr()->has_default_values(), VERBOSE_UNSUPPORTED_ATTR);
-            VDISPATCH_LNORM(mayiuse(v), VERBOSE_UNSUPPORTED_ISA);
+            VDISPATCH_LNORM(mayiuse(isa_), VERBOSE_UNSUPPORTED_ISA);
 
             VDISPATCH_LNORM(!(desc()->flags & dnnl_rms_norm),
                     VERBOSE_UNSUPPORTED_FEATURE, "RMSNorm not supported");

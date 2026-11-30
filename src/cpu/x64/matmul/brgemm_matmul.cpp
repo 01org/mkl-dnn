@@ -2046,7 +2046,7 @@ status_t brgemm_matmul_base_t::execute_body(const exec_ctx_t &ctx) const {
     auto brgmm_ctx_ptr
             = std::make_shared<brg_matmul_exec_ctx_t>(ctx, pd(), helper);
 
-    prepare_per_mn_comp(*brgmm_ctx_ptr);
+    prepare_per_mn_comp(brgmm_ctx_ptr);
 
     const int num_threads
             = brgmm_ctx_ptr->get_num_threads_for_parallelization();
@@ -2407,28 +2407,32 @@ void brgemm_matmul_base_t::compute_kernel(
 }
 
 void brgemm_matmul_base_t::prepare_per_mn_comp(
-        const brg_matmul_exec_ctx_t &brgmm_ctx) const {
+        const std::shared_ptr<brg_matmul_exec_ctx_t> &brgmm_ctx_ptr) const {
     const auto &bgmmc = pd()->get_brgemm_matmul_conf();
     if (!bgmmc.with_per_mn_compensation) return;
 
-    brgemm_matmul_per_mn_comp_t::ctx_t ctx;
-    ctx.A_batch = [&](dim_t b) { return brgmm_ctx.get_data_A_batch_ptr(b); };
-    ctx.B_batch = [&](dim_t b) { return brgmm_ctx.get_data_B_batch_ptr(b); };
-    ctx.src_scales = [&](dim_t b, dim_t k, dim_t m) {
-        return brgmm_ctx.get_src_scales_ptr(b, k, m);
+    auto ctx = std::make_shared<brgemm_matmul_per_mn_comp_t::ctx_t>();
+    ctx->A_batch = [brgmm_ctx_ptr](dim_t b) {
+        return brgmm_ctx_ptr->get_data_A_batch_ptr(b);
     };
-    ctx.src_zp = [&](dim_t b, dim_t k, dim_t m, int *nibble) {
-        return brgmm_ctx.get_src_zp_ptr(b, k, m, nibble);
+    ctx->B_batch = [brgmm_ctx_ptr](dim_t b) {
+        return brgmm_ctx_ptr->get_data_B_batch_ptr(b);
     };
-    ctx.wei_scales = [&](dim_t b, dim_t k) {
-        return brgmm_ctx.get_wei_scales_ptr(b, k);
+    ctx->src_scales = [brgmm_ctx_ptr](dim_t b, dim_t k, dim_t m) {
+        return brgmm_ctx_ptr->get_src_scales_ptr(b, k, m);
     };
-    ctx.wei_zp = brgmm_ctx.get_wei_zp_base();
-    ctx.wei_zp_idx = [&](dim_t b, dim_t k, dim_t n) {
-        return brgmm_ctx.get_wei_zp_elem_idx(b, k, n);
+    ctx->src_zp = [brgmm_ctx_ptr](dim_t b, dim_t k, dim_t m, int *nibble) {
+        return brgmm_ctx_ptr->get_src_zp_ptr(b, k, m, nibble);
     };
-    ctx.U = brgmm_ctx.get_per_mn_comp_u_ptr(0, 0);
-    ctx.V = brgmm_ctx.get_per_mn_comp_v_ptr(0, 0);
+    ctx->wei_scales = [brgmm_ctx_ptr](dim_t b, dim_t k) {
+        return brgmm_ctx_ptr->get_wei_scales_ptr(b, k);
+    };
+    ctx->wei_zp = brgmm_ctx_ptr->get_wei_zp_base();
+    ctx->wei_zp_idx = [brgmm_ctx_ptr](dim_t b, dim_t k, dim_t n) {
+        return brgmm_ctx_ptr->get_wei_zp_elem_idx(b, k, n);
+    };
+    ctx->U = brgmm_ctx_ptr->get_per_mn_comp_u_ptr(0, 0);
+    ctx->V = brgmm_ctx_ptr->get_per_mn_comp_v_ptr(0, 0);
     per_mn_comp_.prepare(bgmmc, ctx);
 }
 

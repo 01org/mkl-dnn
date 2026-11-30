@@ -718,8 +718,8 @@ static void column_sums_blocked_int4(const brgemm_matmul_conf_t &bgmmc,
     }
 }
 
-void brgemm_matmul_per_mn_comp_t::prepare(
-        const brgemm_matmul_conf_t &bgmmc, const ctx_t &ctx) const {
+void brgemm_matmul_per_mn_comp_t::prepare(const brgemm_matmul_conf_t &bgmmc,
+        const std::shared_ptr<const ctx_t> &ctx) const {
     const dim_t wei_rows = bgmmc.per_mn_comp_wei_rows;
     const dim_t wei_gsize = bgmmc.per_mn_comp_wei_gsize;
     const dim_t src_gsize = bgmmc.per_mn_comp_src_gsize;
@@ -731,14 +731,19 @@ void brgemm_matmul_per_mn_comp_t::prepare(
     const bool sa_per_k = bgmmc.is_src_scale_per_k;
     const bool sb_per_k
             = bgmmc.is_wei_scale_per_k && !bgmmc.apply_scales_in_buffer_b;
+    // The AMX ukernel applies a common src scale in every per-K call, the
+    // other kernels apply it once with the post-ops.
+    const bool src_common_scale_in_v = sb_per_k && bgmmc.with_src_scales
+            && !bgmmc.is_src_scale_per_k
+            && bgmmc.per_mn_comp_src_scale_per_call;
 
     // sa and za are constant over a K range of this size, which lies within
     // one wei row and one src row.
     const dim_t a_gsize
             = wei_rows_used ? math::gcd(wei_gsize, src_gsize) : src_gsize;
-    parallel_nd(bgmmc.batch, bgmmc.M, [&](dim_t b, dim_t m) {
-        const char *row = ctx.A_batch(b) + m * bgmmc.A_strides[1];
-        float *u = U_ptr(bgmmc, ctx.U, b, m);
+    parallel_nd(bgmmc.batch, bgmmc.M, [=, &bgmmc](dim_t b, dim_t m) {
+        const char *row = ctx->A_batch(b) + m * bgmmc.A_strides[1];
+        float *u = U_ptr(bgmmc, ctx->U, b, m);
         std::fill_n(u, wei_rows, 0.f);
         for (dim_t k0 = 0; k0 < bgmmc.K; k0 += a_gsize) {
             const dim_t len = nstl::min(a_gsize, bgmmc.K - k0);
@@ -749,12 +754,12 @@ void brgemm_matmul_per_mn_comp_t::prepare(
             float za = 0.f;
             if (bgmmc.has_zero_point_a) {
                 int nibble = 0;
-                const void *zp = ctx.src_zp(b, k0, m, &nibble);
+                const void *zp = ctx->src_zp(b, k0, m, &nibble);
                 za = io::load_float_value(bgmmc.src_zp_dt, zp, nibble);
             }
             const float sa = sa_per_k
                     ? io::load_float_value(
-                              bgmmc.src_scales_dt, ctx.src_scales(b, k0, m), 0)
+                              bgmmc.src_scales_dt, ctx->src_scales(b, k0, m), 0)
                     : 1.f;
             if (wei_rows_used)
                 u[k0 / wei_gsize] += sa
@@ -764,19 +769,11 @@ void brgemm_matmul_per_mn_comp_t::prepare(
         }
     });
 
-    // The AMX ukernel applies a common src scale in every per-K call, the
-    // other kernels apply it once with the post-ops.
-    const float src_common_scale = sb_per_k && bgmmc.with_src_scales
-                    && !bgmmc.is_src_scale_per_k
-                    && bgmmc.per_mn_comp_src_scale_per_call
-            ? io::load_float_value(
-                      bgmmc.src_scales_dt, ctx.src_scales(0, 0, 0), 0)
-            : 1.f;
     const dim_t ldv = bgmmc.per_mn_comp_ldv;
     constexpr dim_t n_chunk = max_n_chunk;
     const dim_t num_n_chunks = utils::div_up(ldv, n_chunk);
     parallel_nd(bgmmc.batch, bgmmc.per_mn_comp_K, num_n_chunks,
-            [&](dim_t b, dim_t r, dim_t nc) {
+            [=, &bgmmc COMPAT_THIS_CAPTURE](dim_t b, dim_t r, dim_t nc) {
         const bool is_wei_row = r < wei_rows;
         const dim_t k0
                 = is_wei_row ? r * wei_gsize : (r - wei_rows) * src_gsize;
@@ -784,14 +781,15 @@ void brgemm_matmul_per_mn_comp_t::prepare(
                 = nstl::min(is_wei_row ? wei_gsize : src_gsize, bgmmc.K - k0);
         const dim_t n0 = nc * n_chunk;
         const dim_t n_len = nstl::min(n_chunk, ldv - n0);
-        float *v = V_ptr(bgmmc, ctx.V, b, r) + n0;
+        float *v = V_ptr(bgmmc, ctx->V, b, r) + n0;
         std::fill_n(v, n_len, 0.f);
         const dim_t nv = nstl::min(n_len, bgmmc.N - n0);
         if (nv <= 0) return;
 
         if (is_wei_row) {
             if (bgmmc.has_zero_point_b)
-                load_row(bgmmc.wei_zp_dt, ctx.wei_zp, ctx.wei_zp_idx(b, k0, n0),
+                load_row(bgmmc.wei_zp_dt, ctx->wei_zp,
+                        ctx->wei_zp_idx(b, k0, n0),
                         !bgmmc.is_wei_zp_common && bgmmc.is_wei_zp_per_n, nv,
                         v);
             for (dim_t i = 0; i < nv; ++i)
@@ -801,20 +799,24 @@ void brgemm_matmul_per_mn_comp_t::prepare(
                     col_sum_kernel_.get());
             if (bgmmc.blocked_B)
                 column_sums_blocked_int4(
-                        bgmmc, ker, ctx.B_batch(b), k0, len, n0, nv, v);
+                        bgmmc, ker, ctx->B_batch(b), k0, len, n0, nv, v);
             else if (bgmmc.transposed_B)
                 column_sums_transposed(
-                        bgmmc, ker, ctx.B_batch(b), k0, len, n0, nv, v);
+                        bgmmc, ker, ctx->B_batch(b), k0, len, n0, nv, v);
             else
                 column_sums_plain(
-                        bgmmc, ker, ctx.B_batch(b), k0, len, n0, nv, v);
+                        bgmmc, ker, ctx->B_batch(b), k0, len, n0, nv, v);
             // The kernel sums the shifted B.
             for (dim_t i = 0; i < nv; ++i)
                 v[i] += static_cast<float>(len) * b_shift;
         }
         if (sb_per_k) {
+            const float src_common_scale = src_common_scale_in_v
+                    ? io::load_float_value(
+                              bgmmc.src_scales_dt, ctx->src_scales(0, 0, 0), 0)
+                    : 1.f;
             float sb[max_n_chunk];
-            load_row(bgmmc.wei_scales_dt, ctx.wei_scales(b, k0),
+            load_row(bgmmc.wei_scales_dt, ctx->wei_scales(b, k0),
                     bgmmc.is_wei_scale_per_n ? n0 : 0, bgmmc.is_wei_scale_per_n,
                     nv, sb);
             for (dim_t i = 0; i < nv; ++i)

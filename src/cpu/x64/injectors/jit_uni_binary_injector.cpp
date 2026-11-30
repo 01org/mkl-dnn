@@ -555,6 +555,13 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
             = !binary_op_with_unaligned_mem_operand_allowed_
             || rhs_arg_data_type != data_type::f32 || bcast_f32_non_avx512
             || should_preserve_vmm_tail || post_op.is_prelu();
+    JIT_ASSERT(IMPLICATION(needs_ternary_input
+                               && rhs_arg_data_type == data_type::f8_e4m3
+                               && f8_e4m3_cvt_,
+                       !f8_e4m3_cvt_->is_scratch_vmm(vmm_hint))
+            && "binary injector: ternary helper vmm aliases fp8 converter "
+               "scratch");
+
     const auto tail_load_mode = rhs_arg_params.tail_load_mode;
     const int simd_w = static_cast<int>(
             isa_max_vlen(isa_) / types::data_type_size(dst_d.data_type()));

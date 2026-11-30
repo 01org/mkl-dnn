@@ -674,7 +674,7 @@ std::vector<int64_t> valid_dims(
             upper = gcd(upper, next[i]);
         }
 
-        if (upper % lower == 0) {
+        if (lower && upper % lower == 0) {
             auto factor = upper / lower;
             for (int64_t d = 1; d <= factor; ++d) {
                 if (factor % d == 0 && dims.back() != lower * d)

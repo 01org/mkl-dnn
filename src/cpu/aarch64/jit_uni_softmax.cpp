@@ -105,7 +105,6 @@ struct jit_softmax_base_t : public jit_generator_t {
             = !pd_->attr()->scales_.has_default_values(DNNL_ARG_SRC);
     bool need_dst_scale_
             = !pd_->attr()->scales_.has_default_values(DNNL_ARG_DST);
-    bool axis_has_padding_;
     bool need_scratchpad_;
 
     size_t vlen_ = 0;
@@ -116,7 +115,6 @@ struct jit_softmax_base_t : public jit_generator_t {
     size_t axis_simd_tail_;
     size_t n_loops_;
     size_t loop_tail_;
-    size_t process_n_elems_;
     size_t src_axis_stride_;
     size_t interim_axis_stride_;
     size_t dst_axis_stride_;
@@ -126,8 +124,6 @@ struct jit_softmax_base_t : public jit_generator_t {
 
     void load_common_params();
     void compute_predefined_variables();
-    size_t compute_process_n_elems(const memory_desc_wrapper &mdw) const;
-    size_t compute_axis_stride(const memory_desc_wrapper &mdw) const;
     XReg xreg_addr(const XReg &base, const XReg &off = XReg(DUMMY_IDX),
             const int disp = 0);
     XReg src_ptr(size_t offt = 0);
@@ -150,25 +146,11 @@ void jit_softmax_base_t::compute_predefined_variables() {
     axis_simd_tail_ = pd_->axis_size() % simd_w_;
     n_loops_ = axis_simd_full_ / unroll_regs_;
     loop_tail_ = axis_simd_full_ - n_loops_ * unroll_regs_;
-    process_n_elems_ = compute_process_n_elems(dst_d_);
-    src_axis_stride_ = compute_axis_stride(src_d_);
+    src_axis_stride_ = simd_w_ * src_d_.data_type_size();
     interim_axis_stride_ = simd_w_ * sizeof(float);
-    dst_axis_stride_ = compute_axis_stride(dst_d_);
+    dst_axis_stride_ = simd_w_ * dst_d_.data_type_size();
     if (!pd_->is_fwd())
-        diff_dst_axis_stride_ = compute_axis_stride(diff_dst_d_);
-    axis_has_padding_ = pd_->axis_size(true) != pd_->axis_size();
-}
-
-size_t jit_softmax_base_t::compute_process_n_elems(
-        const memory_desc_wrapper &mdw) const {
-    const auto &bd = mdw.blocking_desc();
-    if (bd.inner_nblks) return bd.strides[pd_->axis()];
-    return simd_w_;
-}
-
-size_t jit_softmax_base_t::compute_axis_stride(
-        const memory_desc_wrapper &mdw) const {
-    return compute_process_n_elems(mdw) * mdw.data_type_size();
+        diff_dst_axis_stride_ = simd_w_ * diff_dst_d_.data_type_size();
 }
 
 void jit_softmax_base_t::load_common_params() {
@@ -244,13 +226,12 @@ void jit_softmax_base_t::axis_loop(body_t body) {
     L(main_loop);
     {
         if (n_loops_) {
-            cmp_imm(reg_reverse_n_elems, unroll_regs_ * process_n_elems_,
-                    X_TMP_0);
+            cmp_imm(reg_reverse_n_elems, unroll_regs_ * simd_w_, X_TMP_0);
             b(LT, tail_loop);
 
             body(unroll_regs_, false);
             sub_imm(reg_reverse_n_elems, reg_reverse_n_elems,
-                    unroll_regs_ * process_n_elems_, X_TMP_0);
+                    unroll_regs_ * simd_w_, X_TMP_0);
             add_imm(reg_src_spat_offt, reg_src_spat_offt,
                     unroll_regs_ * src_axis_stride_, X_TMP_0);
             add_imm(reg_dst_spat_offt, reg_dst_spat_offt,
@@ -381,14 +362,9 @@ XReg jit_softmax_sve_t::diff_dst_ptr(size_t offt) {
 void jit_softmax_sve_t::store(
         const XReg &addr, const ZReg &vmm, data_type_t dt, bool tail) {
     ZReg src_vmm = vmm;
-    const PReg opmask = tail && !axis_has_padding_ ? tail_opmask : P_ALL_ONE;
+    const PReg opmask = tail ? tail_opmask : P_ALL_ONE;
 
-    if (tail && axis_has_padding_) {
-        // Store the full block with zeros in the padded lanes.
-        src_vmm = v_tmp0;
-        uni_clear(src_vmm);
-        mov(src_vmm.s, tail_opmask / T_m, vmm.s);
-    } else if (is_logsoftmax_ && dt != data_type::f32) {
+    if (is_logsoftmax_ && dt != data_type::f32) {
         // Need to keep the original data in fp32 since we apply exp after
         // storing and data should be fp32.
         src_vmm = v_tmp0;
@@ -778,7 +754,7 @@ void jit_softmax_asimd_t::clear_unused_tail_lanes(const VReg &vmm) {
 
 void jit_softmax_asimd_t::store(
         const XReg &addr, const VReg &vmm, const data_type_t dt, bool tail) {
-    if (!tail || axis_has_padding_) {
+    if (!tail) {
         switch (dt) {
             case data_type::f32: str(QReg(vmm.getIdx()), ptr(addr)); break;
             case data_type::f16:
@@ -910,9 +886,6 @@ void jit_softmax_asimd_t::compute_dst() {
             if (is_softmax_) { fmul(vreg_tmp_src.s, vreg_tmp_src.s, vsum.s); }
             if (is_logsoftmax_) {
                 fsub(vreg_tmp_src.s, vreg_tmp_src.s, vsum.s);
-                if (tail && axis_has_padding_) {
-                    clear_unused_tail_lanes(vreg_tmp_src);
-                }
             }
 
             if (need_src_scale_) {
@@ -1005,26 +978,20 @@ status_t jit_uni_softmax_fwd_t<isa>::execute(const exec_ctx_t &ctx) const {
     const memory_desc_wrapper dst_d(pd()->dst_md());
     const auto src_data_type_size = src_d.data_type_size();
     const auto dst_data_type_size = dst_d.data_type_size();
-    const auto &bd = src_d.blocking_desc();
-    const auto axis = pd()->axis();
 
-    const auto axis_size_padded = pd()->axis_size(true);
-    const auto inner_stride
-            = bd.inner_nblks ? bd.inner_blks[bd.inner_nblks - 1] : (dim_t)1;
-    const auto inner_size = bd.strides[axis] / inner_stride;
-    const auto process_n_elems = pd()->axis_size() * inner_size;
-    const auto outer_stride = axis_size_padded * inner_size;
-    const auto outer_size = src_d.nelems(true) / outer_stride;
+    const auto process_n_elems = pd()->axis_size();
+    const auto outer_size = src_d.nelems() / pd()->axis_size();
+    const auto outer_stride = pd()->axis_size();
 
     const int nthr = pd()->nthr_;
 
-    parallel_nd_ext(nthr, outer_size, inner_size,
-            [= COMPAT_THIS_CAPTURE](int ithr, int, dim_t ou, dim_t in) {
-        dim_t offset = (ou * outer_stride + in * inner_stride);
+    parallel_nd_ext(nthr, outer_size,
+            [= COMPAT_THIS_CAPTURE](int ithr, int, dim_t outer_idx) {
+        dim_t offset = outer_idx * outer_stride;
         const char *src_ptr = src + offset * src_data_type_size;
         char *dst_ptr = dst + offset * dst_data_type_size;
         char *interim_ptr = scratchpad_ptr
-                ? scratchpad_ptr + ithr * axis_size_padded * sizeof(float)
+                ? scratchpad_ptr + ithr * process_n_elems * sizeof(float)
                 : nullptr;
         softmax_driver_->exec(src_ptr, dst_ptr, interim_ptr, src_scales,
                 dst_scales, process_n_elems);
@@ -1058,19 +1025,13 @@ status_t jit_uni_softmax_bwd_t<isa>::execute(const exec_ctx_t &ctx) const {
     const auto dst_data_type_size = dst_d.data_type_size();
     const auto diff_dst_data_type_size = diff_dst_d.data_type_size();
     const auto diff_src_data_type_size = diff_src_d.data_type_size();
-    const auto &bd = dst_d.blocking_desc();
-    const auto axis = pd()->axis();
 
-    const auto inner_stride
-            = bd.inner_nblks ? bd.inner_blks[bd.inner_nblks - 1] : (dim_t)1;
-    const auto inner_size = bd.strides[axis] / inner_stride;
-    const auto process_n_elems = pd()->axis_size() * inner_size;
-    const auto outer_stride = pd()->axis_size(true) * inner_size;
-    const auto outer_size = dst_d.nelems(true) / outer_stride;
+    const auto process_n_elems = pd()->axis_size();
+    const auto outer_stride = pd()->axis_size();
+    const auto outer_size = dst_d.nelems() / outer_stride;
 
-    parallel_nd(outer_size, inner_size,
-            [= COMPAT_THIS_CAPTURE](dim_t ou, dim_t in) {
-        dim_t offset = (ou * outer_stride + in * inner_stride);
+    parallel_nd(outer_size, [= COMPAT_THIS_CAPTURE](dim_t outer_idx) {
+        dim_t offset = (outer_idx * outer_stride);
         char *diff_src_ptr = diff_src + offset * diff_src_data_type_size;
         const char *dst_ptr = dst + offset * dst_data_type_size;
         const char *diff_dst_ptr = diff_dst + offset * diff_dst_data_type_size;

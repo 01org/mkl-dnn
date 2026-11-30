@@ -50,26 +50,6 @@ struct jit_uni_softmax_fwd_t : public primitive_t {
                 JIT_IMPL_NAME_HELPER("jit:", isa, ""), jit_uni_softmax_fwd_t);
 
         status_t init(const engine_t *engine) {
-            auto is_dense = [&]() {
-                const memory_desc_wrapper src_d(src_md());
-                const auto &bd = src_d.blocking_desc();
-
-                if (!src_d.is_dense(true) || !src_d.only_padded_dim(axis()))
-                    return false;
-
-                if (src_d.is_plain()) return bd.strides[axis()] == 1;
-
-                // It is fine to use float here as the kernel uses halfs of
-                // vector registers.
-                const int blk_size = simd_elems(data_type_t::dnnl_f32, isa);
-                // 31 is a general limit, 4 is for unroll_regs_ = 16;
-                const size_t max_stride = (1LL << (31 - 4)) - 1;
-                const int last_blk = bd.inner_nblks - 1;
-                return bd.inner_blks[last_blk] == blk_size
-                        && bd.inner_idxs[last_blk] == axis()
-                        && sizeof(float) * bd.strides[axis()] < max_stride;
-            };
-
             using namespace data_type;
             using skip_mask_t = primitive_attr_t::skip_mask_t;
 
@@ -104,12 +84,16 @@ struct jit_uni_softmax_fwd_t : public primitive_t {
                     VERBOSE_UNSUPPORTED_FORMAT_KIND);
 
             const memory_desc_wrapper src_d(src_md());
+            VDISPATCH_SOFTMAX(
+                    src_d.is_plain(), VERBOSE_UNSUPPORTED_TAG_S, "src");
+            VDISPATCH_SOFTMAX(src_d.is_dense()
+                            && src_d.blocking_desc().strides[axis()] == 1,
+                    VERBOSE_UNSUPPORTED_MEM_STRIDE);
+
             const bool src_and_dst_match = src_d.similar_to(
                     memory_desc_wrapper(dst_md()), true, false, 0);
             VDISPATCH_SOFTMAX(src_and_dst_match, VERBOSE_TENSOR_FORMAT_MISMATCH,
                     "src", "dst");
-
-            VDISPATCH_SOFTMAX(is_dense(), VERBOSE_UNSUPPORTED_MEM_STRIDE);
 
             nthr_ = dnnl_get_max_threads();
             init_scratchpad();
@@ -154,28 +138,6 @@ struct jit_uni_softmax_bwd_t : public primitive_t {
                 JIT_IMPL_NAME_HELPER("jit:", isa, ""), jit_uni_softmax_bwd_t);
 
         status_t init(const engine_t *engine) {
-            auto is_dense = [&]() {
-                const memory_desc_wrapper dst_d(dst_md());
-                const auto &bd = dst_d.blocking_desc();
-
-                if (!dst_d.is_dense(true) || !dst_d.only_padded_dim(axis()))
-                    return false;
-
-                // It is fine to use float here as the kernel uses halfs of
-                // vector registers.
-                const int blk_size = simd_elems(data_type_t::dnnl_f32, isa);
-                if (dst_d.is_plain())
-                    return bd.strides[axis()] == 1;
-                else {
-                    // 31 is a general limit, 2 is for unroll_regs_ = 4;
-                    const size_t max_stride = (1LL << (31 - 2)) - 1;
-                    const int last_blk = bd.inner_nblks - 1;
-                    return bd.inner_blks[last_blk] == blk_size
-                            && bd.inner_idxs[last_blk] == axis()
-                            && sizeof(float) * bd.strides[axis()] < max_stride;
-                }
-            };
-
             using namespace data_type;
             const auto diff_src_dt = diff_src_md()->data_type;
             const auto dst_dt = dst_md()->data_type;
@@ -203,6 +165,11 @@ struct jit_uni_softmax_bwd_t : public primitive_t {
 
             const memory_desc_wrapper diff_src_d(diff_src_md());
             const memory_desc_wrapper diff_dst_d(diff_dst_md());
+            VDISPATCH_SOFTMAX(diff_src_d.is_plain(), VERBOSE_UNSUPPORTED_TAG_S,
+                    "diff_src");
+            VDISPATCH_SOFTMAX(diff_src_d.is_dense()
+                            && diff_src_d.blocking_desc().strides[axis()] == 1,
+                    VERBOSE_UNSUPPORTED_MEM_STRIDE);
 
             const bool diff_src_and_diff_dst_match
                     = diff_src_d.similar_to(diff_dst_d, true, false, 0);
@@ -213,8 +180,6 @@ struct jit_uni_softmax_bwd_t : public primitive_t {
                     = memory_desc_wrapper(dst_md()) == diff_dst_d;
             VDISPATCH_SOFTMAX(dst_and_diff_dst_match,
                     VERBOSE_TENSOR_FORMAT_MISMATCH, "dst", "diff_dst");
-
-            VDISPATCH_SOFTMAX(is_dense(), VERBOSE_UNSUPPORTED_MEM_STRIDE);
 
             return status::success;
         }

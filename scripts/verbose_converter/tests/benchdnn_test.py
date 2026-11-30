@@ -152,6 +152,10 @@ def run_benchdnn(path_to_benchdnn, engine, driver, batch, use_exec):
     # Add extra noise (dispatch, etc.) to ensure it gets filtered out
     sub_env["ONEDNN_VERBOSE"] = f"dispatch,error,check,profile_{profile_mode}"
 
+    # TODO: support `--mode-modifier=P` on GPU to speed up creation runs. It
+    # prints creation verbose in a nondeterministic order ahead of all
+    # reproducers, while `filter_verbose` pairs a reproducer with the verbose
+    # lines right before it. Refer to a commit message for details.
     sub_args = [
         benchdnn_exe,
         f"--engine={engine}",

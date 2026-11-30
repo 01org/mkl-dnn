@@ -94,7 +94,7 @@ void features(const Row &r, const Kernel &d, const Shape &p, double *F) {
     int64_t m = p.m, n = p.n, qb = p.batch;
     int64_t qk = (int64_t)std::ceil((double)p.k * r.esizeB); // K in bytes
     int64_t c = p.eus * r.threadsPerEU;
-    int64_t threads = r.wgM * r.wgN * r.wgK;
+    int64_t threads = (int64_t)r.wgM * r.wgN * r.wgK;
     int64_t tm = div_up(m, r.um), tn = div_up(n, r.un);
     int64_t T = tm * tn * qb;
     double wv = (double)(T * r.wgK) / (double)c;

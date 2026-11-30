@@ -432,10 +432,11 @@ status_t gen_desc_t::finalize(
         if (wg_tile_m > 0 && wg_tile_n > 0) {
             dim_t m_tiles = dim_t(utils::div_up(m_, wg_tile_m));
             dim_t n_tiles = dim_t(utils::div_up(n_, wg_tile_n));
-            dim_t thread_per_tg = strategy_.wg[LoopM] * strategy_.wg[LoopN];
+            dim_t thread_per_tg
+                    = (dim_t)strategy_.wg[LoopM] * strategy_.wg[LoopN];
             if (!strategy_.kParallelVariable)
                 thread_per_tg *= std::max(aux_params_.wgK, 1);
-            dim_t thread_gpu = eu_count_
+            dim_t thread_gpu = (dim_t)eu_count_
                     * compute::device_info_t::threads_per_eu(
                             product_, launch.GRFs);
             dim_t tiles_gpu = thread_gpu / thread_per_tg;

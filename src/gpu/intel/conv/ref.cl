@@ -154,12 +154,12 @@ __kernel void ref_convolution_fwd(
 #if WEI_SCALES_MASK == 0
     tmp *= load(tmp, wei_scales);
 #else
-    tmp *= load(tmp, wei_scales + g * OC + oc);
+    tmp *= load(tmp, wei_scales, g * OC + oc);
 #endif
 #endif
 
 #if WITH_BIAS
-    tmp += load(tmp, bias + g * OC + oc);
+    tmp += load(tmp, bias, g * OC + oc);
 #endif
 
     POST_OP_DATA_T sum_src;
@@ -194,7 +194,7 @@ __kernel void ref_convolution_fwd(
 #if DST_SCALES_MASK == 0
     tmp /= load(tmp, dst_scales);
 #else
-    tmp /= load(tmp, dst_scales + g * OC + oc);
+    tmp /= load(tmp, dst_scales, g * OC + oc);
 #endif
 #endif
 
@@ -320,7 +320,7 @@ __kernel void ref_convolution_bwd_data(__global SRC_DATA_T *diff_src,
 #endif
 
 #if WITH_BIAS
-    tmp += load(tmp, bias + g * IC + ic);
+    tmp += load(tmp, bias, g * IC + ic);
 #endif
 
     POST_OP_DATA_T sum_src;

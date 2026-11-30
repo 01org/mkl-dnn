@@ -89,7 +89,8 @@ struct brgemm_matmul_per_mn_comp_t {
         float *U = nullptr;
         float *V = nullptr;
     };
-    void prepare(const brgemm_matmul_conf_t &bgmmc, const ctx_t &ctx) const;
+    void prepare(const brgemm_matmul_conf_t &bgmmc,
+            const std::shared_ptr<const ctx_t> &ctx) const;
 
     static float *U_ptr(
             const brgemm_matmul_conf_t &bgmmc, float *U, dim_t b, dim_t m) {

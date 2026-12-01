@@ -79,11 +79,6 @@ dnn_graph_mem_t::dnn_graph_mem_t(const dnn_mem_t &mem,
         // Create graph memory with memory description from graph path.
         dnnl::memory::desc md(graph_dims_, data_type, graph_strides_);
         mem_ = dnn_mem_t(md.get(), g_eng.get(), /* prefill = */ true);
-
-        if (!has_bench_mode_modifier(mode_modifier_t::no_ref_memory)) {
-            // Fill data from reference memories.
-            fill_mem_with_data(mem, g_eng, res);
-        }
     } else {
         if (use_graph_layout) {
             // For some cases such as fake outputs and no reference memory
@@ -134,13 +129,22 @@ dnn_graph_mem_t::dnn_graph_mem_t(const dnn_mem_t &mem,
     }
 }
 
-int dnn_graph_mem_t::fill_mem_with_data(
-        const dnn_mem_t &mem, const dnnl::engine &eng, res_t *res) {
+// Fills the graph memory with data from the reference memory `mem`.
+// Returns:
+// - OK and leaves `res->state` unchanged if `mem` is empty or the data is
+//   copied successfully.
+// - OK and sets `res->state` to SKIPPED (reason: not supported) if the graph
+//   memory has non-dense strides and its size differs from the reference
+//   memory size. Callers must check `res->state` even when OK is returned.
+// - FAIL and sets `res->state` to FAILED if the data type or engine conversion
+//   reorder fails, or if the graph memory is dense but its size differs from
+//   the reference memory size.
+int dnn_graph_mem_t::fill_mem_with_data(const dnn_mem_t &mem, res_t *res) {
     // If `mem` comes empty, don't update the underlying `mem_` then.
     if (!mem) return OK;
 
-    const auto &src_eng = mem.engine();
-    const auto &dst_eng = eng.get();
+    dnnl_engine_t src_eng = mem.engine();
+    dnnl_engine_t dst_eng = mem_.engine();
 
     const auto &src_dt = mem.dt();
     const auto &dst_dt = mem_.dt();

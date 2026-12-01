@@ -237,7 +237,7 @@ inline uint4 dropout_quad_transpose(uint4 b, int l) {
     ({ \
         ulong _goff = batch_head_base + (ulong)offset_c * (ulong)k_stride \
                 + (ulong)offset_r; \
-        uint _philox = use_dropout_offset \
+        uint _philox = DROPOUT_USE_OFFSET \
                 ? philox_4x32_dropout_w_offset(_goff, seed, offset) \
                 : philox_4x32_dropout(_goff, seed); \
         (offset_r < max_r && offset_c < max_c) && (_philox > threshold); \
@@ -248,8 +248,8 @@ inline uint4 dropout_quad_transpose(uint4 b, int l) {
 */
 inline void apply_dropout_s_tile(s_tile_type *tile, uint *mask_bits,
         int tile_offset_r, int tile_offset_c, int max_r, int max_c,
-        ulong batch_head_base, int k_stride, int use_dropout_offset, long seed,
-        long offset, uint threshold, float inv_q) {
+        ulong batch_head_base, int k_stride, long seed, long offset,
+        uint threshold, float inv_q) {
 
     s_tile_type scale_tile;
 #if DROPOUT_GROUPED_SHAPE_OK(ugemm_kq_c_type_block0, ugemm_kq_c_type_block1, \
@@ -278,8 +278,8 @@ inline void apply_dropout_s_tile(s_tile_type *tile, uint *mask_bits,
  * the dropout Jacobian: dP = dP_raw * Z / q. */
 inline void apply_dropout_dP_tile(p_tile_type *tile, uint *mask_bits,
         int tile_offset_r, int tile_offset_c, int max_r, int max_c,
-        ulong batch_head_base, int k_stride, int use_dropout_offset, long seed,
-        long offset, uint threshold, float inv_q) {
+        ulong batch_head_base, int k_stride, long seed, long offset,
+        uint threshold, float inv_q) {
 #if DROPOUT_REUSE_MASK
     p_tile_type tmp = *tile;
     dropout_mask_apply(tmp, mask_bits, inv_q);
@@ -739,7 +739,6 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         const global SCALE_DATA_T *scale_ptr,
 #endif
 #if WITH_DROPOUT
-        int use_dropout_offset,
 #if DROPOUT_HOST_SCALARS
         long dropout_seed, long dropout_offset, float dropout_p,
 #else
@@ -953,7 +952,7 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #if WITH_DROPOUT
 #if !DROPOUT_HOST_SCALARS
     long dropout_seed = dropout_seed_buf[0];
-    long dropout_offset = use_dropout_offset ? dropout_offset_buf[0] : 0;
+    long dropout_offset = DROPOUT_USE_OFFSET ? dropout_offset_buf[0] : 0;
     float dropout_p = dropout_p_buf[0];
 #endif
     uint dropout_threshold = get_dropout_threshold(dropout_p);
@@ -1095,8 +1094,8 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
             /* P_dropped = P (dot) Z, used for dV GEMM */
             apply_dropout_s_tile(&S_tile, dropout_mask, k0 + sg_i0_kq,
                     q0 + sg_j0_kq, k, q, dropout_batch_head_base, k,
-                    use_dropout_offset, dropout_seed, dropout_offset,
-                    dropout_threshold, dropout_inv_q);
+                    dropout_seed, dropout_offset, dropout_threshold,
+                    dropout_inv_q);
 #endif
 
             // Store softmax for ugemm_vs B-operand
@@ -1144,9 +1143,8 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #if WITH_DROPOUT
         /* Backprop through dropout Jacobian: dP = dP_raw * Z / q. */
         apply_dropout_dP_tile(&dP_tile, dropout_mask, k0 + sg_i0_kq,
-                q0 + sg_j0_kq, k, q, dropout_batch_head_base, k,
-                use_dropout_offset, dropout_seed, dropout_offset,
-                dropout_threshold, dropout_inv_q);
+                q0 + sg_j0_kq, k, q, dropout_batch_head_base, k, dropout_seed,
+                dropout_offset, dropout_threshold, dropout_inv_q);
 #endif
 
         p_sum_tile_type D_i;

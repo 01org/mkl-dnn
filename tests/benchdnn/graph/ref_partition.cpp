@@ -189,15 +189,17 @@ int ref_partition_t::init_graph_mem(
                 res->state = FAILED;
                 return FAIL;
             }
+            const auto &ref_mem = lt_id_2_mems_.at(id);
             partition_mem_map.emplace(id,
-                    dnn_graph_mem_t(lt_id_2_mems_.at(id), lt_id_2_lt_.at(id),
+                    dnn_graph_mem_t(ref_mem, lt_id_2_lt_.at(id),
                             /*is_op_input=*/true, res));
-            if (res->state == SKIPPED) return OK;
-            if (res->state == FAILED) {
+            auto &graph_mem = partition_mem_map.at(id);
+            if (graph_mem.fill_mem_with_data(ref_mem, res) != OK) {
                 BENCHDNN_PRINT(0,
                         "Fail: cannot fill graph memory for tensor %zu\n", id);
                 return FAIL;
             }
+            if (res->state == SKIPPED) return OK;
         } else
             partition_mem_map.emplace(id,
                     dnn_graph_mem_t({}, lt_id_2_lt_.at(id),

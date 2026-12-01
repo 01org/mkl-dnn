@@ -38,3 +38,6 @@
 
 # Dropout
 --batch=harness_softmax_dropout
+
+# Regression
+--batch=harness_softmax_regression

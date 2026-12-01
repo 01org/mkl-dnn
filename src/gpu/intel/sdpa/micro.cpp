@@ -226,13 +226,21 @@ status_t micro_fwd_t::pd_t::init_conf_microkernels(
     const bool unaligned_decode_k
             = k_align < 4 && desc()->queries() == 1 && desc()->keys() > 64;
 
+    const memory_desc_wrapper val_mdw_cfg(desc()->val_md());
+    auto ldv_cfg = static_cast<int>(gemm_desc_t::get_ld(*desc()->val_md())
+            * val_mdw_cfg.data_type_size());
+    const bool unaligned_decode_v = alignment_for_md(val_mdw_cfg, ldv_cfg) < 4
+            && desc()->queries() == 1;
+
     // Rows that are not dword aligned are loaded with one scattered block
     // and one A64 address range each. Halve the keys handled per subgroup
     // (keeping the work-group tile) so that these registers fit on xe3p.
+    // The same applies to unaligned value rows in the VS gemm.
     fwd_config_t unaligned_config;
-    if (unaligned_decode_k && arch() == compute::gpu_arch_t::xe3p
-            && config->unroll_m_kq > 16 && config->unroll_m_kq % 2 == 0
-            && config->unroll_m_vs > 16 && config->unroll_m_vs % 2 == 0) {
+    if ((unaligned_decode_k || unaligned_decode_v)
+            && arch() == compute::gpu_arch_t::xe3p && config->unroll_m_kq > 16
+            && config->unroll_m_kq % 2 == 0 && config->unroll_m_vs > 16
+            && config->unroll_m_vs % 2 == 0) {
         unaligned_config = *config;
         unaligned_config.unroll_m_kq /= 2;
         unaligned_config.wg_m_kq *= 2;

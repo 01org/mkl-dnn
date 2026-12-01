@@ -1669,8 +1669,6 @@ static status_t append_dropout_args(const exec_ctx_t &ctx,
     if (is_fwd) {
         arg_list.append(CTX_OUT_STORAGE(DNNL_ARG_ATTR_DROPOUT_MASK));
     }
-    // The forward kernel gets the offset flag as a JIT constant.
-    if (!is_fwd) arg_list.append(static_cast<int>(conf.dropout_offset));
     if (conf.dropout_host_scalars) {
         int64_t scalar_seed = 0;
         int64_t scalar_offset = 0;

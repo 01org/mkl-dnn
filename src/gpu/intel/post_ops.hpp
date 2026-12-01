@@ -447,6 +447,14 @@ struct binary_t {
             b.src1_desc.dt = op.src1_desc.data_type;
 
         b.alg = op.alg;
+
+        if (b.is_ternary()) {
+            if (s.src1_desc_layout.is_inlined())
+                CHECK(relative_md_t::make(
+                        b.src2_desc, op.src2_desc, ndim_normalizer));
+            else
+                b.src2_desc.dt = op.src2_desc.data_type;
+        }
         return status::success;
     }
 
@@ -477,7 +485,10 @@ struct binary_t {
     bool operator==(const binary_t &) const = default;
 #endif
 
+    bool is_ternary() const { return alg == alg_kind::binary_select; }
+
     relative_md_t src1_desc;
+    relative_md_t src2_desc;
     alg_kind_t alg;
     uint8_t pad[4] = {};
 };

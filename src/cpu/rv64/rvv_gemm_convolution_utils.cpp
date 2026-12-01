@@ -1247,8 +1247,8 @@ status_t init_conf(conv_gemm_conf_t &jcp,
             || (is_bwd_w
                     && utils::everyone_is(
                             bf16, src_d.data_type(), dst_d.data_type()));
-    VDISPATCH_CONV_IC(!(is_bf16_conv && !platform::has_data_type_support(bf16)),
-            VERBOSE_UNSUPPORTED_DT);
+    VDISPATCH_CONV_IC(IMPLICATION(is_bf16_conv, mayiuse(zvfbfwma)),
+            VERBOSE_UNSUPPORTED_ISA);
 
     const int vlen = std::max(platform::get_vector_register_size(), 4);
     const int data_size = (is_int8_conv ? 1 : (is_bf16_conv ? 2 : 4));

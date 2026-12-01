@@ -72,20 +72,17 @@ struct jit_uni_prelu_fwd_t : public primitive_t {
             const data_type_t wdt = weights_md(0)->data_type;
 
             VDISPATCH_PRELU(is_fwd(), VERBOSE_BAD_PROPKIND);
-            // Single JIT impl; the convert ISA is chosen internally from the
-            // data type. The base vector extension is always required; f16/bf16
-            // additionally need their convert ISA (zvfh / zvfbfwma), gated by
-            // has_data_type_support below so we never emit an unavailable
-            // convert. src/dst share a dtype; weights may differ.
+            // Source and weights may use different conversion instructions.
             VDISPATCH_PRELU(mayiuse(v), VERBOSE_UNSUPPORTED_ISA);
             VDISPATCH_PRELU(
                     utils::one_of(dt, f32, f16, bf16), VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_PRELU(
                     utils::one_of(wdt, f32, f16, bf16), VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_PRELU(platform::has_data_type_support(dt),
-                    VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_PRELU(platform::has_data_type_support(wdt),
-                    VERBOSE_UNSUPPORTED_DT);
+            VDISPATCH_PRELU(IMPLICATION(dt == f16 || wdt == f16, mayiuse(zvfh)),
+                    VERBOSE_UNSUPPORTED_ISA);
+            VDISPATCH_PRELU(
+                    IMPLICATION(dt == bf16 || wdt == bf16, mayiuse(zvfbfwma)),
+                    VERBOSE_UNSUPPORTED_ISA);
             VDISPATCH_PRELU(dst_md(0)->data_type == dt, VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_PRELU(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "");
             VDISPATCH_PRELU(

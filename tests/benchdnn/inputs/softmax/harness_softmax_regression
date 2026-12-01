@@ -7,3 +7,6 @@
 --axis=3 1x4x192x256 1x4x16x32
 
 --reset --allow-enum-tags-only=0 --dir=FWD_I --stag=abcd --dtag=abcd --alg=SOFTMAX --attr-scratchpad=user --axis=3 1x1x65536x65536
+
+# Padded blocked layout with diff_src smaller than diff_dst
+--reset --dir=BWD_D --sdt=bf16 --ddt=f32 --stag=aBx4b 1x5x2

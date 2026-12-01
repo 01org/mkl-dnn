@@ -451,11 +451,11 @@ status_t ref_softmax_bwd_t::execute_backward_generic(
     const memory_desc_wrapper diff_src_d(pd()->diff_src_md());
 
     const auto is_inplace = (diff_dst == diff_src);
-    const auto has_padding = is_padding(diff_dst_d);
+    const auto has_padding = is_padding(diff_src_d);
     if (has_padding && !is_inplace) {
-        if (diff_dst_d.is_dense(true)) {
+        if (diff_src_d.is_dense(true)) {
             const auto res
-                    = std::div(static_cast<int>(diff_dst_d.size()), PAGE_4K);
+                    = std::div(static_cast<int>(diff_src_d.size()), PAGE_4K);
             if (!res.quot)
                 std::memset(diff_src, 0, res.rem);
             else

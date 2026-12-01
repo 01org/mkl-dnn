@@ -1272,6 +1272,15 @@ CopyOperand CopyPlan::bfImmediate(uint16_t bits, bool ternary)
         val.stride = 0;
         val.type = DataType::f;
         return val;
+    } else if (hw >= HW::Xe3p) {
+        // No mixed-mode bf/f on Xe3p: use a shared bf scalar (high word of the f constant)
+        //   instead of materializing the immediate per instruction.
+        auto kind = CopyResource::makeConstant32(uint32_t(bits) << 16);
+        auto val = getResource(kind);
+        val.stride = 0;
+        val.type = DataType::bf;
+        val.offset = val.offset * 2 + 1;
+        return val;
     } else {
         auto imm = Immediate::ud(uint32_t(bits) << 16);
         imm.setType(DataType::f);

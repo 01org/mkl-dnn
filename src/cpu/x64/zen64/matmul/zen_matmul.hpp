@@ -65,13 +65,19 @@ struct zen_matmul_t : public primitive_t {
             return post_ops_fallback_;
         }
 
+        // Prepacked weights the Zen kernel cannot run: the descriptor is
+        // kept, and creating the primitive fails.
+        bool no_kernel() const { return no_kernel_; }
+
     private:
+        status_t init_zen(const engine_t *engine);
         status_t init_post_ops(const engine_t *engine, bool wei_already_packed);
         bool pp_kernel_ok(const post_ops_t &post_ops) const;
 
         // The suffix shows in verbose output that post-ops run after the Zen
         // kernel and how.
         const char *impl_name() const {
+            if (no_kernel_) return "zen:matmul:f32|bf16|f16:amd:unsupported";
             if (use_pp_kernel_) return "zen:matmul:f32|bf16|f16:amd+pp_kernel";
             if (!post_ops_fallback_.empty())
                 return "zen:matmul:f32|bf16|f16:amd+post_ops_fallback";
@@ -83,6 +89,7 @@ struct zen_matmul_t : public primitive_t {
         bool use_pp_kernel_ = false;
         primitive_attr_t pp_attr_;
         zen::post_ops_fallback_t post_ops_fallback_;
+        bool no_kernel_ = false;
     };
 
     zen_matmul_t(const pd_t *apd) : primitive_t(apd) {}

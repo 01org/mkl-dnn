@@ -91,3 +91,54 @@
 # AMX relaxed accumulation used the bf16/f16 dst as the K-chunk C buffer for int8 too, which gave wrong results.
 --reset --impl=brg --dt=s8:u4:f16 --attr-acc-mode=relaxed 64x4096:4096x64_n"int8_relaxed_acc_mode"
 --reset --impl=brg --dt=u8:u8:bf16 --attr-acc-mode=any --attr-scales=wei:per_ocic:f32:128x1 64x4096:4096x64_n"int8_any_acc_mode"
+
+# Zen lowp: later/non-unit sums and a sum zero point. --impl pins
+# zen:matmul:lowp:amd; skipped when that implementation is absent.
+--reset --impl=zen:matmul:lowp --dt=u8:s8:u8 --stag=ab --wtag=ab --dtag=ab --attr-scales=src:common:0.25+wei:common:0.5+dst:common:4 --attr-post-ops=relu+sum:0.5:2 16x32:32x16_n"zen_lowp_relu_sum_scale_zp"
+--reset --impl=zen:matmul:lowp --dt=u8:s8:f32 --stag=ab --wtag=ab --dtag=ab --attr-scales=src:common:0.25+wei:common:0.5+dst:common:4 --attr-post-ops=relu+sum:0.5 16x32:32x16_n"zen_lowp_f32_later_sum"
+--reset --impl=zen:matmul:lowp --dt=u8:s8:bf16 --stag=ab --wtag=ab --dtag=ab --attr-scales=src:common:0.25+wei:common:0.5+dst:common:4 --attr-post-ops=sum:0.5 16x32:32x16_n"zen_lowp_bf16_sum_scale"
+
+# Zen: leaky relu and clip map to Zen's leaky_relu and clip post-ops.
+--reset --impl=zen:matmul:lowp --dt=u8:s8:u8 --stag=ab --wtag=ab --dtag=ab --attr-scales=src:common:0.25+wei:common:0.5+dst:common:4 --attr-post-ops=relu:0.25+clip:-2:3 16x32:32x16_n"zen_lowp_leaky_relu_clip"
+--reset --impl=zen:matmul:lowp --dt=u8:s8:f32 --stag=ab --wtag=ab --dtag=ab --attr-scales=src:common:0.25+wei:common:0.5 --attr-post-ops=clip_v2:-1:1 16x32:32x16_n"zen_lowp_clip_v2"
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32 --stag=ab --wtag=ab --dtag=ab --attr-post-ops=relu:0.25+clip:-0.5:0.5 16x32:32x16_n"zen_f32_leaky_relu_clip"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:bf16 --stag=ab --wtag=ab --dtag=ab --attr-post-ops=relu:0.25+clip_v2:-1:1 16x32:32x16_n"zen_bf16_leaky_relu_clip_v2"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:f32 --stag=abc --wtag=abc --dtag=abc --attr-post-ops=sum:0.5+relu:0.25+clip:-1:1 2x16x32:2x32x16_n"zen_bf16_bmm_sum_leaky_relu_clip"
+
+# Zen over ZenDNN's default prepack, its native BRGEMM's (--wtag=any).
+--reset --impl=zen:matmul:lowp --dt=u8:s8:u8 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc+dst:common:4 --attr-zero-points=src:common:3+dst:common:2 --attr-post-ops=hardswish:0.16666667:0.5 16x32:32x16_n"zen_lowp_native_hardswish"
+--reset --impl=zen:matmul:lowp --dt=u8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:3 --attr-post-ops=clip:0:inf 16x32:32x16_n"zen_lowp_native_clip_inf"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:-5 33x130:130x257_n"zen_lowp_native_s8_src_zp"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:s8 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc+dst:common:4 --attr-zero-points=src:common:-5+dst:common:-3 --attr-post-ops=sum:0.5:-3+relu 33x130:130x257_n"zen_lowp_native_s8_dst_zp_sum"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:bf16 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc 1x4096:4096x4096_n"zen_lowp_native_one_row_per_oc"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:f16 --stag=ab --wtag=any --dtag=ab --bia-dt=f16 --bia_mask=2 --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:-5 16x32:32x16_n"zen_lowp_native_f16_dst_bias"
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32 --stag=ab --wtag=any --dtag=ab --attr-post-ops=relu:0.25+clip:0:inf 33x130:130x257_n"zen_f32_native_prepack"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:bf16 --stag=ab --wtag=any --dtag=ab --attr-post-ops=sum:0.5+relu 33x130:130x257_n"zen_bf16_native_prepack"
+# hardswish, hardsigmoid and binary sub and div fused on the same prepack.
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32 --stag=ab --wtag=any --dtag=ab --attr-post-ops=hardswish:0.16666667:0.5 33x130:130x257_n"zen_f32_native_hardswish"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:bf16 --stag=ab --wtag=any --dtag=ab --attr-post-ops=hardsigmoid:0.16666667:0.5 33x130:130x257_n"zen_bf16_native_hardsigmoid"
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32 --stag=ab --wtag=any --dtag=ab --attr-post-ops=sub:f32:3+relu 33x130:130x257_n"zen_f32_native_binary_sub"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:f32 --stag=ab --wtag=any --dtag=ab --attr-post-ops=div:f32:per_oc 33x130:130x257_n"zen_bf16_native_binary_div"
+--reset --impl=zen:matmul:lowp --dt=u8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:3 --attr-post-ops=hardsigmoid:0.16666667:0.5 16x32:32x16_n"zen_lowp_native_hardsigmoid"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:-5 --attr-post-ops=sub:f32:3+relu 33x130:130x257_n"zen_lowp_native_binary_sub"
+# elu, square, abs, sqrt, exp, log and mish fused on the same prepack.
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32 --stag=ab --wtag=any --dtag=ab --attr-post-ops=elu:0.5,square,abs,exp,mish,abs+sqrt,abs+log 33x130:130x257_n"zen_f32_native_eltwise"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:bf16 --stag=ab --wtag=any --dtag=ab --attr-post-ops=elu:0.5,mish,relu+square 33x130:130x257_n"zen_bf16_native_eltwise"
+--reset --impl=zen:matmul:lowp --dt=u8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:3 --attr-post-ops=elu:0.5,square,abs,mish 16x32:32x16_n"zen_lowp_native_eltwise"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:s8 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc+dst:common:4 --attr-zero-points=src:common:-5+dst:common:-3 --attr-post-ops=elu:0.5,abs 33x130:130x257_n"zen_lowp_native_eltwise_s8"
+# The same post-ops fused on plain and on batched weights (f32 / bf16).
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32,bf16:bf16:bf16 --stag=ab --wtag=ab,ba --dtag=ab --attr-post-ops=hardswish:0.16666667:0.5,hardsigmoid:0.16666667:0.5,elu:0.5,mish,abs+sqrt,sub:f32:3+relu,div:f32:per_oc 33x130:130x257_n"zen_fp_plain_post_ops"
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32,bf16:bf16:f32 --stag=abc --wtag=abc,acb,any --dtag=abc --attr-post-ops=hardswish:0.16666667:0.5,elu:0.5,square,sub:f32:7 3x33x130:3x130x257_n"zen_fp_bmm_post_ops"
+# A common source scale of an f32 / bf16 matmul is GEMM's alpha.
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32 --stag=ab --wtag=any --dtag=ab --bia-dt=f32 --bia_mask=2 --attr-scales=src:common:0.5 --attr-post-ops=sum:0.25+relu 33x130:130x257_n"zen_f32_native_src_scale"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:bf16 --stag=ab --wtag=ab --dtag=ab --attr-scales=src:common:1.5 16x32:32x16_n"zen_bf16_src_scale"
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32 --stag=abc --wtag=abc --dtag=abc --bia-dt=f32 --bia_mask=4 --attr-scales=src:common:2 2x16x32:2x32x16_n"zen_f32_bmm_src_scale"
+# Batched (3D) weights take ZenDNN's default prepack too.
+--reset --impl=zen:matmul:f32 --dt=f32:f32:f32 --stag=abc --wtag=any --dtag=abc --bia-dt=f32 --bia_mask=4 --attr-post-ops=relu 3x33x130:3x130x257_n"zen_f32_native_bmm_prepack"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:bf16 --stag=abc --wtag=any --dtag=abc --attr-post-ops=sum:0.5+relu:0.25 3x33x130:3x130x257_n"zen_bf16_native_bmm_prepack"
+--reset --impl=zen:matmul:f32 --dt=bf16:bf16:f32 --stag=abc --wtag=any --dtag=abc 5x17x64:1x64x64_n"zen_bf16_native_bmm_broadcast_prepack"
+--reset --impl=zen:matmul:lowp --dt=u8:s8:f32 --stag=abc --wtag=any --dtag=abc --attr-scales=src:common:0.25+wei:common:0.5 --attr-zero-points=src:common:3 3x33x130:3x130x257_n"zen_lowp_native_bmm_prepack"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:f32 --stag=abc --wtag=any --dtag=abc --attr-scales=src:common:0.25+wei:common:0.5 3x33x130:3x130x257_n"zen_lowp_native_bmm_prepack_s8"
+# An s8 weight of K past 65793, where byte values can overflow int32 sums.
+--reset --impl=zen:matmul:lowp --dt=u8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:3 2x65800:65800x24_n"zen_lowp_native_long_k"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc 1x65797:65797x40_n"zen_lowp_native_long_k_s8"

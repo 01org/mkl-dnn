@@ -18,6 +18,7 @@
 #include "cpu/x64/zen64/matmul/zen_matmul.hpp"
 
 #include <assert.h>
+#include <cmath>
 #include <limits>
 
 #include "common/dnnl_thread.hpp"
@@ -141,30 +142,47 @@ bool zen_binary_src1_ok(
     return true;
 }
 
-// Whether the Zen backend can fuse post-op `idx`: sum, eltwise (relu,
-// gelu_tanh, gelu_erf, tanh, sigmoid/logistic, swish) or binary (add, mul).
-// Binary src1 descriptors must already be resolved.
+// Whether the Zen backend can fuse post-op `idx`: sum, eltwise (relu, leaky
+// relu, gelu_tanh, gelu_erf, tanh, sigmoid/logistic, swish, clip, hardswish,
+// hardsigmoid, elu, square, abs, sqrt, exp, log, mish) or binary (add, mul,
+// sub, div). Binary src1 descriptors must already be resolved.
 bool zen_fuses_post_op(
         const post_ops_t &po, int idx, const memory_desc_t &dst_md) {
     using namespace alg_kind;
+    using pot = zendnnl::ops::post_op_type_t;
     const auto &e = po.entry_[idx];
     if (e.is_sum(/*require_scale_one=*/false, /*require_zp_zero=*/true)) {
-        // Sum maps to plain beta accumulation, which Zen applies before any
-        // other post-op and which reads the destination in its native dtype:
-        // it must be the first entry with a default or matching sum.dt.
-        return idx == 0
-                && utils::one_of(e.sum.dt, data_type::undef, dst_md.data_type);
+        // A leading sum maps to beta, a later one to Zen's sum post-op (one
+        // per call). Both read dst in its own data type and need a finite
+        // scale.
+        if (!std::isfinite(e.sum.scale)
+                || !utils::one_of(e.sum.dt, data_type::undef, dst_md.data_type))
+            return false;
+        return idx == 0 || po.find(primitive_kind::sum, 1, idx) == -1;
     }
     if (e.is_eltwise()) {
-        if (e.eltwise.scale != 1.f) return false;
-        // Zen maps eltwise_relu to a plain ReLU (slope 0); it cannot honor a
-        // leaky-relu negative slope.
-        if (e.eltwise.alg == eltwise_relu) return e.eltwise.alpha == 0.f;
-        return utils::one_of(e.eltwise.alg, eltwise_gelu_tanh, eltwise_gelu_erf,
+        const auto &elt = e.eltwise;
+        if (elt.scale != 1.f) return false;
+        // A nonzero relu slope maps to Zen's leaky relu.
+        if (elt.alg == eltwise_relu) return std::isfinite(elt.alpha);
+        // ZenDNN rejects a NaN clip bound, and an infinite one unless its
+        // native BRGEMM runs the call.
+        if (utils::one_of(elt.alg, eltwise_clip, eltwise_clip_v2))
+            return zen::zen_clips_at_infinity()
+                    ? !std::isnan(elt.alpha) && !std::isnan(elt.beta)
+                    : std::isfinite(elt.alpha) && std::isfinite(elt.beta);
+        if (utils::one_of(elt.alg, eltwise_hardswish, eltwise_hardsigmoid))
+            return std::isfinite(elt.alpha) && std::isfinite(elt.beta);
+        if (zen::zen_native_eltwise_post_op<pot>(elt.alg) != pot::none)
+            return IMPLICATION(
+                    elt.alg == eltwise_elu, std::isfinite(elt.alpha));
+        return utils::one_of(elt.alg, eltwise_gelu_tanh, eltwise_gelu_erf,
                 eltwise_tanh, eltwise_logistic, eltwise_swish);
     }
     if (e.is_binary()) {
-        if (!utils::one_of(e.binary.alg, binary_add, binary_mul)) return false;
+        if (!utils::one_of(e.binary.alg, binary_add, binary_mul, binary_sub,
+                    binary_div))
+            return false;
         const auto src1_dt = e.binary.src1_desc.data_type;
         if (!utils::one_of(src1_dt, f32, bf16, f16)) return false;
         // F16 binary operands require AVX512-FP16 (Zen5+); without it the
@@ -180,6 +198,28 @@ bool zen_fuses_post_op(
 #endif
 
 status_t zen_matmul_t::pd_t::init(const engine_t *engine) {
+    if (!zen::is_zen_packed(*weights_md(0))) return init_zen(engine);
+
+    // Grouped zen_packed weights belong to the grouped Zen matmuls.
+    VDISPATCH_MATMUL(is_dense_format_kind(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
+
+    // Integer zen_packed weights belong to zen_lowp_matmul_t.
+    VDISPATCH_MATMUL(utils::one_of(weights_md(0)->data_type, f32, bf16, f16),
+            VERBOSE_UNSUPPORTED_DT_CFG);
+
+    // No other implementation reads zen_packed weights: a problem the Zen
+    // kernel cannot execute keeps the descriptor and fails at primitive
+    // creation. The check runs on a copy, as a failed check caches the
+    // verbose info of its pd.
+    if (pd_t(*this).init_zen(engine) == status::success)
+        return init_zen(engine);
+    (void)set_default_formats();
+    (void)attr_.set_default_formats(dst_md(0));
+    no_kernel_ = true;
+    return status::success;
+}
+
+status_t zen_matmul_t::pd_t::init_zen(const engine_t *engine) {
     using smask_t = primitive_attr_t::skip_mask_t;
 
 #if !DNNL_X64_USE_ZEN
@@ -299,12 +339,14 @@ status_t zen_matmul_t::pd_t::init(const engine_t *engine) {
     // For f32/bf16/f16: with prepacked weights, supported post-op chains
     // (sum, eltwise, binary including in-place, prelu) are accepted;
     // init_post_ops() splits them between the Zen kernel, pp_kernel_t and
-    // post_ops_fallback_t. fpmath_mode, scales and zero-points must be
-    // default. accumulation_mode is validated explicitly above (f16 configs
-    // require acc-mode f16 or any).
+    // post_ops_fallback_t. fpmath_mode and zero-points must be default, and
+    // so must every scale but a common source scale (below).
+    // accumulation_mode is validated explicitly above (f16 configs require
+    // acc-mode f16 or any).
     VDISPATCH_MATMUL(
             attr()->has_default_values(smask_t::post_ops_inplace
-                            | smask_t::sum_dt | smask_t::accumulation_mode,
+                            | smask_t::sum_dt | smask_t::accumulation_mode
+                            | smask_t::scales,
                     dst_dt),
             VERBOSE_UNSUPPORTED_ATTR);
 
@@ -314,8 +356,16 @@ status_t zen_matmul_t::pd_t::init(const engine_t *engine) {
             VERBOSE_UNSUPPORTED_POSTOP);
 
     // ---- Scales / zero-points validation ----
-    // f32/bf16/f16 path does not support scales or zero-points.
-    VDISPATCH_MATMUL(attr()->scales_.has_default_values(),
+    // The f32/bf16/f16 path takes one scale, a common f32 source scale
+    // (GEMM's alpha, as addmm / baddbmm pass it), and no zero-points.
+    const auto &scales = attr()->scales_;
+    VDISPATCH_MATMUL(scales.has_default_values(DNNL_ARG_WEIGHTS)
+                    && scales.has_default_values(DNNL_ARG_DST)
+                    && (scales.has_default_values(DNNL_ARG_SRC)
+                            || (scales.get_mask(DNNL_ARG_SRC) == 0
+                                    && scales.get_data_type(DNNL_ARG_SRC) == f32
+                                    && scales.get(DNNL_ARG_SRC)
+                                               .has_default_groups())),
             VERBOSE_UNSUPPORTED_SCALES_CFG);
     VDISPATCH_MATMUL(attr()->zero_points_.has_default_values(),
             VERBOSE_UNSUPPORTED_ZP_CFG);
@@ -338,6 +388,11 @@ status_t zen_matmul_t::pd_t::init(const engine_t *engine) {
     // the plain-weights paths below (GEMM-format check, matmul_helper_t::ldb)
     // must be skipped since the descriptor has no blocking_desc.
     const bool wei_already_packed = zen::is_zen_packed(*weights_md(0));
+    // Weights are prepacked, and read packed, only where ZenDNN's default
+    // prepack is its native BRGEMM's.
+    VDISPATCH_MATMUL(!(wei_format_any || wei_already_packed)
+                    || zen::zen_default_prepack_is_native(wei_dt, K(), N()),
+            VERBOSE_UNSUPPORTED_TAG_S, "weights");
 
     // Resolve format_any memory descriptors to concrete (dense) formats first.
     // For the prepack path this gives the weights a plain blocked layout
@@ -499,14 +554,16 @@ status_t zen_matmul_t::pd_t::init_post_ops(
 
     // The kernel writes a dense f32 accumulator instead of dst when dst is
     // bf16/f16, so dst is rounded once, or when a remaining entry reads the
-    // original dst (sum, in-place binary). Zen's sum (beta) would then read
-    // the accumulator instead of dst, so a leading sum leaves the prefix.
+    // original dst (sum, in-place binary). Zen's sums (beta and its sum
+    // post-op) would then read the accumulator instead of dst, so the prefix
+    // ends before its first sum.
     bool reads_dst = false;
     for (int i = zen_post_ops_len_; i < po.len(); i++)
         reads_dst = reads_dst || po.entry_[i].is_sum(false, false)
                 || po.entry_[i].is_inplace_binary();
     use_acc_ = dst_md(0)->data_type != data_type::f32 || reads_dst;
-    if (use_acc_ && po.contain(primitive_kind::sum, 0)) zen_post_ops_len_ = 0;
+    const int first_sum = po.find(primitive_kind::sum, 0, zen_post_ops_len_);
+    if (use_acc_ && first_sum != -1) zen_post_ops_len_ = first_sum;
 
     auto scratchpad = scratchpad_registry().registrar();
     memory_desc_t acc_md;
@@ -580,6 +637,12 @@ bool zen_matmul_t::pd_t::pp_kernel_ok(const post_ops_t &post_ops) const {
 status_t zen_matmul_t::init(engine_t *engine) {
     MAYBE_UNUSED(engine);
 #if DNNL_X64_USE_ZEN
+    if (pd()->no_kernel()) {
+        VERROR(primitive, matmul, "%s,%s", pd()->info(engine),
+                zen::zen_no_kernel_msg());
+        return status::unimplemented;
+    }
+
     // Build Zen matmul_post_op chain from the fused prefix of the oneDNN
     // post-ops. Static parts (type, alpha, beta, dtype, dims) are set here;
     // only binary buffer pointers are patched at execute() time.
@@ -600,16 +663,27 @@ status_t zen_matmul_t::init(engine_t *engine) {
 
     for (int i = 0; i < zen_po_len; i++) {
         const auto &entry = po.entry_[i];
-        if (entry.is_sum(/*require_scale_one=*/false,
-                    /*require_zp_zero=*/true)) {
-            // Sum maps to Zen beta (C = alpha*A*B + beta*C).
+        if (i == 0
+                && entry.is_sum(/*require_scale_one=*/false,
+                        /*require_zp_zero=*/true)) {
+            // A leading sum maps to Zen beta (C = alpha*A*B + beta*C).
             beta_ = entry.sum.scale;
             continue; // not a Zen post-op entry
         }
         matmul_post_op lpo {};
-        if (entry.is_eltwise()) {
+        if (entry.is_sum(/*require_scale_one=*/false,
+                    /*require_zp_zero=*/true)) {
+            // Zen's sum post-op reads dst itself and takes no buffer.
+            lpo.po_type = pot::sum;
+            lpo.alpha = entry.sum.scale;
+        } else if (entry.is_eltwise()) {
             switch (entry.eltwise.alg) {
-                case alg_kind::eltwise_relu: lpo.po_type = pot::relu; break;
+                case alg_kind::eltwise_relu:
+                    lpo.po_type = entry.eltwise.alpha == 0.f ? pot::relu
+                                                             : pot::leaky_relu;
+                    break;
+                case alg_kind::eltwise_clip:
+                case alg_kind::eltwise_clip_v2: lpo.po_type = pot::clip; break;
                 case alg_kind::eltwise_gelu_tanh:
                     lpo.po_type = pot::gelu_tanh;
                     break;
@@ -621,14 +695,28 @@ status_t zen_matmul_t::init(engine_t *engine) {
                     lpo.po_type = pot::sigmoid;
                     break;
                 case alg_kind::eltwise_swish: lpo.po_type = pot::swish; break;
+                case alg_kind::eltwise_hardswish:
+                    lpo.po_type = pot::hardswish;
+                    break;
+                case alg_kind::eltwise_hardsigmoid:
+                    lpo.po_type = pot::hardsigmoid;
+                    break;
+                case alg_kind::eltwise_elu:
+                case alg_kind::eltwise_square:
+                case alg_kind::eltwise_abs:
+                case alg_kind::eltwise_sqrt:
+                case alg_kind::eltwise_exp:
+                case alg_kind::eltwise_log:
+                case alg_kind::eltwise_mish:
+                    lpo.po_type = zen::zen_native_eltwise_post_op<pot>(
+                            entry.eltwise.alg);
+                    break;
                 default: return status::runtime_error;
             }
             lpo.alpha = entry.eltwise.alpha;
             lpo.beta = entry.eltwise.beta;
         } else if (entry.is_binary()) {
-            lpo.po_type = (entry.binary.alg == alg_kind::binary_add)
-                    ? pot::binary_add
-                    : pot::binary_mul;
+            lpo.po_type = zen::zen_binary_post_op<pot>(entry.binary.alg);
             switch (entry.binary.src1_desc.data_type) {
                 case f32: lpo.dtype = zd::f32; break;
                 case bf16: lpo.dtype = zd::bf16; break;
@@ -679,8 +767,8 @@ status_t zen_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
         int Batch_A, int Batch_B, size_t batch_stride_src,
         size_t batch_stride_wei, size_t batch_stride_dst,
         const std::vector<matmul_post_op> &cached_postops,
-        const std::vector<int> &cached_postop_po_indices, float cached_beta,
-        const exec_ctx_t &ctx) {
+        const std::vector<int> &cached_postop_po_indices, float alpha,
+        float cached_beta, const exec_ctx_t &ctx) {
     using zd = zendnnl::common::data_type_t;
 
     // Batch_A/Batch_B default to 1 (single GEMM) for the non-batched path.
@@ -710,7 +798,6 @@ status_t zen_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
     const char layout = 'r'; // row-major
     const bool trans_a = (transA != 'N');
     const bool trans_b = (transB != 'N');
-    const float alpha = 1.f;
     const bool is_weights_const = (mem_format_b == 'r');
 
     // Copy pre-built post-ops and patch binary buffer pointers (only
@@ -718,8 +805,7 @@ status_t zen_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
     params.postop_ = cached_postops;
     for (size_t j = 0; j < params.postop_.size(); j++) {
         auto &lpo = params.postop_[j];
-        if (lpo.po_type == zendnnl::ops::post_op_type_t::binary_add
-                || lpo.po_type == zendnnl::ops::post_op_type_t::binary_mul) {
+        if (zen::zen_is_binary_post_op(lpo.po_type)) {
             lpo.buff = const_cast<void *>(CTX_IN_MEM(const void *,
                     DNNL_ARG_ATTR_MULTIPLE_POST_OP(cached_postop_po_indices[j])
                             | DNNL_ARG_SRC_1));
@@ -858,13 +944,23 @@ status_t zen_matmul_t::execute_body(const exec_ctx_t &ctx) const {
             ? static_cast<size_t>(M * N)
             : batch_stride_dst;
 
+    // A common source scale is GEMM's alpha.
+    float alpha = 1.f;
+    if (!pd()->attr()->scales_.has_default_values(DNNL_ARG_SRC)) {
+        const float *src_scale = CTX_IN_MEM(
+                const float *, DNNL_ARG_ATTR_SCALES | DNNL_ARG_SRC);
+        if (src_scale == nullptr) return status::invalid_arguments;
+        alpha = *src_scale;
+    }
+
     // Dispatch to Zen with per-tensor data types and layout info.
     // Post-ops were pre-built at primitive init(); only binary buffer
     // pointers are patched here from the execution context.
     CHECK(zen_matmul_direct(src_dt, wei_dt, use_acc ? f32 : dst_dt, bia_dt, A,
             B, C, bias, M, N, K, lda, ldb, kernel_ldc, transA, transB,
             mem_format_b, Batch_A, Batch_B, batch_stride_src, batch_stride_wei,
-            kernel_batch_stride_dst, zen_postop_, postop_indices_, beta_, ctx));
+            kernel_batch_stride_dst, zen_postop_, postop_indices_, alpha, beta_,
+            ctx));
 
     if (pp_kernel_) {
         // Binary operands of the remaining post-ops keep their original

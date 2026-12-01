@@ -1469,6 +1469,8 @@ status_t micro_bwd_params_t::get_kernel_ctx(
     kernel_ctx.define_int("DROPOUT_K_ALIGNED", dropout_k_aligned);
     kernel_ctx.define_int("DROPOUT_PER_ELEMENT",
             gpu_utils::dev_getenv("SDPA_DROPOUT_PER_ELEMENT", false));
+    kernel_ctx.define_int("DROPOUT_BWD_FUSED",
+            gpu_utils::dev_getenv("SDPA_DROPOUT_BWD_FUSED", true));
     kernel_ctx.define_int("DROPOUT_HOST_SCALARS", dropout_host_scalars);
 
     // Preserve the Xe-HPG dropout scale-mask workaround.

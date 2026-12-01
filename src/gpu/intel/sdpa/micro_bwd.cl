@@ -103,6 +103,26 @@ DECLARE_2D_TILE_ATOMIC_OPS(ktq_tile_type, float, SUBGROUP_SIZE,
     (!DROPOUT_PER_ELEMENT && SUBGROUP_SIZE == 16 && (((br) * (nbr)) % 16) == 0 \
             && (((bc) * (nbc)) & 3) == 0)
 
+/* Fused dropout: dropped S entries are zeroed in place and 1/q is applied
+   once to dV and to dS instead of per element. Not on Xe-HPG, which keeps the
+   volatile scale tile. SDPA_DROPOUT_BWD_FUSED=0 turns it off. */
+#define DROPOUT_FUSED \
+    (DROPOUT_BWD_FUSED && !DROPOUT_VOLATILE_SCALE_WORKAROUND \
+            && DROPOUT_GROUPED_SHAPE_OK(ugemm_kq_c_type_block0, \
+                    ugemm_kq_c_type_block1, ugemm_kq_c_type_nblock0, \
+                    ugemm_kq_c_type_nblock1))
+
+#if DROPOUT_FUSED
+#define dropout_fill_set(t, i0, j, br, bc, nbr, ph, orow, ocol) \
+    tile_access(t, i0, j, SUBGROUP_SIZE, br, bc, nbr) = ((ph) > threshold) \
+            ? tile_access(t, i0, j, SUBGROUP_SIZE, br, bc, nbr) \
+            : 0.f
+#else
+#define dropout_fill_set(t, i0, j, br, bc, nbr, ph, orow, ocol) \
+    tile_access(t, i0, j, SUBGROUP_SIZE, br, bc, nbr) \
+            = dropout_keep(ph, orow, ocol)
+#endif
+
 /* Dropout values of the four consecutive indices idx & ~3 .. +3, as in
    philox_4x32_dropout_w_offset() and philox_4x32_dropout(). */
 inline uint4 dropout_vec4(ulong idx, long offset, uint16 key0, uint4 key1) {
@@ -179,10 +199,8 @@ inline uint4 dropout_shuffle_down4(uint4 cur, uint4 next, uint d) {
                             : _m == 1       ? _ro \
                             : _m == 2       ? _kq \
                                             : _rq; \
-                    tile_access( \
-                            scale, i0, j0 + jj, SUBGROUP_SIZE, br, bc, nbr) \
-                            = dropout_keep(_v, tile_offset_r + i0 + _l, \
-                                    tile_offset_c + j0 + jj); \
+                    dropout_fill_set(scale, i0, j0 + jj, br, bc, nbr, _v, \
+                            tile_offset_r + i0 + _l, tile_offset_c + j0 + jj); \
                 } \
             } \
         } \
@@ -241,10 +259,8 @@ inline uint4 dropout_shuffle_down4(uint4 cur, uint4 next, uint d) {
                             : _m == 1       ? _ro \
                             : _m == 2       ? _kq \
                                             : _rq; \
-                    tile_access( \
-                            scale, i0, j0 + jj, SUBGROUP_SIZE, br, bc, nbr) \
-                            = dropout_keep(_v, tile_offset_r + i0 + _l, \
-                                    tile_offset_c + j0 + jj); \
+                    dropout_fill_set(scale, i0, j0 + jj, br, bc, nbr, _v, \
+                            tile_offset_r + i0 + _l, tile_offset_c + j0 + jj); \
                 } \
             } \
         } \
@@ -268,6 +284,13 @@ inline void apply_dropout_s_tile(s_tile_type *tile, uint *mask_bits,
         int tile_offset_r, int tile_offset_c, int max_r, int max_c,
         ulong batch_head_base, int k_stride, int use_dropout_offset, long seed,
         long offset, uint threshold, float inv_q) {
+#if DROPOUT_FUSED
+    /* Zero the dropped entries; 1/q is applied to dV and dS later. */
+    s_tile_type s_tile = *tile;
+    DROPOUT_FILL_GROUPED(s_tile, ugemm_kq_c_type_block0, ugemm_kq_c_type_block1,
+            ugemm_kq_c_type_nblock0, ugemm_kq_c_type_nblock1);
+    *tile = s_tile;
+#else
 
 #if DROPOUT_VOLATILE_SCALE_WORKAROUND
     volatile s_tile_type scale_tile;
@@ -294,8 +317,10 @@ inline void apply_dropout_s_tile(s_tile_type *tile, uint *mask_bits,
     s_tile_type tmp = *tile;
     tile_binary(tmp, scale_tile, dropout_mul);
     *tile = tmp;
+#endif
 }
 
+#if !DROPOUT_FUSED
 /* Apply inverted dropout in-place to a dP tile (p_tile_type = ugemm_vtdA_c_type).
  * the dropout Jacobian: dP = dP_raw * Z / q. */
 inline void apply_dropout_dP_tile(p_tile_type *tile, uint *mask_bits,
@@ -333,11 +358,12 @@ inline void apply_dropout_dP_tile(p_tile_type *tile, uint *mask_bits,
     *tile = tmp;
 #endif
 }
+#endif
 
 #undef dropout_mul
+#undef dropout_fill_set
 #undef dropout_predicate
 #undef dropout_keep
-#undef DROPOUT_GROUPED_SHAPE_OK
 #undef DROPOUT_FILL_GROUPED
 #undef DROPOUT_FILL_PROLOGUE
 #undef DROPOUT_REUSE_MASK
@@ -1168,7 +1194,7 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         p_tile_type dP_tile;
 #endif
 
-#if WITH_DROPOUT
+#if WITH_DROPOUT && !DROPOUT_FUSED
         /* Backprop through dropout Jacobian: dP = dP_raw * Z / q. */
         apply_dropout_dP_tile(&dP_tile, dropout_mask, k0 + sg_i0_kq,
                 q0 + sg_j0_kq, k, q, dropout_batch_head_base, k,
@@ -1179,6 +1205,27 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         p_sum_tile_type D_i;
         tile_fill(D_i, 0.0f);
         tile_load(&D_i, Di, q0end, 1, q0end, q0 + sg_j0_kq, 0);
+#if WITH_DROPOUT && DROPOUT_FUSED
+        /* dS = scale * (P Z dP_raw / q - P D_i), S_tile holds P Z. */
+        {
+            p_tile_type S2_tile, Sz_tile;
+            tile_copy_reblock(S_stash, &S2_tile);
+            tile_copy_reblock(S_tile, &Sz_tile);
+            intel_work_group_barrier_arrive(CLK_LOCAL_MEM_FENCE);
+
+#define dropout_scale_d(x) ((x) * scale)
+            tile_elementwise(D_i, dropout_scale_d);
+#undef dropout_scale_d
+            tile_hbroadcast_mul(&S2_tile, D_i);
+            const float ds_scale = scale * dropout_inv_q;
+#define dropout_ds(x, y) ((x) * (y) * ds_scale)
+            tile_binary(dP_tile, Sz_tile, dropout_ds);
+#undef dropout_ds
+#define dropout_sub(x, y) ((x) - (y))
+            tile_binary(dP_tile, S2_tile, dropout_sub);
+#undef dropout_sub
+        }
+#else
         tile_hbroadcast_sub(&dP_tile,
                 D_i); // needs output to be transposed from vtdA layout.C = N
 
@@ -1190,6 +1237,7 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #define binary_mul_scale(x, y) ((x) * (y) * scale)
             tile_binary(dP_tile, S2_tile, binary_mul_scale);
         }
+#endif
 
         if (remainder_k) {
 #define gte_k(offset_k, offset_q) (offset_k >= k)
@@ -1301,6 +1349,12 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
     barrier(CLK_LOCAL_MEM_FENCE);
 
     if (sg_ij < sg_per_wg_BcD) {
+#if WITH_DROPOUT && DROPOUT_FUSED
+        /* S was zeroed without the 1/q factor. */
+#define dropout_scale_dv(x) ((x) * dropout_inv_q)
+        tile_elementwise(dV_acc, dropout_scale_dv);
+#undef dropout_scale_dv
+#endif
         tile_store_dV(&dV_acc, dV, d, k, lddv, sg_i0_vs, wg_i0 + sg_j0_vs,
                 remainder_k);
     }

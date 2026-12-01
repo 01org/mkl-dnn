@@ -163,9 +163,6 @@ int dnn_graph_mem_t::fill_mem_with_data(const dnn_mem_t &mem, res_t *res) {
     if (src_mem.size() != mem_.size()) {
         // TODO: add support for non-dense memory filling.
         if (!mem_.is_dense()) {
-            BENCHDNN_PRINT(2, "%s",
-                    "[SKIP]: Filling graph memory with non-dense "
-                    "strides is not supported yet.\n");
             res->state = SKIPPED;
             res->reason = reason_t::skip_not_supported;
             return OK;

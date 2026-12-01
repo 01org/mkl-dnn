@@ -199,7 +199,13 @@ int ref_partition_t::init_graph_mem(
                         "Fail: cannot fill graph memory for tensor %zu\n", id);
                 return FAIL;
             }
-            if (res->state == SKIPPED) return OK;
+            if (res->state == SKIPPED) {
+                BENCHDNN_PRINT(2,
+                        "[SKIP]: Filling graph memory with non-dense strides "
+                        "is not supported yet for tensor %zu.\n",
+                        id);
+                return OK;
+            }
         } else
             partition_mem_map.emplace(id,
                     dnn_graph_mem_t({}, lt_id_2_lt_.at(id),

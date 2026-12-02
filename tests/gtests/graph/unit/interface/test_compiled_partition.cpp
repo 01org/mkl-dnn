@@ -311,7 +311,9 @@ TEST(test_interface_compiled_partition, CacheDeterministic) {
         }
         graph::partition_t par = graph::partition_t();
         std::vector<graph::partition_t *> parts {&par};
-        g.get_ordered_partitions(parts);
+        ASSERT_EQ(g.get_num_partitions(), 1U);
+        ASSERT_EQ(g.get_ordered_partitions(parts), graph::status::success);
+        ASSERT_NE(par.get_pimpl(), nullptr);
         ASSERT_EQ(par.get_attr().get_deterministic(), deterministic);
 
         graph::compiled_partition_t cp(par);

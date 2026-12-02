@@ -118,7 +118,7 @@ TEST(test_interface_op_schema, InferConvolutionAutoPadShape) {
     std::string data_format = "NCX";
     std::string filter_format = "OIX";
     const std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
     int64_t groups = 1;
     int64_t id = 0;
 
@@ -141,7 +141,7 @@ TEST(test_interface_op_schema, InferConvolutionAutoPadShape) {
                 = a_op.get_attr<std::vector<int64_t>>(op_attr::pads_end);
         const auto inferred_out_shape = logical_tensor_wrapper_t(lt_o).vdims();
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_out_shape {1, 1, 6, 6};
             ASSERT_EQ(inferred_out_shape, expected_out_shape);
 
@@ -335,7 +335,7 @@ TEST(test_interface_op_schema, InferConvtransposeAutoPadShapeWithDilations) {
     std::string data_format = "NCX";
     std::string filter_format = "OIX";
     const std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
 
     int64_t groups = 1;
     int64_t id = 0;
@@ -361,7 +361,7 @@ TEST(test_interface_op_schema, InferConvtransposeAutoPadShapeWithDilations) {
                 = a_op.get_attr<std::vector<int64_t>>(op_attr::pads_end);
         const auto infered_out_shape = logical_tensor_wrapper_t(lt_o).vdims();
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_out_shape {1, 1, 13, 13};
             ASSERT_EQ(infered_out_shape, expected_out_shape);
 
@@ -447,7 +447,7 @@ TEST(test_interface_op_schema, InferConvtransposeAutoPadShape) {
     std::string data_format = "NCX";
     std::string filter_format = "OIX";
     const std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
 
     int64_t groups = 1;
     int64_t id = 0;
@@ -473,7 +473,7 @@ TEST(test_interface_op_schema, InferConvtransposeAutoPadShape) {
                 = a_op.get_attr<std::vector<int64_t>>(op_attr::pads_end);
         const auto inferred_out_shape = logical_tensor_wrapper_t(lt_o).vdims();
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_out_shape {1, 1, 6, 6};
             ASSERT_EQ(inferred_out_shape, expected_out_shape);
 
@@ -633,7 +633,7 @@ TEST(test_interface_op_schema, InferConvTransposeBackwardDataAutoPadShape) {
     std::string data_format = "NCX";
     std::string filter_format = "OIX";
     std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
 
     int64_t groups = 1;
     int64_t id = 0;
@@ -655,7 +655,7 @@ TEST(test_interface_op_schema, InferConvTransposeBackwardDataAutoPadShape) {
                 = a_op.get_attr<std::vector<int64_t>>(op_attr::pads_end);
         const auto inferred_out_shape = logical_tensor_wrapper_t(lt_o).vdims();
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_out_shape {1, 1, 6, 6};
             ASSERT_EQ(inferred_out_shape, expected_out_shape);
 
@@ -863,7 +863,7 @@ TEST(test_interface_op_schema, InferConvTransposeBackwardWeightsAutoPadShape) {
     std::string data_format = "NCX";
     std::string filter_format = "OIX";
     std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
 
     int64_t groups = 1;
     int64_t id = 0;
@@ -1357,7 +1357,7 @@ TEST(test_interface_op_schema, InferMaxpoolAutoPadShape) {
 
     pool_op.set_attr(op_attr::data_format, data_format);
     std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
     int64_t id = 0;
 
     for (const auto &auto_pad : auto_pads_vec) {
@@ -1379,7 +1379,7 @@ TEST(test_interface_op_schema, InferMaxpoolAutoPadShape) {
         auto inferred_pads_end
                 = pool_op.get_attr<std::vector<int64_t>>(op_attr::pads_end);
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_out_shape = {1, 1, 6, 6};
             EXPECT_EQ(inferred_out_shape, expected_out_shape);
 
@@ -1975,13 +1975,13 @@ TEST(test_interface_op_schema, InferConvolutionBackwardDataAutoPadShape) {
     std::string data_format = "NCX";
     std::string filter_format = "OIX";
     const std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
     int64_t groups = 1;
     int64_t id = 0;
     for (const auto &auto_pad : auto_pads_vec) {
         set_conv_common_attr(a_op, strides, pads_begin, pads_end, dilations,
                 auto_pad, data_format, filter_format, groups);
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             a_op.set_attr<std::vector<int64_t>>(
                     op_attr::dst_shape, {1, 1, 6, 6});
         } else if (auto_pad == "SAME_UPPER") {
@@ -2009,7 +2009,7 @@ TEST(test_interface_op_schema, InferConvolutionBackwardDataAutoPadShape) {
                 = a_op.get_attr<std::vector<int64_t>>(op_attr::pads_end);
         const auto inferred_out_shape = logical_tensor_wrapper_t(lt_o).vdims();
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_out_shape {1, 1, 6, 6};
             ASSERT_EQ(inferred_out_shape, expected_out_shape);
 
@@ -2251,7 +2251,7 @@ TEST(test_interface_op_schema, InferConvolutionBackwardWeightsAutoPadShape) {
     std::string data_format = "NCX";
     std::string filter_format = "OIX";
     const std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
     int64_t groups = 1;
     int64_t id = 0;
     for (const auto &auto_pad : auto_pads_vec) {
@@ -2268,7 +2268,7 @@ TEST(test_interface_op_schema, InferConvolutionBackwardWeightsAutoPadShape) {
 
         logical_tensor_t lt_output_delta
                 = logical_tensor_init(id++, {1, 1, 6, 6}, data_type::f32);
-        if (auto_pad == "VALID") {
+        if (auto_pad == "None") {
             lt_output_delta
                     = logical_tensor_init(id++, {1, 1, 3, 3}, data_type::f32);
         }
@@ -2371,7 +2371,7 @@ TEST(test_interface_op_schema, InferAvgpoolAutoPadShape) {
     avg_op.set_attr(op_attr::data_format, data_format);
 
     std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
     int64_t id = 0;
 
     for (const auto &auto_pad : auto_pads_vec) {
@@ -2393,7 +2393,7 @@ TEST(test_interface_op_schema, InferAvgpoolAutoPadShape) {
         auto inferred_pads_end
                 = avg_op.get_attr<std::vector<int64_t>>(op_attr::pads_end);
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_out_shape = {1, 1, 6, 6};
             EXPECT_EQ(inferred_out_shape, expected_out_shape);
 
@@ -2517,7 +2517,7 @@ TEST(test_interface_op_schema, AvgPoolBackwardAutoPadShape) {
     avg_op.set_attr(op_attr::exclude_pad, exclude_pad);
     avg_op.set_attr(op_attr::data_format, data_format);
     std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
     int64_t id = 0;
 
     for (const auto &auto_pad : auto_pads_vec) {
@@ -2548,7 +2548,7 @@ TEST(test_interface_op_schema, AvgPoolBackwardAutoPadShape) {
         const std::vector<int64_t> expected_out_shape = {1, 1, 6, 6};
         EXPECT_EQ(inferred_out_shape, expected_out_shape);
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_pads_begin = {1, 1};
             const std::vector<int64_t> expected_pads_end = {2, 2};
             EXPECT_EQ(inferred_pads_begin, expected_pads_begin);
@@ -3035,7 +3035,7 @@ TEST(test_interface_op_schema, InferMaxPoolBackwardAutoPadShape) {
 
     pool_op.set_attr(op_attr::data_format, data_format);
     std::vector<std::string> auto_pads_vec {
-            "NONE", "SAME_UPPER", "SAME_LOWER", "VALID"};
+            "None", "SAME_UPPER", "SAME_LOWER", "VALID"};
     int64_t id = 0;
 
     for (const auto &auto_pad : auto_pads_vec) {
@@ -3066,7 +3066,7 @@ TEST(test_interface_op_schema, InferMaxPoolBackwardAutoPadShape) {
         const std::vector<int64_t> expected_out_shape = {1, 1, 6, 6};
         EXPECT_EQ(inferred_out_shape, expected_out_shape);
 
-        if (auto_pad == "NONE") {
+        if (auto_pad == "None") {
             const std::vector<int64_t> expected_pads_begin = {1, 1};
             const std::vector<int64_t> expected_pads_end = {2, 2};
             EXPECT_EQ(inferred_pads_begin, expected_pads_begin);

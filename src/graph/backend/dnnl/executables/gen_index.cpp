@@ -60,8 +60,9 @@ genindex_executable_t::genindex_executable_t(std::shared_ptr<op_t> &op,
                 = dnnl::impl::utils::downcast<gpu::intel::engine_t *>(
                         p_engine.get());
         std::vector<compute::kernel_t> kernels(1);
-        intel_engine->create_kernels(&kernels, {"gen_index"}, kernel_ctx);
-        kernel_ = kernels[0];
+        const auto ret = intel_engine->create_kernels(
+                &kernels, {"gen_index"}, kernel_ctx);
+        if (ret == status::success) kernel_ = kernels[0];
     }
 #endif
 }

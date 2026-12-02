@@ -237,7 +237,7 @@ void Generator<hw>::gemmVectorBinaryOpC(BinaryOp op, bool column, const GRFMulti
                 // register region restriction complications. Split binary operations into execSize=1 pieces.
                 for (int off = 0; off < nc; off++) {
                     auto val = C.offset(off)(1);
-                    auto src1 = offBase.offset(off)(stride());
+                    auto src1 = offBase.offset(off * stride())(stride());
                     binaryOp(op, 1, val, val, src1, state);
                 }
             } else

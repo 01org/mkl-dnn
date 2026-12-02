@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -141,7 +142,7 @@ public:
 
 // Shim (with embedded microkernel) generated as for production kernels.
 template <ngen::HW hw>
-std::string microkernel_shim(uint32_t gmdid, bool shortKernel) {
+std::string microkernel_shim(uint32_t gmdid, bool shortKernel, bool barrier) {
     Fragment<hw> fragment(shortKernel);
     auto grf = ngen::GRF::bytes(hw);
     Package package;
@@ -154,6 +155,7 @@ std::string microkernel_shim(uint32_t gmdid, bool shortKernel) {
             StructuredType::any, {}}};
     package.argumentBase = argumentGRF * grf;
     package.gmdidCompat = gmdid;
+    package.barrierCount = barrier ? 1 : 0;
     if (package.finalize() != Package::Status::Success)
         throw std::runtime_error("Cannot finalize microkernel package");
     ShimOptions options;
@@ -162,15 +164,17 @@ std::string microkernel_shim(uint32_t gmdid, bool shortKernel) {
     return generateShim(package, HostLanguage::OpenCL_C, options);
 }
 
-std::string microkernel_shim(const Architecture &arch, bool shortKernel) {
+std::string microkernel_shim(
+        const Architecture &arch, bool shortKernel, bool barrier) {
     using ngen::HW;
     auto g = arch.gmdid;
+    auto s = shortKernel, b = barrier;
     switch (arch.hw) {
-        case HW::XeHPG: return microkernel_shim<HW::XeHPG>(g, shortKernel);
-        case HW::XeHPC: return microkernel_shim<HW::XeHPC>(g, shortKernel);
-        case HW::Xe2: return microkernel_shim<HW::Xe2>(g, shortKernel);
-        case HW::Xe3: return microkernel_shim<HW::Xe3>(g, shortKernel);
-        case HW::Xe3p: return microkernel_shim<HW::Xe3p>(g, shortKernel);
+        case HW::XeHPG: return microkernel_shim<HW::XeHPG>(g, s, b);
+        case HW::XeHPC: return microkernel_shim<HW::XeHPC>(g, s, b);
+        case HW::Xe2: return microkernel_shim<HW::Xe2>(g, s, b);
+        case HW::Xe3: return microkernel_shim<HW::Xe3>(g, s, b);
+        case HW::Xe3p: return microkernel_shim<HW::Xe3p>(g, s, b);
         default: throw std::runtime_error("Unsupported architecture");
     }
 }
@@ -182,6 +186,13 @@ std::string ze_info(const Binary &binary) {
             return std::string(binary.begin() + ptrdiff_t(header.offset),
                     binary.begin() + ptrdiff_t(header.offset + header.size));
     return {};
+}
+
+// Value of the first barrier_count in .ze_info text, or 0 if absent.
+unsigned long barrier_count(const std::string &zeInfo) {
+    auto key = zeInfo.find("barrier_count:");
+    if (key == std::string::npos) return 0;
+    return std::strtoul(zeInfo.c_str() + key + 14, nullptr, 10);
 }
 
 // The host calls the microkernel within a branch.
@@ -303,9 +314,9 @@ bool check_binary(
 // Compiles the host kernel with a microkernel shim, fuses the microkernel into
 // it, then checks the result against the original.
 bool test_fusion(const Ocloc &ocloc, const Architecture &arch, bool debug,
-        bool shortKernel) {
+        bool shortKernel, bool barrier) {
     bool tests_pass = true;
-    auto source = microkernel_shim(arch, shortKernel) + hostKernel;
+    auto source = microkernel_shim(arch, shortKernel, barrier) + hostKernel;
     auto binary = ocloc.compile(source, arch.device, debug);
     REQUIRE(!binary.empty());
     auto original = binary;
@@ -331,8 +342,19 @@ bool test_fusion(const Ocloc &ocloc, const Architecture &arch, bool debug,
     EXPECT(zeInfo.root().count("kernels") == 1
             && zeInfo.kernel(hostName).count("payload_arguments") > 0);
 
+    // The host has no barrier of its own, so only the fuser can add one.
+    REQUIRE(barrier_count(zeInfoText) == 0);
+
     // Fusion reports success only after checking the host payload.
     EXPECT(fuse(binary, source.c_str(), ngen::GRF::bytes(arch.hw)));
+    zeInfoText = ze_info(binary);
+    EXPECT(barrier_count(zeInfoText) == (barrier ? 1u : 0u));
+    zeInfo.parse(zeInfoText.data(), zeInfoText.size());
+    auto count = zeInfo.kernel(hostName).get<uint32_t>(
+            "execution_env.barrier_count");
+    EXPECT(bool(count) == barrier);
+    for (auto &header : sectionHeaders(binary))
+        EXPECT(header.offset % 8 == 0);
     EXPECT(check_debug_relocations(original, binary,
             sectionName(original, host.section), start, end - start, inserted,
             debug));
@@ -358,20 +380,23 @@ int main() {
     bool pass = true;
     for (const auto &arch : architectures)
         for (bool debug : {false, true})
-            for (bool shortKernel : {false, true}) {
-                std::string name = std::string("test ") + arch.device
-                        + " microkernel fusion"
-                        + (shortKernel ? " shrinking host" : "")
-                        + (debug ? " with debug info" : "");
-                bool ok = false;
-                try {
-                    ok = test_fusion(ocloc, arch, debug, shortKernel);
-                } catch (const std::exception &e) {
-                    printf("exception: %s\n", e.what());
+            for (bool shortKernel : {false, true})
+                for (bool barrier : {false, true}) {
+                    std::string name = std::string("test ") + arch.device
+                            + " microkernel fusion"
+                            + (shortKernel ? " shrinking host" : "")
+                            + (barrier ? " with barrier" : "")
+                            + (debug ? " with debug info" : "");
+                    bool ok = false;
+                    try {
+                        ok = test_fusion(
+                                ocloc, arch, debug, shortKernel, barrier);
+                    } catch (const std::exception &e) {
+                        printf("exception: %s\n", e.what());
+                    }
+                    // Tagged so CI can identify the failing case.
+                    printf("%s: %s\n", ok ? "PASSED" : "FAILED", name.c_str());
+                    pass &= ok;
                 }
-                // Tagged so CI can identify the failing case.
-                printf("%s: %s\n", ok ? "PASSED" : "FAILED", name.c_str());
-                pass &= ok;
-            }
     return pass ? 0 : 1;
 }

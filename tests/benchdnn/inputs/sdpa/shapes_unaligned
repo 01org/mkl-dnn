@@ -1,0 +1,11 @@
+# SDPA shapes with key lengths aligned and unaligned to the dropout group size
+# (127, 129, 385: not a multiple of the group size; 132: multiple of 4 only;
+# 257: Q and K both odd).
+# Format: Q_dims:K_dims:V_dims (batch x heads x seq x head_size).
+
+2x4x256x64:2x4x64x256:2x4x256x64
+2x4x256x64:2x4x64x127:2x4x127x64
+2x4x256x64:2x4x64x129:2x4x129x64
+2x4x256x64:2x4x64x132:2x4x132x64
+2x4x256x64:2x4x64x385:2x4x385x64
+2x3x257x64:2x3x64x257:2x3x257x64

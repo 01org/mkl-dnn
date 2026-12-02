@@ -107,3 +107,35 @@
 --match=Prefill
 --mask=causal_top_left
 --batch=shapes_llm
+
+########################################
+# Dropout: no offset (legacy) and with offset, Sk aligned and unaligned
+########################################
+
+--reset
+--dt=f16
+--scale=div
+--attr-dropout=0.1:12345:undef,0.1:12345:undef:777,0.5:99:undef:4294967298
+--batch=shapes_unaligned
+
+--reset
+--dir=BWD_D
+--dt=f16,bf16
+--scale=div
+--attr-dropout=0.1:12345:undef,0.1:12345:undef:777,0.5:99:undef:4294967298
+--batch=shapes_unaligned
+
+# Backward dropout on model shapes: causal masks, GQA, head sizes 32-128,
+# unaligned keys (386, 513) and host scalars
+--reset
+--dir=BWD_D
+--dt=f16
+--scale=div
+--attr-dropout=0.1:12345:undef:777,0.5:99:undef:4294967298:true
+--mask=causal_top_left
+--match=Prefill-38
+--batch=shapes_llm
+# Top-left causal with Q < K never reads most keys; the result is mistrusted.
+--mask=none,causal_bottom_right
+--match=KV513
+--batch=shapes_basic

@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "gemmstone/config.hpp"
@@ -211,6 +212,43 @@ void storeSectionEntries(std::vector<uint8_t> &binary, std::size_t index,
     if (!entries.empty())
         std::memcpy(binary.data() + section.offset, entries.data(),
                 section.size);
+}
+
+// Replaces `removed` bytes at `offset` in section `s` with `count` bytes from
+// `bytes`, moving the sections and section table that follow.
+inline void spliceSection(std::vector<uint8_t> &binary, std::size_t s,
+        uint64_t offset, uint64_t removed, const uint8_t *bytes,
+        std::size_t count) {
+    auto fheader = fileHeader(binary);
+    auto sheaders = sectionHeaders(binary);
+    if (s >= sheaders.size())
+        throw std::runtime_error("Invalid zebin section index");
+    if (!sectionInBounds(binary, sheaders[s]) || offset > sheaders[s].size
+            || removed > sheaders[s].size - offset)
+        throw std::runtime_error("Invalid zebin section splice");
+    auto start = sheaders[s].offset + offset;
+    auto end = start + removed;
+    auto sizeAdjust = int64_t(count) - int64_t(removed);
+
+    std::vector<uint8_t> newBinary;
+    newBinary.reserve(binary.size() - removed + count);
+    newBinary.insert(newBinary.end(), binary.begin(),
+            binary.begin() + std::ptrdiff_t(start));
+    newBinary.insert(newBinary.end(), bytes, bytes + count);
+    newBinary.insert(newBinary.end(), binary.begin() + std::ptrdiff_t(end),
+            binary.end());
+
+    if (fheader.sectionTableOff >= end) {
+        fheader.sectionTableOff += sizeAdjust;
+        storeFileHeader(newBinary, fheader);
+    }
+    sheaders[s].size += sizeAdjust;
+    for (std::size_t t = 0; t < sheaders.size(); t++)
+        if (t != s && sheaders[t].offset >= end)
+            sheaders[t].offset += sizeAdjust;
+    storeSectionHeaders(newBinary, sheaders);
+
+    std::swap(binary, newBinary);
 }
 
 }

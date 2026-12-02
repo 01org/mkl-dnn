@@ -223,9 +223,22 @@ static const uint8_t *alignmentFiller(ngen::HW hw) {
     return nullptr;
 }
 
+// IGC sets barrier_count only for barriers it compiles itself, so a host
+// kernel whose own code has none needs it set for the microkernel's.
+static void setBarrierCount(ZeInfo *zeInfo, const std::string &kernel) {
+    if (!zeInfo)
+        throw std::runtime_error(
+                "Cannot read .ze_info to set the barrier count of kernel "
+                + kernel);
+    auto env = zeInfo->kernel(kernel).focus("execution_env");
+    auto count = env.get<uint32_t>("barrier_count");
+    if (!count || *count == 0) env.set("barrier_count", 1u);
+}
+
 static void fuse(std::vector<uint8_t> &binary,
         const std::vector<uint8_t> &microkernel, long id,
-        const PayloadCheck *check, const uint8_t *filler) {
+        const PayloadCheck *check, const uint8_t *filler, ZeInfo *zeInfo,
+        uint32_t barrierCount) {
     auto base = binary.data();
     auto bytes = binary.size();
 
@@ -280,10 +293,11 @@ static void fuse(std::vector<uint8_t> &binary,
 
         if (!spliceStart || !spliceEnd) continue;
 
-        // Validate the argument placement against the selected base.
-        if (check)
-            checkPayload(*check,
-                    sectionName(binary, textSectionID) + 6);
+        // Validate the argument placement against the selected base, and give
+        // the host the microkernel's barriers.
+        auto host = sectionName(binary, textSectionID) + 6;
+        if (check) checkPayload(*check, host);
+        if (barrierCount > 0) setBarrierCount(zeInfo, host);
 
         auto removeBytes = spliceEnd - spliceStart + 16;
 
@@ -340,7 +354,7 @@ static void fuse(std::vector<uint8_t> &binary,
         std::swap(binary, newBinary);
 
         // Tail-recurse to handle any further instances of this microkernel
-        fuse(binary, microkernel, id, check, filler);
+        fuse(binary, microkernel, id, check, filler, zeInfo, barrierCount);
         return;
     }
 }
@@ -357,21 +371,22 @@ static void stripIntermediateRepresentation(std::vector<uint8_t> &binary) {
     storeSectionHeaders(binary, sheaders);
 }
 
-static bool findZeInfo(
+// Finds the .ze_info text. Returns its section, or -1 if there is none.
+static int findZeInfo(
         const std::vector<uint8_t> &binary, const char *&text, size_t &length) {
-    if (!isZebin(binary)) return false;
+    if (!isZebin(binary)) return -1;
     auto fheader = fileHeader(binary);
 
     auto sheaders = sectionHeaders(binary);
     for (int s = 0; s < fheader.sectionCount; s++) {
         if (sheaders[s].type != SectionHeader::Type::ZeInfo) continue;
-        if (!sectionInBounds(binary, sheaders[s])) return false;
+        if (!sectionInBounds(binary, sheaders[s])) return -1;
         text = reinterpret_cast<const char *>(
                 binary.data() + sheaders[s].offset);
         length = size_t(sheaders[s].size);
-        return true;
+        return s;
     }
-    return false;
+    return -1;
 }
 
 static uint32_t alignUp(uint32_t x, uint32_t align) {
@@ -450,13 +465,12 @@ bool fuse(std::vector<uint8_t> &binary, const char *source, int grfBytes) {
         return ((c >= 'A') ? (c - 'A' + 10) : (c - '0')) & 0xF;
     };
 
-    /* Read the payload layout before fusing moves the .ze_info section. */
     ZeInfo zeInfo;
     const char *zeInfoText = nullptr;
     size_t zeInfoLength = 0;
-    bool haveLayout = grfBytes > 0
-            && findZeInfo(binary, zeInfoText, zeInfoLength);
-    if (haveLayout) zeInfo.parse(zeInfoText, zeInfoLength);
+    int zeInfoSection = findZeInfo(binary, zeInfoText, zeInfoLength);
+    bool haveZeInfo = (zeInfoSection >= 0);
+    if (haveZeInfo) zeInfo.parse(zeInfoText, zeInfoLength);
     bool validated = false;
 
     for (const char *s = std::strstr(source, sigilBinary); s;
@@ -464,9 +478,11 @@ bool fuse(std::vector<uint8_t> &binary, const char *source, int grfBytes) {
         s += sigilLen;
         char *after;
         long id = strtol(s, &after, 10);
-        uint32_t argumentBase = 0;
+        uint32_t argumentBase = 0, barrierCount = 0;
         if (*after == ':')
             argumentBase = uint32_t(strtoul(after + 1, &after, 10));
+        if (*after == ':')
+            barrierCount = uint32_t(strtoul(after + 1, &after, 10));
         microkernel.clear();
         for (s = after + 1; *s != '\n'; s += 2) {
             if (!s[0] || !s[1]) break;
@@ -474,8 +490,14 @@ bool fuse(std::vector<uint8_t> &binary, const char *source, int grfBytes) {
                     (toNybble(s[0]) << 4) | toNybble(s[1])));
         }
         PayloadCheck check {&zeInfo, argumentBase, grfBytes, &validated};
-        fuse(binary, microkernel, id,
-                (haveLayout && argumentBase > 0) ? &check : nullptr, filler);
+        bool checked = haveZeInfo && grfBytes > 0 && argumentBase > 0;
+        fuse(binary, microkernel, id, checked ? &check : nullptr, filler,
+                haveZeInfo ? &zeInfo : nullptr, barrierCount);
+    }
+    if (zeInfo.modified()) {
+        auto text = zeInfo.text();
+        spliceSection(binary, zeInfoSection, 0, zeInfoLength,
+                reinterpret_cast<const uint8_t *>(text.data()), text.size());
     }
     stripIntermediateRepresentation(binary);
     return validated;

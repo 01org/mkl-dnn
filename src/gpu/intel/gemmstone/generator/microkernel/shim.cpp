@@ -709,9 +709,7 @@ std::string generateShim(const Package &package, HostLanguage language,
                 "DUMMY_DPAS_SRC(0,0)\\n\"\n";
     }
 
-    if (package.barrierCount == 1) {
-        shim << "            \"barrier\\n\"\n";
-    } else if (package.barrierCount > 1) {
+    if (package.barrierCount > 1) {
         // Named barriers -- TBD.
         // .kernel_attr NBarrierCnt=<...>
         throw std::runtime_error("Named barriers not yet implemented");
@@ -756,7 +754,7 @@ std::string generateShim(const Package &package, HostLanguage language,
     /* Insert binary code in comment for fuser */
     const char hexChars[] = "0123456789abcdef";
     shim << "    // " << sigilBinary << options.microkernelID << ':'
-         << package.argumentBase << ' ';
+         << package.argumentBase << ':' << package.barrierCount << ' ';
     for (auto b : package.binary)
         shim << hexChars[(b >> 4) & 0xF] << hexChars[b & 0xF];
     shim << '\n';

@@ -33,8 +33,8 @@ TEST(test_interface_op, OpResetAttr) {
     using namespace dnnl::impl::graph;
     op_t conv {0, op_kind::Convolution, std::string("conv")};
     conv.set_attr(op_attr::auto_pad, std::string("VALID"));
-    conv.set_attr(op_attr::auto_pad, std::string("NONE"));
-    ASSERT_EQ(conv.get_attr<std::string>(op_attr::auto_pad), "NONE");
+    conv.set_attr(op_attr::auto_pad, std::string("None"));
+    ASSERT_EQ(conv.get_attr<std::string>(op_attr::auto_pad), "None");
 }
 
 TEST(test_interface_op, Attr2str) {

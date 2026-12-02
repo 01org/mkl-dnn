@@ -229,7 +229,7 @@ status_t infer_auto_pad(const dim_t input_size, const dim_t stride,
                                              : (total_padding_size / 2);
         pad_end = total_padding_size - pad_begin;
     } else {
-        if (auto_pad != "NONE") return status::invalid_arguments;
+        if (auto_pad != "None") return status::invalid_arguments;
     }
 
     return status::success;
@@ -359,7 +359,7 @@ status_t infer_conv_output_shape(op_t *n,
                     dilations[i], auto_pad, new_pads_begin[i], new_pads_end[i]);
             VCHECK_INVALID_SHAPE((ret == status::success),
                     "%s, auto padding attribute can only be set to the "
-                    "following values: VALID, SAME_UPPER, SAME_LOWER, NONE. "
+                    "following values: VALID, SAME_UPPER, SAME_LOWER, None. "
                     "given value: %s",
                     op_t::kind2str(n->get_kind()).c_str(), auto_pad.c_str());
         }
@@ -450,7 +450,7 @@ status_t infer_conv_bprop_data_output_shape(op_t *n,
                     dilations[i], auto_pad, new_pads_begin[i], new_pads_end[i]);
             VCHECK_INVALID_SHAPE((ret == status::success),
                     "%s, auto padding attribute can only be set to the "
-                    "following values: VALID, SAME_UPPER, SAME_LOWER, NONE. "
+                    "following values: VALID, SAME_UPPER, SAME_LOWER, None. "
                     "given value: %s",
                     op_t::kind2str(n->get_kind()).c_str(), auto_pad.c_str());
         }
@@ -537,7 +537,7 @@ status_t infer_convtranspose_bprop_data_output_shape(op_t *n,
                     dilations[i], auto_pad, new_pads_begin[i], new_pads_end[i]);
             VCHECK_INVALID_SHAPE((ret == status::success),
                     "%s, auto padding attribute can only be set to the "
-                    "following values: VALID, SAME_UPPER, SAME_LOWER, NONE. "
+                    "following values: VALID, SAME_UPPER, SAME_LOWER, None. "
                     "given value: %s",
                     op_t::kind2str(n->get_kind()).c_str(), auto_pad.c_str());
         }
@@ -626,7 +626,7 @@ status_t infer_conv_bprop_filters_output_shape_common(op_t *n,
                     dilations[i], auto_pad, new_pads_begin[i], new_pads_end[i]);
             VCHECK_INVALID_SHAPE((ret == status::success),
                     "%s, auto padding attribute can only be set to the "
-                    "following values: VALID, SAME_UPPER, SAME_LOWER, NONE. "
+                    "following values: VALID, SAME_UPPER, SAME_LOWER, None. "
                     "given value: %s",
                     op_t::kind2str(n->get_kind()).c_str(), auto_pad.c_str());
         }
@@ -723,7 +723,7 @@ status_t infer_convtranspose_output_shape(op_t *n,
                     true);
             VCHECK_INVALID_SHAPE((ret == status::success),
                     "%s, auto padding attribute can only be set to the "
-                    "following values: VALID, SAME_UPPER, SAME_LOWER, NONE. "
+                    "following values: VALID, SAME_UPPER, SAME_LOWER, None. "
                     "given value: %s",
                     op_t::kind2str(n->get_kind()).c_str(), auto_pad.c_str());
         }
@@ -794,7 +794,7 @@ status_t infer_pool_output_shape(op_t *n,
                     dilations[i], auto_pad, new_pads_begin[i], new_pads_end[i]);
             VCHECK_INVALID_SHAPE((ret == status::success),
                     "%s, auto padding attribute can only be set to the "
-                    "following values: VALID, SAME_UPPER, SAME_LOWER, NONE. "
+                    "following values: VALID, SAME_UPPER, SAME_LOWER, None. "
                     "given value: %s",
                     op_t::kind2str(n->get_kind()).c_str(), auto_pad.c_str());
         }
@@ -902,7 +902,7 @@ status_t infer_pool_bwd_output_shape(op_t *n,
                     dilations[i], auto_pad, new_pads_begin[i], new_pads_end[i]);
             VCHECK_INVALID_SHAPE((ret == status::success),
                     "%s, auto padding attribute can only be set to the "
-                    "following values: VALID, SAME_UPPER, SAME_LOWER, NONE. "
+                    "following values: VALID, SAME_UPPER, SAME_LOWER, None. "
                     "given value: %s",
                     op_t::kind2str(n->get_kind()).c_str(), auto_pad.c_str());
         }

@@ -242,8 +242,8 @@ implementation, not the pattern.
 
 ### Execution plan
 
-1. Common fixes (null check, `ndims >= 2`) in a separate PR.
-2. Implementation PR, split into commits:
+1. Implementation PR, split into commits:
+   - common SDPA input-validation fixes (null descriptor and `ndims >= 2`);
    - add the implementation and register it;
    - issue CUDA directly from USM arguments instead of a host task;
    - honor incoming dependencies on the direct path and cover the contract
@@ -254,7 +254,7 @@ implementation, not the pattern.
      generic builds unchanged;
    - update `src/gpu/nvidia/README.md`;
    - add descriptor and numerical tests.
-3. Out of scope for this proposal: backward, quantized K/V, paged KV, bf16,
+2. Out of scope for this proposal: backward, quantized K/V, paged KV, bf16,
    and f32 Q/K/V/output data types. The f32 accumulation and the f32 or f16
    attention scale and mask described above remain in scope.
 

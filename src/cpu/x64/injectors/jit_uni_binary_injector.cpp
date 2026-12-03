@@ -591,9 +591,12 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
     const auto &vmm_tail_idx = rhs_arg_params.vmm_tail_idx_;
     const bool tail_exists_in_range = !vmm_tail_idx.empty();
     const bool is_shared_axes_bcast
-            = rhs_broadcasting_strategy == broadcasting_strategy_t::shared_axes
-            && (memory_desc_wrapper(src1_desc).format_any()
-                    || src1_desc.dims[dst_d.ndims() - 1] == 1);
+            = (rhs_broadcasting_strategy == broadcasting_strategy_t::shared_axes
+                      && (memory_desc_wrapper(src1_desc).format_any()
+                              || src1_desc.dims[dst_d.ndims() - 1] == 1))
+            || (rhs_broadcasting_strategy == broadcasting_strategy_t::spatial
+                    && injector_utils::get_layout_type(dst_d)
+                            == injector_utils::layout_t::ncsp);
     // Strategies that read the right-hand side through a broadcast address,
     // which `inject_binary` loads into the helper vmm on non-avx512.
     const bool bcast_f32_non_avx512 = !has_avx512_core_
@@ -970,7 +973,10 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
                     rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
                     rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size, is_first);
 
-            return host_->ptr[rhs_addr_reg];
+            return injector_utils::get_layout_type(rhs_arg_static_params_.dst_d)
+                            == injector_utils::layout_t::ncsp
+                    ? host_->ptr_b[rhs_addr_reg]
+                    : host_->ptr[rhs_addr_reg];
         }
         case broadcasting_strategy_t::shared_axes: {
             append_shared_axes_offset(rhs_arg_params.vmm_idx_to_out_addr,

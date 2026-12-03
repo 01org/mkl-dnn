@@ -129,23 +129,27 @@ struct blocking_conf_t {
 
 // Compute path configuration.
 //
-//   kind                    - how the product is computed
-//   dt_a/dt_b               - element data type of A and B in memory
-//   dt_acc                  - accumulation data type
-//   lda/ldb                 - leading dimensions of A and B, in elements
-//   vnni_granularity        - K elements of a column that B stores together,
-//                             1 for a plain B
-//   batch_kind              - how a batch element gives the address of its A
-//                             and B
-//   a_tile                  - shapes of the A tiles, indexed by whether the
-//                             tile holds the M tail
-//   b_tile                  - shapes of the B tiles, indexed by whether the
-//                             tile holds the N tail
-//   c_tile                  - shapes of the accumulator tiles, indexed by
-//                             whether the tile holds the M tail, then the N
-//                             tail
-//   a_load_hint/b_load_hint - hints of the A and B loads. The vector compute
-//                             path sets only `b_load_hint`.
+//   kind                      - how the product is computed
+//   dt_a/dt_b                 - element data type of A and B in memory
+//   dt_acc                    - accumulation data type
+//   lda/ldb                   - leading dimensions of A and B, in elements
+//   vnni_granularity          - K elements of a column that B stores
+//                               together, 1 for a plain B
+//   batch_kind                - how a batch element gives the address of its
+//                               A and B
+//   a_tile                    - shapes of the A tiles, indexed by whether the
+//                               tile holds the M tail
+//   b_tile                    - shapes of the B tiles, indexed by whether the
+//                               tile holds the N tail
+//   c_tile                    - shapes of the accumulator tiles, indexed by
+//                               whether the tile holds the M tail, then the N
+//                               tail
+//   a_load_hint/b_load_hint   - hints of the A and B loads. The vector
+//                               compute path sets only `b_load_hint`.
+//   rows_per_output_path_call - most rows of an accumulator tile that one
+//                               output path call gets. 0 on the vector
+//                               compute path, which passes a whole block in
+//                               one call.
 //
 // When a level has no tail, its tail index holds the full shape. When it has
 // only its tail tile, its full index holds the tail shape.
@@ -160,6 +164,7 @@ struct compute_path_conf_t {
     ir::tile_shape_t a_tile[2] = {}, b_tile[2] = {}, c_tile[2][2] = {};
     ir::mem_hint_t a_load_hint = ir::mem_hint_t::none;
     ir::mem_hint_t b_load_hint = ir::mem_hint_t::none;
+    int rows_per_output_path_call = 0;
 };
 
 // A stage of the output path. Each one acts on the complete sum, so it runs

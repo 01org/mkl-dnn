@@ -1387,6 +1387,9 @@ status_t init_tmul_conf(compute_path_conf_t &compute_path,
         compute_path.b_tile[is_n_tail] = shapes[brg.get_B_tensor(0, is_n_tail)];
     }
 
+    // The uker's `store_bd_step()`.
+    compute_path.rows_per_output_path_call = 3;
+
     if (brg.load_nt_A) compute_path.a_load_hint |= ir::mem_hint_t::non_temporal;
     if (brg.load_nt_B) compute_path.b_load_hint |= ir::mem_hint_t::non_temporal;
 

@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -48,7 +49,74 @@ int infer_postops_tail_elems(const ir_t &ir, int vlen_elems) {
     return tail_elems;
 }
 
+// AVX-512 opmasks reserved for the post-ops injector, which writes both and
+// restores neither (see `postops_injector_t`).
+constexpr int eltwise_opmask = 6;
+constexpr int binary_tail_opmask = 7;
+
+// Creates the post-ops injector of `cfg` for `gen`, where a partial accumulator
+// holds `tail_elems` valid elements.
+std::unique_ptr<postops_injector_t> make_postops_injector(
+        jit_generator_t &gen, const postops_config_t &cfg, int tail_elems) {
+    return std::unique_ptr<postops_injector_t>(new postops_injector_t(gen,
+            gen.max_cpu_isa(), *cfg.post_ops, *cfg.dst_md, cfg.bcast_set,
+            abi_param1, cfg.rhs_arg_offset, cfg.dst_orig_off, tail_elems,
+            eltwise_opmask, binary_tail_opmask));
+}
+
+// Generator that `inject_postops_bytes()` emits one `inject_postops` operation
+// into, to measure its size. The code never runs.
+struct inject_postops_bytes_generator_t : public jit_generator_t {
+    DECLARE_CPU_JIT_AUX_FUNCTIONS(inject_postops_bytes_generator_t)
+
+    inject_postops_bytes_generator_t(cpu_isa_t isa)
+        : jit_generator_t(jit_name(), isa) {}
+
+    void generate() override {}
+};
+
 } // namespace
+
+size_t inject_postops_bytes(cpu_isa_t isa, const postops_config_t &cfg,
+        const std::vector<dim_t> &out_byte_off, int max_rhs_regs,
+        int n_workspace_vecs) {
+    inject_postops_bytes_generator_t gen(isa);
+    const std::unique_ptr<postops_injector_t> injector
+            = make_postops_injector(gen, cfg, /*tail_elems=*/0);
+
+    // The accumulators take the last vecs, the arguments in registers the ones
+    // before them, and the workspace the ones before those. The base is the
+    // gpr with the longest encoding as a base, so the size errs on the large
+    // side.
+    const int n_vecs = isa_num_vregs(isa);
+    const int base_phys = Xbyak::Operand::R12;
+    std::vector<int> acc_phys(out_byte_off.size());
+    for (size_t i = 0; i < acc_phys.size(); i++) {
+        acc_phys[i] = n_vecs - 1 - (int)i;
+    }
+
+    const std::vector<data_type_t> dts = preloaded_rhs_dts(cfg, max_rhs_regs);
+    std::vector<int> rhs_phys(dts.size(), -1);
+    int next_vec = n_vecs - 1 - (int)acc_phys.size();
+    for (size_t i = 0; i < dts.size(); i++) {
+        if (dts[i] != data_type::undef) rhs_phys[i] = next_vec--;
+    }
+    const bool any_preloaded = std::any_of(rhs_phys.begin(), rhs_phys.end(),
+            [](int phys) { return phys >= 0; });
+    if (!any_preloaded) rhs_phys.clear();
+
+    std::vector<int> workspace_phys(n_workspace_vecs);
+    for (int &phys : workspace_phys) {
+        phys = next_vec--;
+    }
+    assert(next_vec >= -1 && "inject_postops_bytes: more operands than vecs");
+
+    const int vlen_elems = isa_max_vlen(isa) / (int)sizeof(float);
+    const size_t start = gen.getSize();
+    injector->inject(acc_phys, base_phys, out_byte_off, vlen_elems, rhs_phys,
+            workspace_phys);
+    return gen.getSize() - start;
+}
 
 void generate_kernel(
         jit_generator_t &gen, const ir_t &ir, const codegen_config_t &cfg) {
@@ -63,9 +131,7 @@ void generate_kernel(
                 && "generate_kernel: more tiles than the palette has");
     }
 
-    // AVX-512 opmasks reserved for the post-ops injector, which writes both
-    // and restores neither (see `postops_injector_t`).
-    const int eltwise_opmask = 6, binary_tail_opmask = 7;
+    // The opmasks of the post-ops injector.
     const std::vector<int> reserved_masks = with_postops
             ? std::vector<int> {eltwise_opmask, binary_tail_opmask}
             : std::vector<int> {};
@@ -88,10 +154,7 @@ void generate_kernel(
         const int tail_elems = infer_postops_tail_elems(ir, vlen_elems);
         JIT_ASSERT(tail_elems >= 0
                 && "inject_postops: invalid or inconsistent element counts");
-        injector.reset(new postops_injector_t(gen, isa, *postops.post_ops,
-                *postops.dst_md, postops.bcast_set, abi_param1,
-                postops.rhs_arg_offset, postops.dst_orig_off, tail_elems,
-                eltwise_opmask, binary_tail_opmask));
+        injector = make_postops_injector(gen, postops, tail_elems);
     }
 
     gen.preamble();

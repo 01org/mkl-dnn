@@ -111,6 +111,13 @@ struct postops_config_t {
 DNNL_API std::vector<vreg_t> preload_inject_postops_rhs(
         ir_t &ir, const postops_config_t &cfg, int max_regs);
 
+// Returns the data type of each right-hand-side argument of the post-ops of
+// `cfg` that `preload_inject_postops_rhs()` loads with `max_regs`, in the order
+// of the argument array, `undef` for an argument the injector reads from memory
+// itself.
+std::vector<data_type_t> preloaded_rhs_dts(
+        const postops_config_t &cfg, int max_regs);
+
 // Returns the number of workspace vecs an `inject_postops` operation with
 // `use_workspace` needs for `post_ops` on `isa`, the count to create `ir_t`
 // with.

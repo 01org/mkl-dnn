@@ -141,8 +141,8 @@ tensor address does not skip staging because its contents may change.
 
 ### Build-time controls
 
-- cuDNN 9.0 or later.
-- cuDNN frontend headers 1.12 or later. The frontend is header-only, so it
+- cuDNN 9.27.0 or later.
+- cuDNN frontend headers 1.23 or later. The frontend is header-only, so it
   adds no runtime library dependency.
 - One translation unit needs CUDA device code and therefore
   `-fsycl-targets=nvptx64-nvidia-cuda`.
@@ -265,12 +265,12 @@ implementation, not the pattern.
 
 - Linux only, as for the rest of the NVIDIA backend.
 - DPC++ with CUDA support, with device code generation enabled.
-- cuDNN 9.0 or later is checked at build time, and again at primitive
-  creation against the cuDNN loaded at run time. The cited gtests,
-  benchdnn and Graph API validation used cuDNN 9.27.0 on both sm_80 and
-  sm_103; cuDNN 9.0 or 9.20 was not used for those runs.
-- cuDNN frontend headers 1.12 or later are required at build time;
-  the cited tests used 1.23.
+- cuDNN 9.27.0 or later is checked at build time, and again at primitive
+  creation against the cuDNN loaded at run time. The minimums are the
+  versions used by the cited gtests, benchdnn and Graph API validation on
+  both sm_80 and sm_103; older versions are not claimed.
+- cuDNN frontend headers 1.23 or later are required at build time, the
+  version used by the cited tests.
 - The compute capability acceptance check is major version at least 8;
   actual tests cited here were on sm_80 and sm_103 only.
 

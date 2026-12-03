@@ -16,11 +16,6 @@
 
 set(TEST_EXE test_internals)
 
-if(CMAKE_CXX_COMPILER_ID STREQUAL "Intel")
-    append_if(WIN32 CMAKE_CXX_FLAGS "/fp:precise")
-    append_if(UNIX  CMAKE_CXX_FLAGS "-fp-model precise")
-endif()
-
 file(GLOB TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp)
 list(APPEND TEST_SOURCES ${MAIN_SRC_GTEST})
 

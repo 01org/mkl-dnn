@@ -507,8 +507,11 @@ void jit_brdgmm_kernel_t<Wmm>::store_accumulators_apply_post_ops(
             for (int v_i = 0; v_i < v_substep; ++v_i) {
                 if (get_substep_simd(n, v_i, has_n_tail) <= 0) continue;
                 auto vmm = accm(m_blocks, n_blocks, m, n, v_i);
+                // u8 is stored with vpmovusdb below on avx512.
                 saturate_cvt_f32(vmm, vmm_lbound, vmm_ubound, brg.dt_d, false,
-                        use_sat_cvt);
+                        use_sat_cvt,
+                        brg.dt_d == data_type::u8
+                                && is_superset(brg.isa_impl, avx512_core));
             }
         }
 

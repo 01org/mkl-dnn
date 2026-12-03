@@ -2224,7 +2224,8 @@ public:
 
     template <typename Vmm>
     void saturate_f32(const Vmm &vmm, const Vmm &vmm_lbound,
-            const Vmm &vmm_ubound, data_type_t odt, bool force_lbound = false) {
+            const Vmm &vmm_ubound, data_type_t odt, bool force_lbound = false,
+            bool skip_ubound = false) {
         // This function is used to saturate to odt in f32 before converting
         // to s32 in order to avoid bad saturation due to cvtps2dq
         // behavior (it returns INT_MIN if the f32 is out of the
@@ -2250,6 +2251,10 @@ public:
             else
                 maxps(vmm, vmm_lbound);
         }
+        // An unsigned saturating store (vpmovusdb) applies the upper bound
+        // itself: the conversion of a value above the s32 range gives
+        // 0x80000000, which is above the bound as an unsigned value.
+        if (skip_ubound) return;
         if (is_valid_isa(avx2))
             vminps(vmm, vmm_ubound, vmm);
         else
@@ -2259,7 +2264,7 @@ public:
     template <typename Vmm>
     void saturate_cvt_f32(const Vmm &vmm, const Vmm &vmm_lbound,
             const Vmm &vmm_ubound, data_type_t odt, bool force_lbound = false,
-            const bool use_sat_cvt = false) {
+            const bool use_sat_cvt = false, bool skip_ubound = false) {
         // Only brgemm-based primitives support sat_cvt for now
         // when converting data to int8 is needed later
         // TODO: extend sat_cvt support to jit-based primitives
@@ -2271,7 +2276,7 @@ public:
                 default: assert(!"unsupported data type");
             }
         } else {
-            saturate_f32(vmm, vmm_lbound, vmm_ubound, odt);
+            saturate_f32(vmm, vmm_lbound, vmm_ubound, odt, false, skip_ubound);
             uni_vcvtps2dq(vmm, vmm);
         }
     }

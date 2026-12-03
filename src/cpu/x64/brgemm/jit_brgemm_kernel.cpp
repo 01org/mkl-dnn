@@ -2139,13 +2139,16 @@ void jit_brgemm_kernel_t<Wmm>::store_accumulators_apply_post_ops(int bd_block,
             = dt_requires_saturation && isa_has_sat_cvt(brg.isa_impl, brg.dt_d);
     assert(vmm_lbound().getIdx() != vmm_ubound().getIdx());
     if (dt_requires_saturation) {
+        // u8 is stored with vpmovusdb below on avx512.
+        const bool skip_ubound = brg.dt_d == data_type::u8 && !brg.is_gemv
+                && is_superset(brg.isa_impl, avx512_core);
         init_saturate_f32(vmm_lbound(), vmm_ubound(), reg_tmp_gpr,
                 data_type::f32, brg.dt_d, false, use_sat_cvt);
         for (int bd = 0; bd < bd_block; bd++) {
             for (int ld = 0; ld < ld_block2; ld++) {
                 auto vmm = accm(ld_block2, bd, ld);
                 saturate_cvt_f32(vmm, vmm_lbound(), vmm_ubound(), brg.dt_d,
-                        false, use_sat_cvt);
+                        false, use_sat_cvt, skip_ubound);
             }
         }
         // below call is not required as s32 doesn't use vmm_lbound

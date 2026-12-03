@@ -101,7 +101,7 @@ step. They are omitted above for clarity.
   emitted during lowering. The emitter fills a data-section structure with the
   bytes and an unresolved label. After the postamble, the bytes are written and
   the labels are bound.
-* **Post-ops injector.** The existing Xbyak post-ops injector is reused unchanged,
+* **Post-ops injector.** The existing Xbyak post-ops injector is reused,
   plugged in as a single `inject_postops` operation. Its variable-length arguments
   live in a side table indexed from the operation's immediate field, so the
   operation itself carries only that index. The table also holds each
@@ -110,9 +110,11 @@ step. They are omitted above for clarity.
   destination value, and the number of valid elements in the accumulators,
   anything from a scalar to a full register. Kernel generation collects the
   count of the partially filled accumulators from the table and passes it to
-  the injector, so a right-hand-side load stays within the valid elements. The
-  injector saves and restores its own registers and does not participate in IR
-  allocation.
+  the injector, so a right-hand-side load stays within the valid elements.
+  The vector registers the post-ops write besides the accumulators are the
+  workspace of the operation. With `use_workspace` set, `inject_postops` takes
+  them from the allocator. Otherwise the injector picks them itself and
+  preserves their values. It always does so for the gpr registers it uses.
 
 ### Control and Data Flow
 

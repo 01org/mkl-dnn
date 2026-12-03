@@ -181,8 +181,10 @@ inline void apply_dropout_s_tile(s_tile_type *tile, int tile_offset_r,
                 philox_4x32_ctr_w_offset(_g + 8, offset), ks.key0, ks.key1)); \
     })
 #define dropout_window philox_window8
-    /* r > threshold for 32-bit r = v << 16. */
-    const ushort thr = (ushort)(threshold >> 16);
+    /* A 16-bit v stands for (v << 16) | 0x8000; keep it when v > thr. If
+       threshold < 0x8000 even v = 0 is kept, so thr is -1. */
+    const int thr
+            = (int)(threshold >> 16) - (int)((threshold & 0xFFFFu) < 0x8000u);
 #else
 #define DROPOUT_G 4
 #define dropout_vec_t uint4

@@ -109,6 +109,9 @@ status_t brgemm_matmul_t<isa>::pd_t::init(const engine_t *engine) {
     const bool is_f16
             = everyone_is(f16, src_dt, wei_dt) && one_of(dst_dt, f16, f32);
 
+    const bool is_mxfp4
+            = src_dt == bf16 && wei_dt == f4_e2m1 && one_of(dst_dt, bf16, f32);
+
     auto check_bias = [&]() -> bool {
         const auto bia_dt = weights_md(1)->data_type;
 
@@ -123,6 +126,16 @@ status_t brgemm_matmul_t<isa>::pd_t::init(const engine_t *engine) {
         const std::vector<int> supported_args
                 = {DNNL_ARG_SRC, DNNL_ARG_WEIGHTS, DNNL_ARG_DST};
         CHECK(attr_scales_ok(engine, supported_args));
+        if (is_mxfp4) {
+            const auto &scales = attr()->scales_;
+            const auto &wei = scales.get(DNNL_ARG_WEIGHTS);
+            VDISPATCH_MATMUL(scales.has_default_values(DNNL_ARG_SRC)
+                            && scales.has_default_values(DNNL_ARG_DST)
+                            && wei.get_data_type() == e8m0
+                            && wei.get_mask() == (wei_qmask_K() | wei_qmask_N())
+                            && wei.get_group(0) == 32 && wei.get_group(1) == 1,
+                    VERBOSE_UNSUPPORTED_SCALES_CFG);
+        }
         if (!attr()->scales_.has_default_values(DNNL_ARG_SRC)
                 && !attr()->scales_.has_default_values(DNNL_ARG_WEIGHTS)
                 && attr()->scales_.get_mask(DNNL_ARG_WEIGHTS) > 0) {
@@ -157,7 +170,20 @@ status_t brgemm_matmul_t<isa>::pd_t::init(const engine_t *engine) {
     const bool no_dynamic_strides_for_B_and_C
             = !memory_desc_wrapper(weights_md_).has_runtime_strides()
             && !memory_desc_wrapper(dst_md_).has_runtime_strides();
-    const bool problem_dt_correct = is_int8 || is_bf16 || is_f32 || is_f16;
+    const bool problem_dt_correct
+            = is_int8 || is_bf16 || is_f32 || is_f16 || is_mxfp4;
+    VDISPATCH_MATMUL(IMPLICATION(is_mxfp4,
+                             one_of(isa, sve_128, sve_256) && mayiuse_bf16()),
+            VERBOSE_UNSUPPORTED_ISA);
+    VDISPATCH_MATMUL(
+            IMPLICATION(is_mxfp4,
+                    ndims() == 2 && !is_runtime_value(M())
+                            && !is_runtime_value(K()) && !is_runtime_value(N())
+                            && K() % 32 == 0 && N() % 2 == 0),
+            VERBOSE_SHAPE_RESTRICTION);
+    VDISPATCH_MATMUL(
+            IMPLICATION(is_mxfp4, attr()->zero_points_.has_default_values()),
+            VERBOSE_UNSUPPORTED_ZP_CFG);
     VDISPATCH_MATMUL(is_dense_format_kind(), VERBOSE_NONTRIVIAL_STRIDE);
     VDISPATCH_MATMUL(mayiuse(isa), VERBOSE_UNSUPPORTED_ISA);
     VDISPATCH_MATMUL(problem_dt_correct, VERBOSE_UNSUPPORTED_DT);
@@ -167,7 +193,11 @@ status_t brgemm_matmul_t<isa>::pd_t::init(const engine_t *engine) {
     VDISPATCH_MATMUL(
             no_dynamic_strides_for_B_and_C, VERBOSE_RUNTIMEDIM_UNSUPPORTED);
     VDISPATCH_MATMUL(
-            attr()->has_default_values(primitive_attr_t::skip_mask_t::scales
+            attr()->has_default_values(
+                    (is_mxfp4 ? primitive_attr_t::skip_mask_t::scales_data_type
+                                            | primitive_attr_t::skip_mask_t::
+                                                    scales_groups
+                              : primitive_attr_t::skip_mask_t::scales)
                             | primitive_attr_t::skip_mask_t::zero_points
                             | primitive_attr_t::skip_mask_t::post_ops
                             | primitive_attr_t::skip_mask_t::sum_dt,
@@ -181,6 +211,13 @@ status_t brgemm_matmul_t<isa>::pd_t::init(const engine_t *engine) {
 
     CHECK(init_brgemm_matmul_conf(isa, bgmmc_, *desc(), src_md_, weights_md_,
             dst_md_, bias_md_, attr_));
+
+    // Derive epilogue flags after removing scales consumed by copy-B.
+    primitive_attr_t brg_attr = *attr();
+    if (is_mxfp4) {
+        CHECK(brg_attr.scales_.set(
+                DNNL_ARG_WEIGHTS, dnnl::impl::default_quant_entry()));
+    }
 
     const float alpha = 1.0;
     const float beta = 1.0;
@@ -220,7 +257,7 @@ status_t brgemm_matmul_t<isa>::pd_t::init(const engine_t *engine) {
 
         auto LDD = bgmmc_.LDD;
         CHECK(brgemm_desc_set_postops(
-                &brg, attr(), &dst_md_, LDD, bgmmc_.bia_dt));
+                &brg, &brg_attr, &dst_md_, LDD, bgmmc_.bia_dt));
 
         brgemm_attr_t brgattr;
         brgattr.generate_skip_accumulation
@@ -286,7 +323,11 @@ status_t brgemm_matmul_t<isa>::init(engine_t *engine) {
         if (idx < 0) continue;
 
         brgemm_kernel_t *ker = nullptr;
-        CHECK(brgemm_kernel_create(&ker, pd()->get_brg_desc(idx)));
+        auto brg_desc = pd()->get_brg_desc(idx);
+        // Keep derived flags, but never retain the temporary attributes.
+        brg_desc.attr = pd()->attr();
+        brg_desc.dst_md = pd()->dst_md();
+        CHECK(brgemm_kernel_create(&ker, brg_desc));
         CHECK(safe_ptr_assign(brg_kernels_[idx], ker));
     }
 
@@ -346,7 +387,7 @@ status_t brgemm_matmul_t<isa>::execute_body(const exec_ctx_t &ctx) const {
     }
 
     const auto &brgmm_ctx_ptr = std::make_shared<brg_matmul_exec_ctx_t>(
-            ctx, pd(), oscales, inv_dst_scales, helper);
+            ctx, pd(), wei_scales, oscales, inv_dst_scales, helper);
 
     const int num_threads
             = brgmm_ctx_ptr->get_num_threads_for_parallelization();
@@ -753,6 +794,21 @@ void brgemm_matmul_t<isa>::copy_b_chunk_in_buffer(
             ithr, b_idx, n_blk_idx);
     ctx.zp_a_neg_value_ptr = (void *)brgmm_ctx.get_zp_a_neg_val_ptr();
 
+    if (bgmmc.is_mxfp4) {
+        const dim_t work = gemm_batch * bgmmc.K_blk
+                + is_K_tail * (bgmmc.K % bgmmc.K_blk);
+        const dim_t k_end = k_start + (bgmmc.K < bgmmc.K_blk ? bgmmc.K : work);
+        for (dim_t k = k_start; k < k_end; k += 32) {
+            ctx.src = (void *)brgmm_ctx.get_data_B_ptr(b_idx, k, n);
+            ctx.tr_src = brgmm_ctx.get_mxfp4_buffer_ptr(ithr, k - k_start);
+            ctx.current_K_start = k;
+            ctx.current_K_iters = 32;
+            ctx.wei_scales_ptr = brgmm_ctx.get_mxfp4_scales_ptr(k, n);
+            (*copy_B_kernel_)(&ctx);
+        }
+        return;
+    }
+
     int gb = 0;
     for (; gb < gemm_batch; gb++) {
         const int k = k_start + gb * bgmmc.K_blk;
@@ -793,14 +849,15 @@ void brgemm_matmul_t<isa>::accumulate(
 template <cpu_isa_t isa>
 struct brgemm_matmul_t<isa>::brg_matmul_exec_ctx_t {
     brg_matmul_exec_ctx_t(const exec_ctx_t &ctx, const pd_t *pd,
-            const float *oscales, const float *dst_scales,
-            matmul_helper_t &helper)
+            const void *wei_scales, const float *oscales,
+            const float *dst_scales, matmul_helper_t &helper)
         : bgmmc_(pd->get_brgemm_matmul_conf())
         , data_A_ptr_(CTX_IN_MEM(const char *, DNNL_ARG_SRC))
         , data_B_ptr_(CTX_IN_MEM(const char *, DNNL_ARG_WEIGHTS))
         , data_C_ptr_(CTX_OUT_MEM(char *, DNNL_ARG_DST))
         , wsp_tile_ptr_(nullptr)
         , bias_ptr_(CTX_IN_MEM(const char *, DNNL_ARG_BIAS))
+        , wei_scales_ptr_(wei_scales)
         , oscales_ptr_(oscales)
         , dst_scales_ptr_(dst_scales) {
 
@@ -1050,7 +1107,9 @@ struct brgemm_matmul_t<isa>::brg_matmul_exec_ctx_t {
 
     const char *get_data_B_ptr(int b, int k, int n) const {
         int cur_b = get_bb_idx(b, bgmmc_.bcast_B_desc);
-        return data_B_ptr_ + get_data_B_off(cur_b, k, n);
+        const auto offset = get_data_B_off(cur_b, k, n);
+        assert(IMPLICATION(bgmmc_.is_mxfp4, offset % 2 == 0));
+        return data_B_ptr_ + (bgmmc_.is_mxfp4 ? offset / 2 : offset);
     }
 
     char *get_data_C_ptr(int b, int m, int n) const {
@@ -1138,6 +1197,19 @@ struct brgemm_matmul_t<isa>::brg_matmul_exec_ctx_t {
 
         return buf_B_ptr_ + ithr * bgmmc_.buffer_b_per_thread_sz
                 + k_blk_idx * bgmmc_.buffer_b_chunk_sz;
+    }
+
+    char *get_mxfp4_buffer_ptr(int ithr, dim_t k_local) const {
+        const dim_t gb = k_local / bgmmc_.K_blk;
+        const dim_t k_in_block = k_local % bgmmc_.K_blk;
+        return buf_B_ptr_ + ithr * bgmmc_.buffer_b_per_thread_sz
+                + gb * bgmmc_.buffer_b_chunk_sz
+                + k_in_block * bgmmc_.LDB * bgmmc_.tr_b_dt_sz;
+    }
+
+    const void *get_mxfp4_scales_ptr(dim_t k, dim_t n) const {
+        return static_cast<const uint8_t *>(wei_scales_ptr_)
+                + (k / 32) * bgmmc_.N + n;
     }
 
     char *get_buf_C_ptr(int ithr, int m_blk_idx, int n_blk_idx) const {
@@ -1545,6 +1617,7 @@ private:
 
     char *wsp_tile_ptr_;
     const char *bias_ptr_;
+    const void *wei_scales_ptr_;
     const float *oscales_ptr_;
     const float *dst_scales_ptr_;
     int32_t *s8s8_compensation_ptr_;

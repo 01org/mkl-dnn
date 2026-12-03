@@ -148,7 +148,8 @@ bool post_ops_ok(brgemm_matmul_conf_t &bgmmc, const primitive_attr_t &attr,
 }
 
 status_t check_datatype(const brgemm_matmul_conf_utils_t &bm_conf_utils) {
-    if (one_of(true, bm_conf_utils.is_f32(), bm_conf_utils.is_bf16()))
+    if (one_of(true, bm_conf_utils.is_f32(), bm_conf_utils.is_bf16(),
+                bm_conf_utils.is_mxfp4()))
         return status::success;
     return status::unimplemented;
 }
@@ -166,6 +167,8 @@ brgemm_matmul_conf_utils_t::brgemm_matmul_conf_utils_t(
     , int8_dt(utils::one_of(bgmmc.src_dt, u8, s8) && bgmmc.wei_dt == s8
               && one_of(bgmmc.dst_dt, u8, s8, s32, f32, bf16))
     , bf32_dt(false)
+    , mxfp4_dt(bgmmc.src_dt == bf16 && bgmmc.wei_dt == f4_e2m1
+              && one_of(bgmmc.dst_dt, bf16, f32))
     , A_any_layout(A_any_layout)
     , B_any_layout(B_any_layout)
     , C_any_layout(C_any_layout)
@@ -185,7 +188,7 @@ brgemm_matmul_conf_utils_t::brgemm_matmul_conf_utils_t(
               blocked_32n_B_layout_tag, blocked_16n_B_layout_tag))
     , n_blk_fixed((!B_any_layout) && blocked_B_layouts_allowed)
     , isa_(isa) {
-    assert(int8_dt || bf16_dt || f16_dt || f32_dt || bf32_dt);
+    assert(int8_dt || bf16_dt || f16_dt || f32_dt || bf32_dt || mxfp4_dt);
 }
 
 status_t brgemm_matmul_conf_utils_t::set_or_check_B_tag(
@@ -208,20 +211,25 @@ status_t brgemm_matmul_conf_utils_t::set_or_check_B_tag(
         const int default_n_block = init_n_tag
                 ? get_default_n_block(format_tag::undef, bgmmc)
                 : bgmmc.N_blk;
-        switch (bgmmc.wei_dt) {
-            case f32:
-                bgmmc.wei_tag = blocked_B_layouts_allowed
-                        ? this->pick_blocked_B_layout(default_n_block)
-                        : plain_tensor_layout_tag;
-                break;
+        if (is_mxfp4()) {
+            bgmmc.wei_tag = plain_tensor_layout_tag;
+        } else
+            switch (bgmmc.wei_dt) {
+                case f32:
+                    bgmmc.wei_tag = blocked_B_layouts_allowed
+                            ? this->pick_blocked_B_layout(default_n_block)
+                            : plain_tensor_layout_tag;
+                    break;
 
-            case bf16:
-                if (!blocked_B_layouts_allowed) return status::unimplemented;
-                bgmmc.wei_tag = this->pick_blocked_B_layout(default_n_block);
-                break;
+                case bf16:
+                    if (!blocked_B_layouts_allowed)
+                        return status::unimplemented;
+                    bgmmc.wei_tag
+                            = this->pick_blocked_B_layout(default_n_block);
+                    break;
 
-            default: return status::unimplemented;
-        }
+                default: return status::unimplemented;
+            }
 
         if (bgmmc.wei_tag == format_tag::undef) return status::unimplemented;
 
@@ -242,41 +250,48 @@ status_t brgemm_matmul_conf_utils_t::set_or_check_B_tag(
                 || (bgmmc.M == 1
                         && transposed_tensor_layout_tag == format_tag::ba)
                 || bgmmc.N == 1;
-        switch (bgmmc.wei_dt) {
-            case f32:
-                // If the B memory descriptor matches both the transposed
-                // and plain version, we chose to treat it as "plain" since
-                // that saves us the extra time and scratchpad memory we
-                // would need for an unnecessary transpose.
-                if (memory_desc_wrapper(B_md).is_canonical()) {
-                    bgmmc.wei_tag = plain_tensor_layout_tag;
-                    return status::success;
-                }
-                if (blocked_B_layouts_allowed) {
+        if (is_mxfp4()) {
+            bgmmc.wei_tag = memory_desc_matches_one_of_tag(
+                    B_md, plain_tensor_layout_tag);
+        } else
+            switch (bgmmc.wei_dt) {
+                case f32:
+                    // If the B memory descriptor matches both the transposed
+                    // and plain version, we chose to treat it as "plain" since
+                    // that saves us the extra time and scratchpad memory we
+                    // would need for an unnecessary transpose.
+                    if (memory_desc_wrapper(B_md).is_canonical()) {
+                        bgmmc.wei_tag = plain_tensor_layout_tag;
+                        return status::success;
+                    }
+                    if (blocked_B_layouts_allowed) {
+                        bgmmc.wei_tag = memory_desc_matches_one_of_tag(B_md,
+                                plain_tensor_layout_tag,
+                                transposed_tensor_layout_tag,
+                                blocked_64n_B_layout_tag,
+                                blocked_48n_B_layout_tag,
+                                blocked_32n_B_layout_tag,
+                                blocked_16n_B_layout_tag);
+                    } else {
+                        bgmmc.wei_tag = memory_desc_matches_one_of_tag(B_md,
+                                plain_tensor_layout_tag,
+                                transposed_tensor_layout_tag);
+                    }
+                    if (!allow_transposed_b
+                            && bgmmc.wei_tag == transposed_tensor_layout_tag)
+                        return status::unimplemented;
+                    break;
+
+                case bf16:
+                    if (!blocked_B_layouts_allowed)
+                        return status::unimplemented;
                     bgmmc.wei_tag = memory_desc_matches_one_of_tag(B_md,
-                            plain_tensor_layout_tag,
-                            transposed_tensor_layout_tag,
                             blocked_64n_B_layout_tag, blocked_48n_B_layout_tag,
                             blocked_32n_B_layout_tag, blocked_16n_B_layout_tag);
-                } else {
-                    bgmmc.wei_tag = memory_desc_matches_one_of_tag(B_md,
-                            plain_tensor_layout_tag,
-                            transposed_tensor_layout_tag);
-                }
-                if (!allow_transposed_b
-                        && bgmmc.wei_tag == transposed_tensor_layout_tag)
-                    return status::unimplemented;
-                break;
+                    break;
 
-            case bf16:
-                if (!blocked_B_layouts_allowed) return status::unimplemented;
-                bgmmc.wei_tag = memory_desc_matches_one_of_tag(B_md,
-                        blocked_64n_B_layout_tag, blocked_48n_B_layout_tag,
-                        blocked_32n_B_layout_tag, blocked_16n_B_layout_tag);
-                break;
-
-            default: return status::unimplemented;
-        }
+                default: return status::unimplemented;
+            }
 
         if (bgmmc.wei_tag == format_tag::undef) return status::unimplemented;
     }
@@ -922,6 +937,12 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     bgmmc.b_dt_sz = bgmmc.tr_b_dt_sz = types::data_type_size(bgmmc.wei_dt);
 
     bgmmc.is_bf32 = bm_conf_utils.is_bf32();
+    bgmmc.is_mxfp4 = bm_conf_utils.is_mxfp4();
+    if (bgmmc.is_mxfp4) {
+        // Copy-B widens packed MXFP4 weights before BF16 BRGEMM.
+        bgmmc.wei_dt = bf16;
+        bgmmc.tr_b_dt_sz = types::data_type_size(bf16);
+    }
 
     // Make BRGeMM compute MatMul as if it were in bfloat16, while down-convert
     // happens during copy-buffer computations
@@ -936,8 +957,10 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     const auto &src_scales = attr.scales_.get(DNNL_ARG_SRC);
     const auto &wei_scales = attr.scales_.get(DNNL_ARG_WEIGHTS);
     const bool has_wei_scales = !wei_scales.has_default_values();
-    bgmmc.with_scales = !src_scales.has_default_values() || has_wei_scales;
-    if (has_wei_scales) {
+    // MXFP4 group scales are consumed in copy-B, not the epilogue.
+    bgmmc.with_scales = !bgmmc.is_mxfp4
+            && (!src_scales.has_default_values() || has_wei_scales);
+    if (has_wei_scales && !bgmmc.is_mxfp4) {
         bgmmc.is_oscale_per_n
                 = wei_scales.get_mask() == (1 << (bgmmc.ndims - 1));
 
@@ -1156,6 +1179,11 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     // - nthr_K
     VCHECK_BG(compute_blocking_heuristic(bgmmc, bm_conf_utils),
             VERBOSE_BLOCKING_FAIL, "");
+
+    VCONDCHECK_BG(IMPLICATION(bgmmc.is_mxfp4,
+                          bgmmc.K_blk % 32 == 0 && bgmmc.wei_k_blk == 32
+                                  && bgmmc.N_blk % 2 == 0),
+            VERBOSE_BLOCKING_FAIL, "MXFP4 requires whole 32-element K groups");
 
     // MMLA packing fixes N blocking.
     assert(IMPLICATION(bgmmc.use_mmla, bgmmc.N_blk == mmla_n_block));

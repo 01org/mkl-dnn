@@ -147,11 +147,11 @@ tensor address does not skip staging because its contents may change.
 - One translation unit needs CUDA device code and therefore
   `-fsycl-targets=nvptx64-nvidia-cuda`.
 
-The build detects the frontend headers and the cuDNN version and compiles
-the implementation out when either is missing or too old, so the NVIDIA
-backend keeps its cuDNN 7.6 minimum and is built without this optional
-implementation against older cuDNN. The device-code flag is applied to the
-translation unit that needs it rather than the whole directory.
+The current build detects the frontend headers and the cuDNN version and
+compiles the implementation out when either is missing or too old, so the
+NVIDIA backend keeps its cuDNN 7.6 minimum and is built without this
+optional implementation against older cuDNN. The device-code flag is applied
+to the translation unit that needs it rather than the whole directory.
 
 The exact mechanism (a CMake option, automatic detection, or both) is an
 open question below.
@@ -320,5 +320,5 @@ We seek RFC approval before opening an implementation PR, particularly for:
    model": incoming dependencies waited for on the native stream, one
    published barrier event, and the `interop_task` path for non-USM arguments
    and out-of-order queues.
-4. The initial f16-only scope, test placement, and a separate PR for the
-   two generic SDPA validation fixes.
+4. The initial f16-only scope, test placement, and including the two generic
+   SDPA validation fixes in the implementation PR.

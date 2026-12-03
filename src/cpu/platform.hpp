@@ -170,7 +170,7 @@ bool DNNL_API prefer_ymm_requested();
 // implementations since these require specific code-path updates.
 bool DNNL_API has_data_type_support(data_type_t data_type);
 bool DNNL_API has_training_support(data_type_t data_type);
-bool DNNL_API has_optimized_gemm();
+bool has_optimized_gemm();
 float DNNL_API s8s8_weights_scale_factor();
 
 // Type of a cache. `data` covers the data and the unified caches. Only level 1

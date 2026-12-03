@@ -44,12 +44,12 @@ struct float8_e5m2_t {
     float8_e5m2_t(bfloat16_t f) { (*this) = f; }
 
     float8_e5m2_t DNNL_API &operator=(float f);
-    float8_e5m2_t DNNL_API &operator=(float16_t f);
-    float8_e5m2_t DNNL_API &operator=(bfloat16_t f);
+    float8_e5m2_t &operator=(float16_t f);
+    float8_e5m2_t &operator=(bfloat16_t f);
 
     DNNL_API operator float() const;
-    DNNL_API operator float16_t() const;
-    DNNL_API operator bfloat16_t() const;
+    operator float16_t() const;
+    operator bfloat16_t() const;
 
     float8_e5m2_t &operator+=(const float a) {
         (*this) = float {*this} + a;
@@ -67,12 +67,12 @@ struct float8_e4m3_t {
     float8_e4m3_t(bfloat16_t f) { (*this) = f; }
 
     float8_e4m3_t DNNL_API &operator=(float f);
-    float8_e4m3_t DNNL_API &operator=(float16_t f);
-    float8_e4m3_t DNNL_API &operator=(bfloat16_t f);
+    float8_e4m3_t &operator=(float16_t f);
+    float8_e4m3_t &operator=(bfloat16_t f);
 
     DNNL_API operator float() const;
-    DNNL_API operator float16_t() const;
-    DNNL_API operator bfloat16_t() const;
+    operator float16_t() const;
+    operator bfloat16_t() const;
 
     float8_e4m3_t &operator+=(const float a) {
         (*this) = float {*this} + a;

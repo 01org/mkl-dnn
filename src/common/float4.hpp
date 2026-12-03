@@ -35,12 +35,12 @@ struct float4_e2m1_t {
     float4_e2m1_t(bfloat16_t f) { (*this) = f; }
 
     float4_e2m1_t DNNL_API &operator=(float f);
-    float4_e2m1_t DNNL_API &operator=(float16_t f);
-    float4_e2m1_t DNNL_API &operator=(bfloat16_t f);
+    float4_e2m1_t &operator=(float16_t f);
+    float4_e2m1_t &operator=(bfloat16_t f);
 
     DNNL_API operator float() const;
-    DNNL_API operator float16_t() const;
-    DNNL_API operator bfloat16_t() const;
+    operator float16_t() const;
+    operator bfloat16_t() const;
 
     float4_e2m1_t &operator+=(const float a) {
         (*this) = float {*this} + a;

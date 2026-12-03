@@ -245,7 +245,6 @@ Additional rules to follow.
   configuration.
 * Prefer a running pointer over a computed index, to respect single-register
   addressing.
-* The public entry points in these headers are exported for unit testing.
 
 ## Builder Configuration and Lowering Support
 

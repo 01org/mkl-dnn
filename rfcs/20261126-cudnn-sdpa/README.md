@@ -7,7 +7,7 @@ primitive (`src/common/sdpa_pd.hpp`). The Graph API matches attention
 patterns and turns them into this primitive
 (`doc/graph_api/fusion_patterns/sdpa.md`). Implementations exist for Intel
 GPUs only: `src/gpu/gpu_sdpa_list.cpp` registers
-`intel::sdpa::micro_fwd_t` and `intel::sdpa::ref_fwd_t`.
+`intel::sdpa::micro_fwd_t` as the forward implementation.
 
 On the NVIDIA backend the implementation list is therefore empty, and the
 Graph API's Intel-only guard also prevents it from selecting the SDPA
@@ -147,10 +147,11 @@ tensor address does not skip staging because its contents may change.
 - One translation unit needs CUDA device code and therefore
   `-fsycl-targets=nvptx64-nvidia-cuda`.
 
-The current build detects the headers and disables the implementation
-when they are absent or too old, preserving builds without this optional
-implementation. The device-code flag is applied to the translation unit
-that needs it rather than the whole directory.
+The build detects the frontend headers and the cuDNN version and compiles
+the implementation out when either is missing or too old, so the NVIDIA
+backend keeps its cuDNN 7.6 minimum and is built without this optional
+implementation against older cuDNN. The device-code flag is applied to the
+translation unit that needs it rather than the whole directory.
 
 The exact mechanism (a CMake option, automatic detection, or both) is an
 open question below.
@@ -264,9 +265,10 @@ implementation, not the pattern.
 
 - Linux only, as for the rest of the NVIDIA backend.
 - DPC++ with CUDA support, with device code generation enabled.
-- cuDNN 9.0 or later is the implementation's runtime acceptance check.
-  The cited gtests, benchdnn and Graph API validation used cuDNN 9.27.0
-  on both sm_80 and sm_103; cuDNN 9.0 or 9.20 was not used for those runs.
+- cuDNN 9.0 or later is checked at build time, and again at primitive
+  creation against the cuDNN loaded at run time. The cited gtests,
+  benchdnn and Graph API validation used cuDNN 9.27.0 on both sm_80 and
+  sm_103; cuDNN 9.0 or 9.20 was not used for those runs.
 - cuDNN frontend headers 1.12 or later are required at build time;
   the cited tests used 1.23.
 - The compute capability acceptance check is major version at least 8;

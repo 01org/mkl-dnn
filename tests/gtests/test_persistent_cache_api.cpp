@@ -58,8 +58,7 @@ std::vector<uint8_t> change_engine_blob_runtime(
     return cache_blob;
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(
-        persistent_cache_api_test_t, TestPersistentCacheAPI) {
+TEST(persistent_cache_api_test_t, TestPersistentCacheAPI) {
     engine e = get_test_engine();
     auto pd = convolution_forward::primitive_desc {e,
             prop_kind::forward_training, algorithm::convolution_direct,
@@ -107,8 +106,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(
 }
 
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_OCL
-HANDLE_EXCEPTIONS_FOR_TEST(
-        persistent_cache_api_test_t, TestPersistentCacheAPIEngine) {
+TEST(persistent_cache_api_test_t, TestPersistentCacheAPIEngine) {
     using namespace dnnl::ocl_interop;
     engine test_engine = get_test_engine();
 
@@ -153,8 +151,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(
     check_engine_usable(eng);
 }
 #elif DNNL_GPU_RUNTIME == DNNL_RUNTIME_ZE
-HANDLE_EXCEPTIONS_FOR_TEST(
-        persistent_cache_api_test_t, TestPersistentCacheAPIEngine) {
+TEST(persistent_cache_api_test_t, TestPersistentCacheAPIEngine) {
     using namespace dnnl::ze_interop;
     engine test_engine = get_test_engine();
 
@@ -206,8 +203,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(
 
 #endif
 
-HANDLE_EXCEPTIONS_FOR_TEST(
-        persistent_cache_api_test_t, TestPersistentCacheAPIMemoryDesc) {
+TEST(persistent_cache_api_test_t, TestPersistentCacheAPIMemoryDesc) {
     engine e = get_test_engine();
     auto pd = convolution_forward::primitive_desc {e,
             prop_kind::forward_training, algorithm::convolution_direct,

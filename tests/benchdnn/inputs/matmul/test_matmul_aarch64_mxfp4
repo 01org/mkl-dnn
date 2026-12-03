@@ -1,0 +1,38 @@
+# MXFP4 weights: E2M1 data with an E8M0 scale for each 32-K group/column.
+# Native SVE128/SVE256 BF16 copy-B, including N tails and multiple K groups.
+--reset
+--mode=C
+--dt=bf16:f4_e2m1:bf16,bf16:f4_e2m1:f32
+--wtag=ab
+--attr-scales=wei:per_tensor:e8m0:32x1
+1x32:32x2
+1x64:64x6
+2x96:96x14
+4x128:128x16
+17x128:128x18
+4x256:256x64
+4x544:544x130
+4x1056:1056x258
+4x4096:4096x128
+31x64:64x512
+16x32:32x32
+4x64:64x4
+
+# Let the implementation choose the public weight layout.
+--wtag=any
+4x128:128x64
+4x96:96x14
+
+# Existing BF16/F32 epilogues must read live post-op metadata.
+--wtag=ab
+--attr-post-ops=relu
+4x128:128x64
+4x96:96x14
+--attr-post-ops=sum:0.5+relu
+4x128:128x64
+4x96:96x14
+
+# Bias uses the existing output epilogue, not the MXFP4 decoder.
+--attr-post-ops=
+--bia-dt=bf16,f32
+4x128:128x64

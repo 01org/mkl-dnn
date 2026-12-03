@@ -752,7 +752,8 @@ void emit_post_ops_stage(ir::ir_t &ir, const conf_t &cfg,
             const int n_elems = blk.ld_tail_mask != ir::vreg_t::none
                     ? cfg.blocking.ldb_tail
                     : cfg.blocking.ld_block;
-            ir.inject_postops(acc, blk_ptr, out_byte_off, n_elems, stage_regs);
+            ir.inject_postops(acc, blk_ptr, out_byte_off, n_elems, stage_regs,
+                    store_cfg.use_workspace);
             break;
         }
     }
@@ -1225,8 +1226,11 @@ size_t max_inject_postops_bytes(
     for (int bd = 0; bd < n_rows; bd++) {
         out_byte_off[bd] = cfg.store_off(store_cfg, bd, 0);
     }
+    const int n_workspace_vecs = store_cfg.use_workspace
+            ? ir::n_inject_postops_workspace_vecs(isa, cfg.output.post_ops)
+            : 0;
     return ir::inject_postops_bytes(isa, postops_config(cfg), out_byte_off,
-            store_cfg.max_postops_rhs_regs, /*n_workspace_vecs=*/0);
+            store_cfg.max_postops_rhs_regs, n_workspace_vecs);
 }
 
 // Builds the IR of `cfg` with as many innermost levels of each nest unrolled
@@ -1610,13 +1614,21 @@ status_t init_nest_confs(
 
     // The TMUL compute path passes a block in parts, so `emit_block()` loads
     // the right-hand-side arguments of the post-ops once, before the first
-    // part, into the vector registers the rows of an output path call leave.
-    // On the vector compute path the stage runs once per block, and the
-    // accumulators take the registers the arguments would need
-    // (`calculate_max_bcast_block()`), so the injector reads them itself.
+    // part, into the vector registers that the rows of an output path call
+    // and the workspace of the injector leave. With the workspace, the
+    // injector borrows no vector registers, so it stores and reloads none on
+    // each part. On the vector compute path the stage runs once per block,
+    // and the accumulators take the registers the arguments would need
+    // (`calculate_max_bcast_block()`). The injector reads the arguments
+    // itself there. It borrows vector registers and saves them once per
+    // block.
+    conf.nest_with_post_ops.store.use_workspace = is_tmul;
+    const int n_workspace_vecs = ir::n_inject_postops_workspace_vecs(
+            brg.isa_impl, conf.output.post_ops);
     conf.nest_with_post_ops.store.max_postops_rhs_regs = is_tmul
             ? isa_num_vregs(brg.isa_impl)
                     - conf.compute_path.rows_per_output_path_call
+                    - n_workspace_vecs
             : 0;
 
     // `jit_brgemm_kernel_t` ignores `prfC`, and the uker emits nothing for its
@@ -1747,7 +1759,8 @@ struct jit_brgemm_ir_kernel_t : public brgemm_kernel_t {
         : brgemm_kernel_t(jit_name(), isa), conf_(conf), tiles_(tiles) {}
 
     void generate() override {
-        ir::ir_t ir;
+        ir::ir_t ir(ir::n_inject_postops_workspace_vecs(
+                max_cpu_isa(), conf_.output.post_ops));
 
         // TMUL kernels pick the `level_form_t` of their levels to fit in L1i.
         // The others keep the ones that `init_conf()` sets.

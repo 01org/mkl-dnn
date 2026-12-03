@@ -233,6 +233,11 @@ struct output_conf_t {
 //   max_postops_rhs_regs  - the most right-hand-side arguments of
 //                           `injector_postops` that `load_stage_regs()` loads
 //                           in registers. The injector reads the others itself
+//   use_workspace         - the allocator provides the workspace registers of
+//                           the `inject_postops` operations of the
+//                           `injector_postops` stage, see
+//                           `ir::ir_t::inject_postops()`. Otherwise the
+//                           injector picks them itself and saves them
 struct store_conf_t {
     bool to_d = false;
     std::vector<output_stage_t> stages;
@@ -240,6 +245,7 @@ struct store_conf_t {
     bool prefetch = false;
     bool convert_acc = false;
     int max_postops_rhs_regs = 0;
+    bool use_workspace = false;
 
     bool has_stage(output_stage_t stage) const {
         return std::find(stages.begin(), stages.end(), stage) != stages.end();

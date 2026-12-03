@@ -451,17 +451,19 @@ struct gen_t : public primitive_t {
                     };
                     status = try_create();
                     if (status == status::success) {
+                        kernel_desc_.set_generated_str();
                         kernel_success = true;
                         gpu_info()
                                 << "[" << g() << "] use "
                                 << (ovr ? ""
                                         : pos() + (index >= 0 ? " pin " : " "))
                                 << kernel_desc_.resolved_str();
-                        gpu_info() << "[" << g() << "] final "
-                                   << kernel_desc_.str() << " launch k0="
-                                   << kernel_desc_.aux_params()->k0
-                                   << " wgK=" << kernel_desc_.aux_params()->wgK
-                                   << " hash=" << kernel_desc_.hash();
+                        gpu_info()
+                                << "[" << g() << "] final "
+                                << kernel_desc_.generated_str() << " launch k0="
+                                << kernel_desc_.aux_params()->k0
+                                << " wgK=" << kernel_desc_.aux_params()->wgK
+                                << " hash=" << kernel_desc_.hash();
                         return true;
                     }
                     skip("Kernel generation failed.");
@@ -497,6 +499,11 @@ struct gen_t : public primitive_t {
                 }
                 case (int)query::gpu_kernel_count: {
                     *(int *)result = kernel_count_;
+                    break;
+                }
+                case (int)query::gpu_kernel_string: {
+                    *(const char **)result
+                            = kernel_desc_.generated_str().c_str();
                     break;
                 }
                 default: return gemm::pd_t::query(what, idx, result);

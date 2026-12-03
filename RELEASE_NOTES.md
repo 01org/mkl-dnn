@@ -24,7 +24,14 @@
 TBD
 
 ## RISC-V Processors
-TBD
+* Improved performance of batch normalization forward training with computed statistics for `f32`, `f16`, and `bf16`.
+* Improved performance of `f32` layer normalization backward and `f16` layer normalization forward.
+* Improved performance of `f32` softmax and logsoftmax with non-contiguous reduction axes, and `f16`/`bf16` softmax on processors with vector lengths of 256 bits or greater.
+* Improved performance of pooling with channels-first layouts and `f16` max pooling with channels-last layouts.
+* Improved performance of `f32` resampling with channels-first layouts.
+* Improved performance of 1x1 convolution and inner product with `f16` destination.
+* Improved performance of `f16` and `bf16` matmul with `f32` bias.
+* Improved performance of contiguous reorder on processors with vector lengths of 1024 bits or greater.
 
 # Functionality
 
@@ -42,7 +49,7 @@ TBD
 
 * Extended [DynamicQuantize] and [DynamicDequantize] operations with support for `f8_e4m3` and `f8_e5m2` data types.
 * Extended [quantized Scaled Dot Product Attention (SDPA)] subgraphs with dynamic quantization.
-* Introduced [deterministic mode] support for graphs. SDPA subgraphs on Intel GPUs use a non-fused implementation in this mode.
+* Introduced [deterministic mode] support for graphs. SDPA backward subgraphs on Intel GPUs use a non-fused implementation in this mode.
 * Introduced the ability to query the implementation name of a compiled partition.
 * Introduced an example demonstrating per-head `f8_e4m3` quantized Scaled Dot Product Attention (SDPA).
 
@@ -50,6 +57,9 @@ TBD
 [DynamicDequantize]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_op_dynamicdequantize.html
 [quantized Scaled Dot Product Attention (SDPA)]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_graph_sdpa_quantized.html
 [deterministic mode]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_attributes_deterministic.html
+
+## RISC-V Processors
+* Promoted support for RISC-V 64-bit (RV64) processors to production quality.
 
 # Usability
 

@@ -761,6 +761,7 @@ void jit_brdgmm_kernel_t<Wmm>::load_a(
     const auto addr = ptr[reg_aux_A + A_offset(m_i, n_i)
             + is_tail_block * v_i * simd_w_ * brg.typesize_A];
     if (IMPLICATION(mask_flag, isa_has_masks(brg.isa_impl))) {
+        const Vmm vmma_nomask = vmma;
         vmma = maybe_mask(vmma, mask_flag, false);
         if (brg.dt_a == data_type::f32) {
             vmovups(vmma, addr);
@@ -789,8 +790,20 @@ void jit_brdgmm_kernel_t<Wmm>::load_a(
                 vcvtph2ps(vmma, addr);
         } else if (utils::one_of(brg.dt_a, data_type::s8, data_type::u8)) {
             if (is_fast_vnni_int8()) {
-                assert(!mask_flag);
-                vbroadcasti32x4(vmma, addr);
+                // The elements past the tail are not stored, so a tail of
+                // 4 or 8 bytes is broadcast as is. The code of the tail
+                // block is not shared with full blocks, see compute_loop().
+                if (mask_flag && substep_simd == 8) {
+                    vpbroadcastq(vmma_nomask, addr);
+                } else if (mask_flag && substep_simd == 4) {
+                    vpbroadcastd(vmma_nomask, addr);
+                } else if (mask_flag) {
+                    // k_mask has a bit per channel, here it masks bytes.
+                    const Xmm xmma(vmma.getIdx());
+                    vmovdqu8(xmma | k_mask | T_z, addr);
+                    vshufi32x4(vmma_nomask, vmma_nomask, vmma_nomask, 0);
+                } else
+                    vbroadcasti32x4(vmma, addr);
             } else
                 vpmovzxbd(vmma, addr);
         }
@@ -1306,9 +1319,11 @@ void jit_brdgmm_kernel_t<Wmm>::compute_loop() {
     const bool do_loop_m = loop_m > 1;
 
     const bool has_n_block2_tail = n_block2_tail() > 0;
+    // The fast int8 path loads a tail of A in its own way, see load_a(), so
+    // the code of the tail block is not shared with the full blocks.
     const bool need_separate_n_block1_tail_block = n_block1_tail() != 0
             && !has_n_block2_tail && nb_n_block2() > 1
-            && !isa_has_masks(brg.isa_impl);
+            && (!isa_has_masks(brg.isa_impl) || is_fast_vnni_int8());
     const dim_t loop_n = nb_n_block2() - has_n_block2_tail
             - need_separate_n_block1_tail_block;
     const bool do_loop_n = loop_n > 1;
@@ -1356,8 +1371,10 @@ void jit_brdgmm_kernel_t<Wmm>::compute_loop() {
             }
         }
 
-        if (need_separate_n_block1_tail_block)
+        if (need_separate_n_block1_tail_block) {
+            if (isa_has_masks(brg.isa_impl)) kmovd(k_mask, k_tail_mask);
             batch_loop(m_blocks, n_blocks, true);
+        }
 
         if (has_n_block2_tail) {
             batch_loop(m_blocks, n_block2_tail(), n_block1_tail() != 0);
@@ -1368,7 +1385,8 @@ void jit_brdgmm_kernel_t<Wmm>::compute_loop() {
         Label m_loop_label;
         const int m_blocks = m_block2();
         const bool reset_mask = isa_has_masks(brg.isa_impl)
-                && n_block1_tail() != 0 && do_loop_n && !has_n_block2_tail;
+                && n_block1_tail() != 0 && !has_n_block2_tail
+                && (do_loop_n || need_separate_n_block1_tail_block);
 
         xor_(reg_aux_M, reg_aux_M);
         xor_(reg_a_offset, reg_a_offset);

@@ -19,10 +19,11 @@
 
 #include "oneapi/dnnl/dnnl.hpp"
 
+#include "src/common/utils.hpp"
+#include "src/gpu/intel/engine.hpp"
+
 #include <cstdlib>
 #include <iostream>
-
-extern "C" const char *dnnl_impl_gpu_intel_get_isa_name(dnnl_engine_t engine);
 
 namespace dnnl {
 
@@ -48,8 +49,8 @@ protected:
                 "GPU engine not found.");
 
         eng = engine(engine::kind::gpu, 0);
-        SKIP_IF(dnnl_impl_gpu_intel_get_isa_name(eng.get())
-                        != std::string("xe_hpc"),
+        SKIP_IF(!impl::utils::downcast<impl::gpu::intel::engine_t *>(eng.get())
+                         ->is_xe_hpc(),
                 "Test is for PVC only");
 
         params = ::testing::TestWithParam<decltype(params)>::GetParam();
@@ -100,7 +101,9 @@ protected:
 
 TEST_P(test_regression_conv_pvc_war_t, Tests) {}
 
-GPU_INSTANTIATE_TEST_SUITE_P(All, test_regression_conv_pvc_war_t,
+// The test creates a GPU engine on its own, so it doesn't depend on the test
+// engine kind that drops `_GPU` suffixed instances by default.
+INSTANTIATE_TEST_SUITE_P(All, test_regression_conv_pvc_war_t,
         ::testing::Values(conv_params_t {8, 32, 64, 128, 128, 3},
                 conv_params_t {1, 64, 64, 256, 256, 3}));
 

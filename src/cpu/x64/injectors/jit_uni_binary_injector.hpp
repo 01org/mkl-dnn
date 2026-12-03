@@ -324,6 +324,23 @@ public:
             const dnnl_post_ops::entry_t &post_op) const;
 
     /*
+     * Checks if the RHS of `post_op` is a per-channel vector that depends only
+     * on the channel position of a destination vector, see preload_per_oc_rhs.
+     */
+    bool is_per_oc_rhs_preloadable(const dnnl_post_ops::entry_t &post_op) const;
+
+    /*
+     * Loads into Vmm(vmm_idx), as f32, the RHS slice of `post_op` for the
+     * destination vector at `out_reg` + `out_off` bytes. Returns false and
+     * emits nothing if the post-op is not eligible. On success, the host may
+     * add {rhs_arg_idx, vmm_idx} to rhs_arg_dynamic_params_t::preloaded_rhs
+     * for every destination vector with the same channel position.
+     */
+    bool preload_per_oc_rhs(int vmm_idx, int rhs_arg_idx,
+            const dnnl_post_ops::entry_t &post_op, const Xbyak::Reg64 &out_reg,
+            dim_t out_off, bool with_tail) const;
+
+    /*
      * Reads a value from `base + byte_off` into vmm `dst` as f32, reusing the
      * RHS load path (`load_rhs` and its helpers). The sum post-op uses it to
      * read the accumulator's previous value, so the RHS infrastructure

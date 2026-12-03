@@ -1772,6 +1772,30 @@ void jit_brgemm_kernel_t<Wmm>::apply_post_ops(int bd_block, int ld_block2,
 
     if (brg.with_binary) param1.restore();
 
+    // A per-channel RHS is the same for all rows of an ld block when a row
+    // shift keeps the channel, so it is loaded once per ld block into free
+    // registers below the accumulators. Registers 0..3 are left to the
+    // injector helper, the saturation bounds and the bf16 emulation. The
+    // post-ops then run per ld block, which an eltwise injector pays for
+    // with its register saving on every call.
+    static constexpr int po_rhs_per_oc_start = 4;
+    assert(po_rhs_per_oc_start > vmm_one_bytes().getIdx()
+            && po_rhs_per_oc_start > bf16_emu_reserv_4().getIdx());
+    if (brg.with_binary && !brg.is_gemv && !brg.is_runtime_ldd && bd_block > 1
+            && is_superset(brg.isa_impl, avx512_core)
+            && IMPLICATION(brg.with_eltwise, ld_block2 == 1)) {
+        std::vector<injector::per_oc_group_t> groups(ld_block2);
+        for (int ld = 0; ld < ld_block2; ld++) {
+            groups[ld].with_tail = is_ld_tail && ld + 1 == ld_block2;
+            for (int bd = 0; bd < bd_block; bd++)
+                groups[ld].acc_idx_to_out_off.emplace(
+                        accm(ld_block2, bd, ld).getIdx(), D_offset(bd, ld));
+        }
+        if (postops_injector_->compute_vector_range_per_oc(groups, reg_aux_D,
+                    brg.LDD, po_rhs_per_oc_start,
+                    max_effective_vregs - bd_block * ld_block2))
+            return;
+    }
     const int bd_block_shift = brg.is_runtime_ldd ? 1 : bd_block;
     for (int bd_block_idx = 0; bd_block_idx < bd_block;
             bd_block_idx += bd_block_shift) {

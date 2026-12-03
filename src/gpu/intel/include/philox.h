@@ -35,7 +35,8 @@
    A block is the output of one Philox call: four 32-bit words (128 bits).
    A value is the random number of one element: a 32-bit word, or a 16-bit
    half-word of a block. Dropout compares a value against
-   get_dropout_threshold(); 16-bit values are the top half of a 32-bit one.
+   get_dropout_threshold(); a 16-bit value v stands for the 32-bit
+   (v << 16) | 0x8000.
 
    Function                        Rounds Returns / used by
    philox_4x32_key_schedule          -    keys for *_ctr_w_keys(), per seed
@@ -178,7 +179,7 @@ uint philox_4x32_dropout_w_offset(long idx, long seed, long offset) {
     const uint4 blk = philox_4x32_vec4_ctr_w_keys(
             philox_4x32_ctr_w_offset((ulong)idx & ~7UL, (ulong)offset), ks.key0,
             ks.key1);
-    return (uint)as_ushort8(blk)[idx & 7L] << 16;
+    return ((uint)as_ushort8(blk)[idx & 7L] << 16) | 0x8000u;
 }
 
 uint philox_4x32(long idx, long seed) {

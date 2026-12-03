@@ -216,6 +216,11 @@ private:
     bool may_load_accumulators_ = false;
 
     bool handle_binary_po_offset_ = false;
+    // First zmm of the per-channel binary post-op RHS values, -1 when they are
+    // read from memory. They are loaded per ld block with bias and scales.
+    int po_rhs_per_oc_start_ = -1;
+    int n_po_rhs_per_oc_ = 0;
+    std::vector<binary_injector::preloaded_rhs_t> po_rhs_per_oc_;
     bool prepare_post_ops_registers_once_ = false;
 
     const char *bd_mask_buffer_ptr_ = nullptr;
@@ -1418,6 +1423,11 @@ void jit_brgemm_amx_uker_t::apply_post_ops_to_range(
         brgemm_iteration_t &bi, int bd_start, int bd_finish, int bdb, int ldb) {
     binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
     rhs_arg_params.preloaded_rhs = bi.preloaded_po_rhs;
+    if (po_rhs_per_oc_start_ >= 0) {
+        assert(ldb < static_cast<int>(po_rhs_per_oc_.size()));
+        rhs_arg_params.preloaded_rhs.insert(
+                po_rhs_per_oc_[ldb].begin(), po_rhs_per_oc_[ldb].end());
+    }
     const auto ldb_pos = bi.ldi->pos(ldb);
     const auto is_ld_tail = bi.ldi->is_tail(ldb);
 
@@ -1562,6 +1572,22 @@ void jit_brgemm_amx_uker_t::prepare_post_ops_registers(brgemm_iteration_t &bi) {
                     = EVEX_compress_addr(reg_bias, bias_offset(ldi->pos(ldb)));
             auto k_mask = ldi->is_tail(ldb) ? ld_tail_mask : ld_full_mask;
             cvt2ps(brg.dt_bias, zmm_bias(ldb), ptr_bias, true, false, k_mask);
+        }
+    }
+
+    if (po_rhs_per_oc_start_ >= 0) {
+        po_rhs_per_oc_.assign(ldi->block2(), {});
+        int vmm_idx = po_rhs_per_oc_start_;
+        for (int ldb = 0; ldb < ldi->block2(); ldb++) {
+            injector_utils::vmm_index_set_t vmm_idxs;
+            for (int i = 0; i < n_po_rhs_per_oc_; i++)
+                vmm_idxs.insert(vmm_idx++);
+            assert(vmm_idx <= zmm_po_rhs(n_zmm_po_rhs() - 1).getIdx() + 1);
+            // The channel position does not depend on the row, see generate().
+            po_rhs_per_oc_[ldb]
+                    = postops_injector_->preload_per_oc_vector_range(vmm_idxs,
+                            reg_D, ldi->pos(ldb) * ld_block_D_size_,
+                            ldi->is_tail(ldb));
         }
     }
 
@@ -4095,6 +4121,17 @@ void jit_brgemm_amx_uker_t::generate() {
             bi.preloaded_po_rhs
                     = postops_injector_->preload_scalar_vector_range(
                             po_rhs_vmm_idxs);
+
+            // A per-channel RHS is the same for all rows of an ld block when
+            // a row shift keeps the channel, so it is loaded once per ld
+            // block into the registers the scalar values left free. The
+            // eltwise injector takes its aux vmms from zmm0 up, below these.
+            const int n_scalar = static_cast<int>(bi.preloaded_po_rhs.size());
+            n_po_rhs_per_oc_ = postops_injector_->n_per_oc_preloadable(brg.LDD);
+            if (n_po_rhs_per_oc_ > 0
+                    && n_scalar + n_po_rhs_per_oc_ * brg.ld_block2
+                            <= n_zmm_po_rhs())
+                po_rhs_per_oc_start_ = zmm_po_rhs(0).getIdx() + n_scalar;
         }
         if (brg.brgattr.generate_skip_accumulation) {
             brgemm_iteration_t bi1;

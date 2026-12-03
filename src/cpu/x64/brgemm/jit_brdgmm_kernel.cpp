@@ -281,6 +281,28 @@ void jit_brdgmm_kernel_t<Wmm>::apply_post_ops(
 
     if (brg.with_binary) reg_binary_params.restore();
 
+    // A per-channel RHS is the same for all rows when a row shift keeps the
+    // channel, so it is loaded once per n block into the compute registers
+    // after vmm_b(0), the injector helper. Without saving of the vmms an
+    // eltwise injector may take those registers, so it is left out.
+    const int po_rhs_per_oc_start = vmm_b(0).getIdx() + 1;
+    if (brg.with_binary && !brg.with_eltwise && m_blocks > 1 && v_substep == 1
+            && is_superset(brg.isa_impl, avx512_core)) {
+        std::vector<injector::per_oc_group_t> groups(n_blocks);
+        for (int n_i = 0; n_i < n_blocks; n_i++) {
+            groups[n_i].with_tail = n_i + 1 == n_blocks && has_n_tail
+                    && get_substep_simd(n_i, 0, has_n_tail) < simd_w_;
+            for (int m_i = 0; m_i < m_blocks; m_i++)
+                groups[n_i].acc_idx_to_out_off.emplace(
+                        accm(m_blocks, n_blocks, m_i, n_i, 0).getIdx(),
+                        D_offset(m_i, n_i, 0));
+        }
+        if (postops_injector_->compute_vector_range_per_oc(groups, reg_aux_D,
+                    brg.LDD, po_rhs_per_oc_start,
+                    accm(m_blocks, n_blocks, 0, 0, 0).getIdx()))
+            return;
+    }
+
     // Sum post-op requires binary parameters to be set.
     const bool set_for_binary
             = brg.with_binary && with_binary_non_scalar_bcast_;

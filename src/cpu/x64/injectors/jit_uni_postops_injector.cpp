@@ -54,7 +54,8 @@ jit_uni_postops_injector_t<Vmm>::jit_uni_postops_injector_t(
     : post_ops_(post_ops)
     , host_(host)
     , binary_injector_(nullptr)
-    , inject_sum_(inject_sum) {
+    , inject_sum_(inject_sum)
+    , dst_d_(binary_static_params.rhs_arg_static_params.dst_d) {
 
     const auto &esp = eltwise_static_params;
     bool is_like_binary = false;
@@ -204,6 +205,83 @@ jit_uni_postops_injector_t<Vmm>::preload_scalar_vector_range(
         }
     });
     return preloaded_rhs;
+}
+
+template <typename Vmm>
+int jit_uni_postops_injector_t<Vmm>::n_per_oc_preloadable(dim_t ldd) const {
+    if (!binary_injector_) return 0;
+
+    int n = 0;
+    for (int i = 0; i < post_ops_.len(); i++)
+        n += binary_injector_->is_per_oc_rhs_preloadable(post_ops_.entry_[i]);
+    // A preloadable RHS implies the nspc layout, where the channel position
+    // is the offset modulo the number of channels.
+    if (n > 0 && ldd % dst_d_.dims()[1] != 0) return 0;
+    return n;
+}
+
+template <typename Vmm>
+binary_injector::preloaded_rhs_t
+jit_uni_postops_injector_t<Vmm>::preload_per_oc_vector_range(
+        const injector_utils::vmm_index_set_t &vmm_idxs,
+        const Xbyak::Reg64 &out_reg, dim_t out_off, bool with_tail) const {
+    binary_injector::preloaded_rhs_t preloaded_rhs;
+    if (!binary_injector_) return preloaded_rhs;
+
+    auto vmm_it = vmm_idxs.cbegin();
+    binary_injector_utils::for_each_post_op_with_rhs_arg_idx(post_ops_,
+            [&](int, const post_ops_t::entry_t &post_op, int rhs_arg_idx) {
+        if (vmm_it == vmm_idxs.cend()) return;
+        if (post_op.is_like_binary()
+                && binary_injector_->preload_per_oc_rhs(*vmm_it, rhs_arg_idx,
+                        post_op, out_reg, out_off, with_tail))
+            preloaded_rhs.emplace(rhs_arg_idx, *vmm_it++);
+    });
+    return preloaded_rhs;
+}
+
+template <typename Vmm>
+bool jit_uni_postops_injector_t<Vmm>::compute_vector_range_per_oc(
+        const std::vector<per_oc_group_t> &groups, const Xbyak::Reg64 &out_reg,
+        dim_t ldd, int rhs_vmm_start_idx, int rhs_vmm_end_idx) {
+    const int n_per_oc = n_per_oc_preloadable(ldd);
+    const int n_groups = static_cast<int>(groups.size());
+    if (n_per_oc == 0
+            || rhs_vmm_start_idx + n_per_oc * n_groups > rhs_vmm_end_idx)
+        return false;
+
+    const dim_t row_size = ldd * dst_d_.data_type_size();
+    MAYBE_UNUSED(row_size);
+    int rhs_vmm_idx = rhs_vmm_start_idx;
+    for (const auto &group : groups) {
+        assert(!group.acc_idx_to_out_off.empty());
+        // Any vector of a group gives its channel position, the first row is
+        // taken.
+        dim_t first_row_off = group.acc_idx_to_out_off.begin()->second;
+        for (const auto &acc : group.acc_idx_to_out_off)
+            first_row_off = nstl::min(first_row_off, acc.second);
+
+        binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
+        injector_utils::vmm_index_set_t acc_idxs;
+        for (const auto &acc : group.acc_idx_to_out_off) {
+            // Whole rows apart, so the channel position is the same.
+            assert((acc.second - first_row_off) % row_size == 0);
+            acc_idxs.insert(acc.first);
+            rhs_arg_params.vmm_idx_to_out_reg.emplace(acc.first, out_reg);
+            rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
+                    acc.first, acc.second);
+            if (group.with_tail)
+                rhs_arg_params.vmm_tail_idx_.emplace(acc.first);
+        }
+
+        injector_utils::vmm_index_set_t rhs_vmm_idxs;
+        for (int i = 0; i < n_per_oc; i++)
+            rhs_vmm_idxs.insert(rhs_vmm_idx++);
+        rhs_arg_params.preloaded_rhs = preload_per_oc_vector_range(
+                rhs_vmm_idxs, out_reg, first_row_off, group.with_tail);
+        compute_vector_range(acc_idxs, rhs_arg_params);
+    }
+    return true;
 }
 
 post_ops_ok_args_t::post_ops_ok_args_t(const cpu_isa_t isa,

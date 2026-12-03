@@ -561,7 +561,8 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
 
     const auto preloaded_rhs = rhs_arg_params.preloaded_rhs.find(rhs_arg_idx);
     if (preloaded_rhs != rhs_arg_params.preloaded_rhs.cend()) {
-        assert(is_scalar_rhs_preloadable(post_op));
+        assert(is_scalar_rhs_preloadable(post_op)
+                || is_per_oc_rhs_preloadable(post_op));
         const Vmm rhs_vmm(preloaded_rhs->second);
         assert(vmm_idxs.count(rhs_vmm.getIdx()) == 0);
         for (const auto vmm_idx : vmm_idxs) {
@@ -3709,6 +3710,67 @@ bool jit_uni_binary_injector_t<Vmm>::preload_scalar_rhs(int vmm_idx,
     const auto rhs_dt
             = get_src1_desc(post_op, rhs_arg_static_params_.dst_d).data_type;
     execute_broadcast_no_tail(rhs_dt, rhs_vmm, remove_bcast_bit(rhs_addr));
+    if (types::is_integral_dt(rhs_dt)) cvt_to_f32(rhs_vmm);
+    return true;
+}
+
+template <typename Vmm>
+bool jit_uni_binary_injector_t<Vmm>::is_per_oc_rhs_preloadable(
+        const dnnl_post_ops::entry_t &post_op) const {
+    if (!post_op.is_binary() || post_op.is_binary_with_ternary_op())
+        return false;
+    if (!is_arithmetic_alg(post_op.binary.alg)) return false;
+
+    const auto &dst_d = rhs_arg_static_params_.dst_d;
+    const auto src1_desc = get_src1_desc(post_op, dst_d);
+    // In the nspc layout a vector holds consecutive channels of one spatial
+    // point, so the slice depends on the channel position only.
+    if (get_rhs_arg_broadcasting_strategy(
+                src1_desc, dst_d, supported_strategy_set_)
+                    != broadcasting_strategy_t::per_oc
+            || injector_utils::get_layout_type(dst_d)
+                    != injector_utils::layout_t::nspc)
+        return false;
+    const auto rhs_dt = src1_desc.data_type;
+    return utils::one_of(rhs_dt, data_type::f32, data_type::s32, data_type::s8,
+                   data_type::u8, data_type::bf16)
+            && is_data_supported(isa_, rhs_dt);
+}
+
+template <typename Vmm>
+bool jit_uni_binary_injector_t<Vmm>::preload_per_oc_rhs(int vmm_idx,
+        int rhs_arg_idx, const dnnl_post_ops::entry_t &post_op,
+        const Xbyak::Reg64 &out_reg, dim_t out_off, bool with_tail) const {
+    if (!is_per_oc_rhs_preloadable(post_op)) return false;
+
+    const auto &sp = rhs_arg_static_params_;
+    // Any compute call may overwrite the helper vmm or its fallbacks.
+    assert(!utils::one_of(
+            vmm_idx, sp.rhs_dt_helper_vmm_idx, 0, isa_num_vregs(isa_) - 1));
+    // The rhs address is written before `out_reg` is read. The offset
+    // conversion reads `out_reg` first and keeps it when it is rax or rdx.
+    assert(!utils::one_of(out_reg, sp.rhs_addr_reg, sp.rhs_helper_reg,
+            sp.rhs_addr_cache_reg));
+
+    const injector_utils::register_preserve_guard_t register_guard {host_,
+            sp.preserve_gpr_helpers
+                    ? std::initializer_list<Xbyak::Reg64>({sp.rhs_addr_reg,
+                              sp.rhs_helper_reg, sp.rhs_addr_cache_reg,
+                              host_->rax, host_->rdx})
+                    : std::initializer_list<Xbyak::Reg64>(
+                              {sp.rhs_addr_cache_reg, host_->rax, host_->rdx}),
+            {}};
+
+    rhs_arg_dynamic_params_t rhs_arg_params;
+    rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, out_reg);
+    rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(vmm_idx, out_off);
+
+    const Vmm rhs_vmm(vmm_idx);
+    const auto rhs_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx, post_op,
+            rhs_arg_params, broadcasting_strategy_t::per_oc,
+            /* is_first = */ true, /* is_ternary_input = */ false);
+    const auto rhs_dt = get_src1_desc(post_op, sp.dst_d).data_type;
+    load_rhs(rhs_dt, rhs_vmm, rhs_addr, tail_lode_mode_t::DEFAULT, with_tail);
     if (types::is_integral_dt(rhs_dt)) cvt_to_f32(rhs_vmm);
     return true;
 }

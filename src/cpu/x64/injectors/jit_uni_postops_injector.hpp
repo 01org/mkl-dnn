@@ -18,6 +18,7 @@
 
 #include <map>
 #include <memory>
+#include <vector>
 
 #include "common/c_types_map.hpp"
 #include "common/primitive_attr.hpp"
@@ -37,6 +38,15 @@ namespace x64 {
 namespace injector {
 
 int aux_vec_count(const post_ops_t &post_ops, cpu_isa_t isa, bool is_fwd);
+
+// Accumulators that hold destination vectors of one channel position, see
+// jit_uni_postops_injector_t::compute_vector_range_per_oc().
+struct per_oc_group_t {
+    // Accumulator index mapped to the offset of its destination vector in
+    // bytes.
+    std::map<int, dim_t> acc_idx_to_out_off;
+    bool with_tail = false;
+};
 
 // The main mechanism of handling various post-ops types. It utilizes internally
 // specialized injectors to generate post-ops code to host primitive. Random
@@ -107,6 +117,32 @@ public:
     binary_injector::preloaded_rhs_t preload_scalar_vector_range(
             const injector_utils::vmm_index_set_t &vmm_idxs) const;
 
+    // Number of binary post-ops preload_per_oc_vector_range() can load when
+    // destination rows are `ldd` elements apart. It is 0 when a row shift
+    // changes the channel position.
+    int n_per_oc_preloadable(dim_t ldd) const;
+
+    // Loads the per-channel RHS of eligible binary post-ops once, as f32, for
+    // the destination vector at `out_reg` + `out_off` bytes, into registers
+    // taken in order from `vmm_idxs`. The result is valid in
+    // rhs_arg_dynamic_params_t::preloaded_rhs for every destination vector
+    // with the same channel position. The registers in `vmm_idxs` must be
+    // free.
+    binary_injector::preloaded_rhs_t preload_per_oc_vector_range(
+            const injector_utils::vmm_index_set_t &vmm_idxs,
+            const Xbyak::Reg64 &out_reg, dim_t out_off, bool with_tail) const;
+
+    // Generates code of post_ops chain for `groups` of accumulators. The
+    // per-channel RHS of eligible binary post-ops is loaded once per group
+    // into registers taken in order from the free range
+    // [`rhs_vmm_start_idx`, `rhs_vmm_end_idx`). The destination vector of an
+    // accumulator is at `out_reg` plus its offset, and destination rows are
+    // `ldd` elements apart. Returns false and generates nothing when no RHS
+    // can be loaded this way or the range is too short.
+    bool compute_vector_range_per_oc(const std::vector<per_oc_group_t> &groups,
+            const Xbyak::Reg64 &out_reg, dim_t ldd, int rhs_vmm_start_idx,
+            int rhs_vmm_end_idx);
+
     // Thin wrapper for eltwise injector specific function
     void prepare_table(bool gen_table);
 
@@ -124,6 +160,7 @@ private:
     std::map<int, jit_uni_sum_injector_t<Vmm>> idx_to_sum_injector_;
     // When unset, a sum entry is skipped because the kernel applies it itself.
     const bool inject_sum_;
+    const memory_desc_wrapper dst_d_;
 };
 
 enum post_op_type { sum = 0, eltwise, binary, prelu };

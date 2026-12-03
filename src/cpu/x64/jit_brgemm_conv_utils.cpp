@@ -65,6 +65,12 @@ bool wei_rd_can_be_padded(const jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa) {
     return one_of(jcp.wei_dt, bf16, f16, s8, f8_e5m2, f8_e4m3)
             && IMPLICATION(jcp.wei_dt == f16, isa != avx10_1_512);
 }
+
+// Whether a convolution with a single image has a small spatial size.
+bool is_small_os(const jit_brgemm_conv_conf_t &jcp) {
+    const dim_t os_cutoff = 400; // approximate and empiric
+    return jcp.mb == 1 && jcp.os < os_cutoff;
+}
 } // namespace
 
 namespace brgemm_convolution_utils {
@@ -1407,8 +1413,13 @@ float brg_blocking_t::est_eff_1x1() {
     const auto ur_eff = static_cast<float>(sp_block)
             / static_cast<float>(rnd_up(sp_block, ur));
 
-    // heuristic sp_block: for reduced rtus, prioritize a smaller sp_block
-    const auto heur_sp_block = is_reduced_rtus && sp_block != 0
+    // heuristic sp_block: for reduced rtus, prioritize a smaller sp_block,
+    // except for a small spatial size on amx where a block of almost the
+    // whole plane was faster (empiric, not measured on ACE)
+    const bool is_small_os_amx = is_amx(isa) && !is_ace && is_small_os(*this);
+    const bool is_small_sp_block_preferred
+            = is_reduced_rtus && sp_block != 0 && !is_small_os_amx;
+    const auto heur_sp_block = is_small_sp_block_preferred
             ? 1.f / static_cast<float>(sp_block)
             : static_cast<float>(sp_block);
     const auto brgemm_eff = squeeze_val(static_cast<float>(ur)
@@ -1423,8 +1434,16 @@ float brg_blocking_t::est_eff_1x1() {
     const auto work_amount
             = static_cast<dim_t>(mb) * ngroups * nb_oc * sp_amount;
 
-    const auto sp_eff
-            = static_cast<float>(sp) / static_cast<float>(rnd_up(sp, sp_block));
+    // By default the tail of the spatial dimension is charged as a whole
+    // sp_block. For a small spatial size it makes a block of almost the whole
+    // plane lose to much smaller blocks, so there the tail is charged by its
+    // own tiles, but by no more than sp_block.
+    const dim_t sp_tail = sp % sp_block;
+    const dim_t sp_tail_charged = is_small_os_amx
+            ? nstl::min<dim_t>(sp_block, rnd_up(sp_tail, amx_h))
+            : rnd_up(sp_tail, sp_block);
+    const auto sp_eff = static_cast<float>(sp)
+            / static_cast<float>(rnd_dn(sp, sp_block) + sp_tail_charged);
     const auto oc_block_eff
             = static_cast<float>(oc) / static_cast<float>(rnd_up(oc, oc_block));
 
@@ -2664,10 +2683,8 @@ status_t init_1x1_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
         // TODO: incorporate loop order into smart blocking selection
         auto wei_size = (size_t)jcp.oc * jcp.ic * jcp.wei_dsz;
         auto max_size = 0.75f * static_cast<float>(brg_blocking_t::L2);
-        const dim_t os = static_cast<dim_t>(jcp.od) * jcp.oh * jcp.ow;
-        const dim_t os_cutoff = 400; // approximate and empiric
-        const bool use_loop_ngcdhw = max_size < static_cast<float>(wei_size)
-                || (jcp.mb == 1 && os < os_cutoff);
+        const bool use_loop_ngcdhw
+                = max_size < static_cast<float>(wei_size) || is_small_os(jcp);
         jcp.loop_order = use_loop_ngcdhw ? loop_ngcdhw : loop_ndhwgc;
 
         // The blocking search below dispatches on both flags, so for ACE they

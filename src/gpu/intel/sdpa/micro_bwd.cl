@@ -104,8 +104,8 @@ inline uint4 dropout_vec4(ulong idx, long offset, uint16 key0, uint4 key1) {
     const uint4 r = philox_4x32_vec4_ctr_w_keys(
             philox_4x32_ctr_w_offset(idx & ~7UL, (ulong)offset), key0, key1);
     const uint2 w = (idx & 4) ? r.s23 : r.s01;
-    return (uint4)(w.s0 << 16, w.s0 & 0xFFFF0000u, w.s1 << 16,
-            w.s1 & 0xFFFF0000u);
+    return (uint4)((w.s0 << 16) | 0x8000u, (w.s0 & 0xFFFF0000u) | 0x8000u,
+            (w.s1 << 16) | 0x8000u, (w.s1 & 0xFFFF0000u) | 0x8000u);
 #else
     return (uint4)(philox_4x32_vec4_ctr_w_keys(
             philox_4x32_ctr_legacy((uint)idx), key0, key1)

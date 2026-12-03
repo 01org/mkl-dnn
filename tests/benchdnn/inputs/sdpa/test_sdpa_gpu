@@ -74,6 +74,22 @@
 # CI tests
 --batch=test_sdpa_ci
 
+# Dropout with offset. benchdnn treats p=0 as no dropout, so 1e-6 (keeps every
+# element after 16-bit rounding) stands in for it. p=0.99999 drops nearly every
+# element, so benchdnn reports it as mistrusted; that is expected.
+# Unaligned key lengths (257) exercise the shifted generator paths.
+--reset
+--dt=f16
+--dir=FWD_D
+--attr-dropout=1e-6:12345678:abx:1234:false,0.5:12345678:abx:1234:false,0.9:12345678:abx:1234:false,0.99999:12345678:abx:1234:false
+1x2x256x64:1x2x64x256:1x2x256x64
+1x2x256x64:1x2x64x257:1x2x257x64
+# Backward has no mask output.
+--dir=BWD_D
+--attr-dropout=1e-6:12345678:undef:1234:false,0.5:12345678:undef:1234:false,0.9:12345678:undef:1234:false,0.99999:12345678:undef:1234:false
+1x2x256x64:1x2x64x256:1x2x256x64
+1x2x256x64:1x2x64x257:1x2x257x64
+
 # fwks
 --reset
 --batch=option_set_fwks_key_gpu

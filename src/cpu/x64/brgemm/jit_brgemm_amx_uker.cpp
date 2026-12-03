@@ -569,7 +569,7 @@ private:
     void read_params();
     void load_accumulators(brgemm_iteration_t &bi);
 
-    void maybe_saturation(Xbyak::Zmm &zmm);
+    void maybe_saturation(Xbyak::Zmm &zmm, bool skip_ubound = false);
     void apply_alpha_beta_to_vector(
             int idx, const Address &addr, bool is_ld_tail);
     void apply_post_ops_to_range(brgemm_iteration_t &bi, int bd_start,
@@ -1460,7 +1460,8 @@ void jit_brgemm_amx_uker_t::apply_post_ops_to_range(
             start_idx, finish_idx, rhs_arg_params);
 }
 
-void jit_brgemm_amx_uker_t::maybe_saturation(Xbyak::Zmm &zmm) {
+void jit_brgemm_amx_uker_t::maybe_saturation(
+        Xbyak::Zmm &zmm, bool skip_ubound) {
     if (!dt_requires_saturation_) return;
     // For ACE, zmm_lbound/zmm_ubound (zmm8/zmm9) are reused as ace_zmm_B
     // registers and clobbered during computation, so restore the saturation
@@ -1468,8 +1469,8 @@ void jit_brgemm_amx_uker_t::maybe_saturation(Xbyak::Zmm &zmm) {
     if (brg.is_ace())
         init_saturate_f32(zmm_lbound, zmm_ubound, reg_tmp_gpr, data_type::f32,
                 brg.dt_d, false, use_sat_cvt_);
-    saturate_cvt_f32(
-            zmm, zmm_lbound, zmm_ubound, brg.dt_d, false, use_sat_cvt_);
+    saturate_cvt_f32(zmm, zmm_lbound, zmm_ubound, brg.dt_d, false, use_sat_cvt_,
+            skip_ubound);
 }
 
 void jit_brgemm_amx_uker_t::prepare_post_ops_registers_ldb(
@@ -2081,7 +2082,8 @@ void jit_brgemm_amx_uker_t::store_vector_with_post_ops(
         int idx, const Address &addr, bool is_ld_tail) {
     auto zmm = Zmm(idx);
 
-    maybe_saturation(zmm);
+    // u8 is stored with vpmovusdb below.
+    maybe_saturation(zmm, brg.dt_d == data_type::u8);
 
     auto ymm = Xbyak::Ymm(idx);
     auto xmm = Xbyak::Xmm(idx);

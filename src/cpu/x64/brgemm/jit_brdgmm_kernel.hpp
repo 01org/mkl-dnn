@@ -42,8 +42,11 @@ struct jit_brdgmm_kernel_t : public brgemm_kernel_t {
     brgemm_desc_t brg;
 
     static bool is_fast_vnni_int8(const brgemm_desc_t &brg) {
+        // With a tail, src zero point compensation masks vectors in the
+        // permuted layout, so it is not supported.
         return brg.is_dgmm && brg.is_int8 && brg.isa_impl == avx512_core_vnni
-                && brg.ldb_tail /*n_vlen_tail*/ == 0;
+                && IMPLICATION(brg.ldb_tail /*n_vlen_tail*/ != 0,
+                        brg.zp_type_a == brgemm_broadcast_t::none);
     }
 
     struct vmm_allocator_helper_t {

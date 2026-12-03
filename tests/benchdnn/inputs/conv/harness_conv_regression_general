@@ -504,3 +504,12 @@ mb2ic32ih9oc40oh9kh1ph0
 --dt=f16,bf16 --attr-post-ops=select:f8_e4m3.per_tensor,select:f8_e4m3.per_oc,select:f8_e4m3.common
 mb16ic32ih4oc16oh4kh1ph0
 mb1ic16384ih1oc16oh1kh3ph1
+
+# int8 depthwise with channel tails of 4, 8 and 5 and per-oc binary post-ops
+# (brdgmm)
+--reset
+--dt=u8:s8:u8,s8:s8:f32
+--attr-post-ops=,add:f32:per_oc,mul:s8:per_oc+div:f32:per_oc
+g20mb1ic20ih9oc20oh9kh3ph1
+g24mb1ic24ih9oc24oh9kh3ph1
+g37mb2ic37ih7oc37oh7kh3ph1

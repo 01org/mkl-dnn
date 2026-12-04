@@ -7,6 +7,15 @@
 --brgemm-attr=,use_uker:1
 --batch=option_set_bf16
 
+# Scales and bias
+## The scales and the bias are applied with one fma.
+--reset
+--brgemm-attr=,use_uker:1
+--dt=bf16:bf16:bf16
+--bia_dt=undef,bf16
+--attr-scales=src:common:0.5+wei:per_oc,wei:per_oc+dst:common:5
+--batch=option_set_bf16
+
 # Roll loop hints
 # Both batch kinds cover the run-time bs walk; interleaved tile stores keep
 # the bs loop unrolled, hence use_interleave_stores:0 for its hint.

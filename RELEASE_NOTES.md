@@ -21,7 +21,19 @@
 [Scaled Dot Product Attention (SDPA)]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_graph_sdpa.html
 
 ## AArch64 Processors
-TBD
+* Improved performance of `f32` matmul on platforms with 128-bit SVE support.
+* Improved performance of `f32`, `f16`, `bf16` matmul, especially when used with with `sum`, and `relu` post-ops.
+* Improved performance of `bf16` matmul and convolution on platforms with SVE BFMMLA instructions.
+* Improved performance of NHWC `f32`, `f16`, and `bf16` convolutions, especially with `fpmath_mode::bf16` or `accumulation_mode::relaxed`.
+* Improved performance of `f16` depthwise convolution on platforms with ASIMD support.
+* Improved performance of 1x1 convolutions.
+* Improved performance of `f16`, and `bf16` layer normalisation.
+* Improved performance of the `f16`, and `bf16` binary primitive.
+* Improved performance of batch normalisation with a `relu` post-op.
+* Improved performance of binary post-ops with a scalar broadcasted second operand.
+* Improved performance of binary post-ops when the second operand format tag is set to `any`.
+* Improved performance of the `swish` post-op on platforms with SVE and ASIMD support.
+* Improved performance of the matmul, convolution, and shuffle primitives on threadpool runtimes.
 
 ## RISC-V Processors
 * Improved performance of batch normalization forward training with computed statistics for `f32`, `f16`, and `bf16`.
@@ -85,6 +97,12 @@ TBD
 
 [BLAS-like API]: https://uxlfoundation.github.io/oneDNN/v3.15/group_dnnl_api_blas.html
 [matmul primitive]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_matmul.html
+
+## AArch64 Processors
+* Fixed an out-of-bounds memory read in `bf16` shuffle on platforms with ASIMD support.
+* Fixed a build error when using the `ONEDNN_AARCH64_USE_ACL=ON` build option with `ONEDNN_CPU_RUNTIME=TREADPOOL`.
+* Fixed a bug when using the Graph API to call softmax with the `inf_as_zero` mode attribute.
+* Fixed an issue where dumps for linux-perf were not being created.
 
 # Thanks to our Contributors
 This release contains contributions from the [project core team] as well as Ayush-SinghBaiswar @AyushSinghBaiswar, Borys Perski @borysperski, Błażej Ożóg @bozog1, Codrut Irimie @CodrutIrimieARM, Deepak Soma Reddy @deepaks2, Gassan Salama @gassan-arm, @hugo-easlea, Hyacinth-of-Security @lxcxjxhx, Kamil Wieloch @kwieloch-intel, Keerthana KT @Keerthana-64, kongxin @kongxinjun, Leon Kennedy @leoken01, Max Freedom @MaxFreedomPollard, Mengfei Li @mengfei25, Miguel Martin @mmartinv, Mikhail Dvoretckii @mdvoretc-intel, Naveen Kumar @naveenthangudu, Nikita Shulga @malfet, Omkar Vivek Sabnis @osabnis, Pranav Singh @Pranavsingh431, Radhika @radhika1314, Sami Koneru-Ansari @SamiKoneru, @velonica0, @VijayabaskarR-06, Wang hongyan @ww8191201-coder, and 吴均浦 @Junpu-Wu.

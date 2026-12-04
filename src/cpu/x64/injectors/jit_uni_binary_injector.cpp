@@ -586,6 +586,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
             src1_desc, rhs_arg_static_params_.dst_d, supported_strategy_set_);
     const auto rhs_arg_data_type = src1_desc.data_type;
     const auto needs_ternary_input = post_op.is_binary_with_ternary_op();
+    const auto src2_desc = get_src2_desc(post_op, dst_d);
     const auto &vmm_tail_idx = rhs_arg_params.vmm_tail_idx_;
     const bool tail_exists_in_range = !vmm_tail_idx.empty();
     // Strategies that read the right-hand side through a broadcast address,
@@ -676,9 +677,11 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
         // Reuse the converted scalar only within this invocation. Exact tails
         // and an overlapping helper retain the per-vector path below.
         const Vmm rhs_vmm(vmm_hint);
-        const auto rhs_addr
-                = prepare_rhs_arg_addr(start_idx, rhs_arg_idx, post_op,
-                        rhs_arg_params, rhs_broadcasting_strategy, true, false);
+        const auto rhs_addr = prepare_rhs_arg_addr(start_idx, rhs_arg_idx,
+                rhs_arg_params, rhs_broadcasting_strategy,
+                rhs_arg_static_params_.rhs_addr_reg,
+                rhs_arg_static_params_.rhs_addr_cache_reg, src1_desc, true,
+                false);
         execute_broadcast_no_tail(
                 rhs_arg_data_type, rhs_vmm, remove_bcast_bit(rhs_addr));
         for (const auto vmm_idx : vmm_idxs) {
@@ -712,8 +715,10 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
             const auto rhs2_arg_data_type
                     = get_src2_desc(post_op, dst_d).data_type;
             rhs2_arg_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx + 1,
-                    post_op, rhs_arg_params,
-                    broadcasting_strategy_t::no_broadcast, true, true);
+                    rhs_arg_params, broadcasting_strategy_t::no_broadcast,
+                    rhs_arg_static_params_.rhs_addr_reg,
+                    rhs_arg_static_params_.rhs_addr_cache_reg, src2_desc, true,
+                    true);
 
             const bool ternary_with_tail = rhs_arg_static_params_.is_tail
                     && vmm_tail_idx.find(vmm_idx) != vmm_tail_idx.cend();
@@ -736,8 +741,10 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
                 || rhs_arg_params_differ(vmm_idx, vmm_idx - 1, rhs_arg_params,
                         rhs_broadcasting_strategy)
                 || load_addr) {
-            rhs1_arg_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx, post_op,
+            rhs1_arg_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx,
                     rhs_arg_params, rhs_broadcasting_strategy,
+                    rhs_arg_static_params_.rhs_addr_reg,
+                    rhs_arg_static_params_.rhs_addr_cache_reg, src1_desc,
                     is_start_idx || load_addr, false);
         }
 
@@ -812,19 +819,15 @@ std::vector<Xbyak::Reg64> jit_uni_binary_injector_t<Vmm>::get_gpr_to_preserve(
 
 template <typename Vmm>
 Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
-        int rhs_arg_idx, const dnnl_post_ops::entry_t &post_op,
-        const rhs_arg_dynamic_params_t &rhs_arg_params,
-        const broadcasting_strategy_t rhs_broadcasting_strategy, bool is_first,
-        bool is_ternary_input) const {
+        int rhs_arg_idx, const rhs_arg_dynamic_params_t &rhs_arg_params,
+        const broadcasting_strategy_t rhs_broadcasting_strategy,
+        const Xbyak::Reg64 &rhs_addr_reg,
+        const Xbyak::Reg64 &rhs_addr_cache_reg, const memory_desc_t &rhs_md,
+        bool is_first, bool is_ternary_input) const {
 
     static constexpr auto rhs_arg_ptr_size = sizeof(const void *);
-    const auto &rhs_addr_reg = rhs_arg_static_params_.rhs_addr_reg;
-    const auto &rhs_addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
     const auto &abi_param_offset = rhs_arg_static_params_.abi_param_offset;
     const auto &rhs_helper_reg = rhs_arg_static_params_.rhs_helper_reg;
-    const auto &rhs_md = is_ternary_input
-            ? get_src2_desc(post_op, rhs_arg_static_params_.dst_d)
-            : get_src1_desc(post_op, rhs_arg_static_params_.dst_d);
     const auto rhs_arg_elem_size = types::data_type_size(rhs_md.data_type);
 
     if (is_first || is_ternary_input) {
@@ -3518,11 +3521,13 @@ bool jit_uni_binary_injector_t<Vmm>::preload_scalar_rhs(int vmm_idx,
             rhs_arg_static_params_.preserve_gpr_helpers, host_,
             {rhs_arg_static_params_.rhs_addr_reg}};
     const Vmm rhs_vmm(vmm_idx);
-    const auto rhs_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx, post_op,
+    const auto src1_desc = get_src1_desc(post_op, rhs_arg_static_params_.dst_d);
+    const auto rhs_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx,
             rhs_arg_dynamic_params_t(), broadcasting_strategy_t::scalar,
+            rhs_arg_static_params_.rhs_addr_reg,
+            rhs_arg_static_params_.rhs_addr_cache_reg, src1_desc,
             /* is_first = */ true, /* is_ternary_input = */ false);
-    const auto rhs_dt
-            = get_src1_desc(post_op, rhs_arg_static_params_.dst_d).data_type;
+    const auto rhs_dt = src1_desc.data_type;
     execute_broadcast_no_tail(rhs_dt, rhs_vmm, remove_bcast_bit(rhs_addr));
     if (types::is_integral_dt(rhs_dt)) cvt_to_f32(rhs_vmm);
     return true;
@@ -3580,10 +3585,12 @@ bool jit_uni_binary_injector_t<Vmm>::preload_per_oc_rhs(int vmm_idx,
     rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(vmm_idx, out_off);
 
     const Vmm rhs_vmm(vmm_idx);
-    const auto rhs_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx, post_op,
-            rhs_arg_params, broadcasting_strategy_t::per_oc,
+    const auto src1_desc = get_src1_desc(post_op, sp.dst_d);
+    const auto rhs_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx,
+            rhs_arg_params, broadcasting_strategy_t::per_oc, sp.rhs_addr_reg,
+            sp.rhs_addr_cache_reg, src1_desc,
             /* is_first = */ true, /* is_ternary_input = */ false);
-    const auto rhs_dt = get_src1_desc(post_op, sp.dst_d).data_type;
+    const auto rhs_dt = src1_desc.data_type;
     load_rhs(rhs_dt, rhs_vmm, rhs_addr, tail_lode_mode_t::DEFAULT, with_tail);
     if (types::is_integral_dt(rhs_dt)) cvt_to_f32(rhs_vmm);
     return true;

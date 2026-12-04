@@ -408,9 +408,10 @@ private:
      * ptr to it.
      */
     Xbyak::Address prepare_rhs_arg_addr(int vmm_idx, int rhs_arg_idx,
-            const dnnl_post_ops::entry_t &post_op,
             const rhs_arg_dynamic_params_t &rhs_arg_params,
-            const broadcasting_strategy_t rhs_broadcasting_strategy,
+            broadcasting_strategy_t rhs_broadcasting_strategy,
+            const Xbyak::Reg64 &rhs_addr_reg,
+            const Xbyak::Reg64 &rhs_addr_cache_reg, const memory_desc_t &rhs_md,
             bool is_first, bool is_ternary_input) const;
     /*
      * Loads data and applies particular binary operation.

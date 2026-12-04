@@ -475,3 +475,9 @@ g960mb32ic960ih7oc960oh7kh5ph2
 --reset
 --dt=bf16:bf16:bf16 --dir=FWD_I
 g1mb1ic48ih10iw1oc48kh128kw1ph64pw0
+
+# f32 inputs with bf16 dst on AMX must not dispatch to non-tmm AMX brgemm conv
+--reset
+--dir=FWD_I --dt=f32:f32:bf16 --attr-post-ops=abs+relu:-1
+mb67ic16ih7oc176oh4kh6ph2
+mb67ic16ih7oc176oh7kh1ph0

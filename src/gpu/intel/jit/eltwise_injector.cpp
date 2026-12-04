@@ -28,6 +28,10 @@ namespace jit {
 
 using namespace ngen;
 
+namespace {
+constexpr float log2e = 1.44269502162933349609375f; // log_2(e)
+} // namespace
+
 template <typename ngen_generator_t>
 int eltwise_injector_f32_t<ngen_generator_t>::min_scratch_regs() {
     using namespace alg_kind;
@@ -162,7 +166,8 @@ int eltwise_injector_f32_t<ngen_generator_t>::phase_count(alg_kind_t alg) {
             case eltwise_relu:
             case eltwise_relu_use_dst_for_bwd: return (alpha_ == 0) ? 1 : 2;
             case eltwise_soft_relu: return 10;
-            case eltwise_swish: return (hw() < gpu_xe3p) ? 5 : 3;
+            case eltwise_swish:
+                return phase_count(alg_kind::eltwise_logistic) + 1;
             case eltwise_tanh:
             case eltwise_tanh_use_dst_for_bwd: return (hw() < gpu_xe3p) ? 6 : 1;
             case eltwise_linear: return (beta_ == 0) ? 1 : 2;
@@ -171,8 +176,7 @@ int eltwise_injector_f32_t<ngen_generator_t>::phase_count(alg_kind_t alg) {
             case eltwise_clip_v2_use_dst_for_bwd: return 2;
             case eltwise_gelu_tanh: return 8;
             case eltwise_logistic:
-            case eltwise_logistic_use_dst_for_bwd:
-                return (hw() < gpu_xe3p) ? 4 : 1;
+            case eltwise_logistic_use_dst_for_bwd: return 4;
             default: break;
         }
     } else {
@@ -221,7 +225,6 @@ void eltwise_injector_f32_t<ngen_generator_t>::soft_relu_compute_fwd_inner(
         int simd, const ngen::GRF &input, const ngen::GRF &temp,
         const ngen::GRF &dest, int phase, int off, float alpha) {
     const float exp_overflow_bound = 88.72283172607421875f;
-    const float log2e = 1.44269502162933349609375f;
     const float reciproc_log2e = 1.f / log2e; // 1 / log_2(e)
     switch (phase) {
         case 0: h->mul(simd, temp, input, alpha); break;
@@ -261,7 +264,6 @@ template <typename ngen_generator_t>
 void eltwise_injector_f32_t<ngen_generator_t>::tanh_compute_fwd(
         int simd, const ngen::GRF &r, int phase, int off, int batch) {
     if (hw() < gpu_xe3p) {
-        const float log2e = 1.44269502162933349609375f; // log_2(e)
         auto one_half = scratch_[0].f(7);
         auto a = scratch_[off + batch].f();
         switch (phase) {
@@ -584,25 +586,15 @@ void eltwise_injector_f32_t<ngen_generator_t>::philox_4x32(
 template <typename ngen_generator_t>
 void eltwise_injector_f32_t<ngen_generator_t>::swish_compute_fwd(
         int simd, const ngen::GRF &r, int phase, int off) {
+    // swish(x) = x * logistic(alpha * x)
     auto temp = scratch_[off].f();
-    if (hw() < gpu_xe3p) {
-        const float log2e = 1.442695f; // log_2(e)
-        switch (phase) {
-            case 0: h->mul(simd, temp, r, -1.f * log2e * alpha_); break;
-            case 1: h->exp(simd, temp, temp); break;
-            case 2: h->add(simd, temp, temp, 1.f); break;
-            case 3: h->inv(simd, temp, temp); break;
-            case 4: h->mul(simd, r, r, temp); break;
-            default: assert(!"invalid phase");
-        }
-    } else {
-        switch (phase) {
-            case 0: h->mul(simd, temp, r, alpha_); break;
-            case 1: h->sigm(simd, temp, temp); break;
-            case 2: h->mul(simd, r, r, temp); break;
-            default: assert(!"invalid phase");
-        }
-    }
+    const int logistic_phases = phase_count(alg_kind::eltwise_logistic);
+    if (phase < logistic_phases)
+        logistic_compute_fwd_inner(simd, r, temp, phase, alpha_);
+    else if (phase == logistic_phases)
+        h->mul(simd, r, r, temp);
+    else
+        assert(!"invalid phase");
 }
 
 template <typename ngen_generator_t>
@@ -651,24 +643,29 @@ void eltwise_injector_f32_t<ngen_generator_t>::gelu_tanh_compute_fwd(
     }
 }
 
+// dest = logistic(alpha * input) = 1 / (1 + exp(-alpha * input))
+//
+// Note: the native sigm instruction (Xe3p+) is not used here: its absolute
+// error (~1e-8) flushes or distorts tiny results (e.g. x * sigmoid(alpha * x)
+// in swish), which become significant under per-group dynamic scaling
+// (e.g. MX dst).
+template <typename ngen_generator_t>
+void eltwise_injector_f32_t<ngen_generator_t>::logistic_compute_fwd_inner(
+        int simd, const ngen::GRF &input, const ngen::GRF &dest, int phase,
+        float alpha) {
+    switch (phase) {
+        case 0: h->mul(simd, dest, input, -1.f * log2e * alpha); break;
+        case 1: h->exp(simd, dest, dest); break;
+        case 2: h->add(simd, dest, dest, 1.f); break;
+        case 3: h->inv(simd, dest, dest); break;
+        default: assert(!"invalid phase");
+    }
+}
+
 template <typename ngen_generator_t>
 void eltwise_injector_f32_t<ngen_generator_t>::logistic_compute_fwd(
         int simd, const ngen::GRF &r, int phase) {
-    if (hw() < gpu_xe3p) {
-        const float log2e = 1.442695f; // log_2(e)
-        switch (phase) {
-            case 0: h->mul(simd, r, r, -1.f * log2e); break;
-            case 1: h->exp(simd, r, r); break;
-            case 2: h->add(simd, r, r, 1.f); break;
-            case 3: h->inv(simd, r, r); break;
-            default: assert(!"invalid phase");
-        }
-    } else {
-        switch (phase) {
-            case 0: h->sigm(simd, r, r); break;
-            default: assert(!"invalid phase");
-        }
-    }
+    logistic_compute_fwd_inner(simd, r, r, phase, 1.f);
 }
 
 template <typename ngen_generator_t>

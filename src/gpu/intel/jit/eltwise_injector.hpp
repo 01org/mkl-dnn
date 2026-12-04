@@ -151,6 +151,8 @@ private:
             int simd, const ngen::GRF &r, int phase, float alpha, float beta);
     void gelu_tanh_compute_fwd(
             int simd, const ngen::GRF &r, int phase, int off);
+    void logistic_compute_fwd_inner(int simd, const ngen::GRF &input,
+            const ngen::GRF &dest, int phase, float alpha);
     void logistic_compute_fwd(int simd, const ngen::GRF &r, int phase);
 
     void relu_compute_bwd(int simd, const ngen::GRF &r);

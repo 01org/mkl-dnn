@@ -92,8 +92,8 @@ void emit(backend_t &be, const ir_t &ir, const reg_alloc_result_t &alloc,
     const std::vector<temp_reg_t> *op_temps = nullptr;
 
     // Temp that holds the spilled `vr` during the current operation. There is
-    // none when the operation exceeds `max_temps_per_op` or needs more
-    // registers than the file holds. The kernel then cannot be emitted.
+    // none when every register holds an operand of the operation, or when the
+    // file is not `spillable`. The kernel then cannot be emitted.
     auto temp_of = [&](vreg_t vr) -> int {
         for (const temp_reg_t &t : *op_temps)
             if (t.vreg == vr) return t.phys;

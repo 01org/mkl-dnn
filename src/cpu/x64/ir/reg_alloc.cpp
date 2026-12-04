@@ -329,8 +329,8 @@ std::vector<int64_t> compute_spill_weights(
 //   2. Count the demand:
 //      `i` needs a register from the free pool for
 //      - each interval that starts at `i`
-//      - each operand of `i` that is already spilled, as its temp. At most
-//        `max_temps_per_op` temps of each kind are counted.
+//      - each operand of `i` that is already spilled, as its temp. A file
+//        that is not `spillable` counts none.
 //
 //   3. Spill if necessary:
 //      While fewer registers are free than the demand, spill the lightest
@@ -398,8 +398,6 @@ void alloc_file(const ir_t &ir, int file_idx, const reg_pools_t &pools,
     const int n_vregs = ir.n_vregs();
     const reg_file_t &file = pools.files[file_idx];
 
-    auto kind_of = [&](int v) { return ir.vreg_info()[v].kind; };
-
     auto in_file = [&](int v) {
         return pools.file_of(ir.vreg_info()[v]) == file_idx;
     };
@@ -432,14 +430,6 @@ void alloc_file(const ir_t &ir, int file_idx, const reg_pools_t &pools,
         res.any_spill = true;
     };
 
-    // Number of temps of `kind` that operation `i` has.
-    auto n_temps = [&](int i, reg_kind_t kind) {
-        int n = 0;
-        for (const temp_reg_t &t : res.temps[i])
-            if (kind_of((int)t.vreg) == kind) n++;
-        return n;
-    };
-
     // free_regs:    available registers, used as a stack. The top one is
     //               handed out next, and a freed register goes on top. It
     //               starts as the pool reversed, so the pool is handed out
@@ -448,8 +438,7 @@ void alloc_file(const ir_t &ir, int file_idx, const reg_pools_t &pools,
     // active:       intervals that hold a register.
     // still_active: step 1's buffer for the intervals that stay active.
     // wanted:       spilled operands of the current operation that want a
-    //               temp, at most `max_temps_per_op` per kind. Step 4 gives
-    //               each one a temp while registers last.
+    //               temp. Step 4 gives each one a temp while registers last.
     // last_ref:     latest operation so far that references each vreg.
     std::vector<int> free_regs(file.regs.rbegin(), file.regs.rend());
     std::bitset<32> free_bits;
@@ -493,22 +482,13 @@ void alloc_file(const ir_t &ir, int file_idx, const reg_pools_t &pools,
         const std::vector<int> &pending = starts_at[i];
         wanted.clear();
 
-        // Temps wanted per kind, indexed like `max_temps_per_op`.
-        int n_wanted[sizeof(max_temps_per_op) / sizeof(max_temps_per_op[0])]
-                = {};
-
         for (int v : operands[i]) {
             if (!in_file(v)) continue;
 
             last_ref[v] = i;
 
-            if (!res.assignments[v].spilled) continue;
-
-            const int k = (int)kind_of(v);
-            if (n_wanted[k] < max_temps_per_op[k]) {
-                n_wanted[k]++;
+            if (file.spillable && res.assignments[v].spilled)
                 wanted.push_back(v);
-            }
         }
 
         // 3. Spill until enough registers are free.
@@ -527,11 +507,9 @@ void alloc_file(const ir_t &ir, int file_idx, const reg_pools_t &pools,
             // The register was the victim's alone up to `i`, so it is the temp
             // at each earlier reference.
             const int phys = res.assignments[victim].phys;
-            const reg_kind_t kind = kind_of(victim);
             for (int j : refs[victim]) {
                 if (j >= i) break;
-                if (n_temps(j, kind) < max_temps_per_op[(int)kind])
-                    res.temps[j].push_back({(vreg_t)victim, phys});
+                res.temps[j].push_back({(vreg_t)victim, phys});
             }
             active.erase(std::find(active.begin(), active.end(), victim));
             release(phys);

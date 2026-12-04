@@ -53,15 +53,6 @@ struct assignment_t {
     size_t slot = 0;
 };
 
-// Most temps one operation gets, per register kind, indexed by
-// `(int)reg_kind_t`. Operations other than `inject_postops` have at most 2 gpr,
-// 3 vec and 1 mask operands, so these caps cover every spilled operand. The
-// caps are upper bounds that come from the IR alone, the same on every target.
-// Whether a value can spill is up to its file (see `reg_file_t::spillable`), so
-// AVX-512 masks stay in k-registers despite the mask cap. Tiles are never
-// spilled on any target, so they get no temps.
-constexpr int max_temps_per_op[] = {2, 3, 1, 0};
-
 // A register that holds a spilled value while one operation executes.
 //
 // The emitter reloads the value into it before the operation and stores it
@@ -69,8 +60,7 @@ constexpr int max_temps_per_op[] = {2, 3, 1, 0};
 // that reference it. The allocator picks one that holds no other value live
 // at that operation, spilling another value to free one if needed. The operand
 // gets no temp when every register holds an operand of that operation, or when
-// the operation already has `max_temps_per_op` temps of its kind. The emitter
-// then fails the kernel.
+// its file is not `spillable`. The emitter then fails the kernel.
 //
 //   vreg - the spilled virtual register
 //   phys - physical register that holds it during the operation
@@ -84,7 +74,7 @@ struct temp_reg_t {
 // - `assignments` contains one `assignment_t` for each virtual register,
 //   indexed by virtual register id.
 // - `temps` contains, for each operation, one `temp_reg_t` per distinct spilled
-//   operand, up to `max_temps_per_op` of each kind. It is indexed by operation.
+//   operand. It is indexed by operation.
 // - `unused_regs_at[f * n_ops + i]` holds the registers of file `f` unused at
 //   operation `i`, as a bit set indexed by physical register. An unused
 //   register holds no value live at `i` and is no temp of `i`. The allocator

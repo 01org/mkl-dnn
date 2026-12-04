@@ -77,10 +77,8 @@ step. They are omitted above for clarity.
   reduces each value to a single live interval and spills to the stack when the
   active set outgrows the register file. A spilled value still needs a register
   while an operation reads or writes it, so the scan also gives each operation a
-  temp register for every spilled operand. The temps per kind (2 gpr, 3 vector,
-  1 mask) match the widest operation of that kind, so only `inject_postops`,
-  which takes any number of accumulators, can run out. On AVX2\* a mask is a
-  vector register and spills like one. AVX-512 k-registers are never spilled.
+  temp register for every spilled operand. On AVX2\* a mask is a vector
+  register and spills like one. AVX-512 k-registers are never spilled.
   Tiles are never spilled either, and a tile allocates only from the file of
   its shape. For each operation and file, the scan also records the unused
   registers: those that hold no value live at the operation and are no temp

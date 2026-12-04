@@ -29,6 +29,14 @@ namespace gpu {
 namespace intel {
 namespace jit {
 
+// Eltwise algorithms with native f64 support (no transcendental functions).
+inline bool eltwise_f64_is_supported(alg_kind_t alg) {
+    using namespace alg_kind;
+    return utils::one_of(alg, eltwise_relu, eltwise_linear, eltwise_clip,
+            eltwise_clip_v2, eltwise_abs, eltwise_square, eltwise_hardsigmoid,
+            eltwise_hardswish);
+}
+
 class eltwise_t : public func_impl_t, public object::info_t<eltwise_t> {
 public:
     static func_t make(alg_kind_t alg_kind, float scale, float alpha,
@@ -39,6 +47,13 @@ public:
     static func_t make(
             alg_kind_t alg_kind, float scale, float alpha, float beta) {
         return func_t(new eltwise_t(alg_kind, scale, alpha, beta));
+    }
+    static func_t make_with_type(
+            const eltwise_t &base, ngen::DataType data_type) {
+        auto *ret = new eltwise_t(
+                base.alg_kind, base.scale, base.alpha, base.beta);
+        ret->data_type = data_type;
+        return func_t(ret);
     }
 
     std::string str() const override {
@@ -96,6 +111,7 @@ public:
     float beta;
     expr_t seed;
     ngen::DataType dst_dt = ngen::DataType::invalid;
+    ngen::DataType data_type = ngen::DataType::f;
 
 private:
     eltwise_t(alg_kind_t alg_kind, float scale, float alpha, float beta,

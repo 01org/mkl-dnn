@@ -201,3 +201,13 @@ mb128ic3ih230oc64oh112kh7sh2ph0
 --batch=option_set_fwks_ext_gpu
 --reset
 --batch=option_set_fwks_key_01_gpu
+
+# f64 with eltwise post-ops
+--reset
+--dt=f64
+--mb=2
+--dir=FWD_B
+--stag=any,axb
+--dtag=any,axb
+--attr-post-ops=relu,linear:2:-1,clip:-1:1,hardswish:0.16667:0.5,gelu_erf,relu:0.5+square+clip_v2:-1:1
+--batch=shapes_ci_gpu

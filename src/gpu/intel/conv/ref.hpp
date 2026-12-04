@@ -72,14 +72,16 @@ struct ref_fwd_t : public primitive_t {
                                    intel_engine->mayiuse(
                                            compute::device_ext_t::khr_fp16)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
-            VDISPATCH_CONV(
-                    IMPLICATION(
-                            utils::one_of(f64, src_md_.data_type,
-                                    weights_md_.data_type, dst_md_.data_type),
-                            intel_engine->mayiuse(
-                                    compute::device_ext_t::khr_fp64)
-                                    && attr()->post_ops_.has_default_values()),
+            const bool is_f64 = utils::one_of(f64, src_md_.data_type,
+                    weights_md_.data_type, dst_md_.data_type);
+            VDISPATCH_CONV(IMPLICATION(is_f64,
+                                   intel_engine->mayiuse(
+                                           compute::device_ext_t::khr_fp64)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
+            VDISPATCH_CONV(IMPLICATION(is_f64,
+                                   attr()->post_ops_.has_default_values(
+                                           {primitive_kind::eltwise})),
+                    VERBOSE_UNSUPPORTED_POSTOP);
 
             VDISPATCH_CONV(
                     memory_desc_ndims_ok(src_md(), weights_md(), dst_md()),
@@ -186,13 +188,16 @@ struct ref_bwd_data_t : public primitive_t {
             VDISPATCH_CONV(desc()->alg_kind == alg_kind::convolution_direct,
                     VERBOSE_BAD_PROPKIND);
 
-            VDISPATCH_CONV(
-                    IMPLICATION(utils::one_of(f64, diff_src_md()->data_type,
-                                        dst_md()->data_type),
-                            intel_engine->mayiuse(
-                                    compute::device_ext_t::khr_fp64)
-                                    && attr()->post_ops_.has_default_values()),
+            const bool is_f64 = utils::one_of(
+                    f64, diff_src_md()->data_type, dst_md()->data_type);
+            VDISPATCH_CONV(IMPLICATION(is_f64,
+                                   intel_engine->mayiuse(
+                                           compute::device_ext_t::khr_fp64)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
+            VDISPATCH_CONV(IMPLICATION(is_f64,
+                                   attr()->post_ops_.has_default_values(
+                                           {primitive_kind::eltwise})),
+                    VERBOSE_UNSUPPORTED_POSTOP);
 
             VDISPATCH_CONV(memory_desc_ndims_ok(diff_src_md(), diff_dst_md()),
                     VERBOSE_INCONSISTENT_NDIMS_WITH_VALS, "src", "diff_dst",

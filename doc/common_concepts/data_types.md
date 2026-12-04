@@ -79,8 +79,9 @@ During a primitive computation, oneDNN can use different datatypes
 than those of the inputs/outputs. In particular, oneDNN uses wider
 accumulator datatypes (`s32` for integral computations, and `f32`/`f64` for
 floating-point computations), and converts intermediate results to `f32`
-before applying post-ops (`f64` configuration does not support
-post-ops).  The following formula governs the datatypes dynamic during
+before applying post-ops (`f64` configuration has limited post-ops
+support and applies them in `f64`; refer to the corresponding primitive
+sections for details).  The following formula governs the datatypes dynamic during
 a primitive computation:
 
 \f[

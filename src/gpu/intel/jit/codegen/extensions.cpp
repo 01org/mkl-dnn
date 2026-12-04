@@ -26,9 +26,92 @@ namespace intel {
 namespace jit {
 
 template <typename ngen_generator_t>
+void eltwise_f64(ngen_generator_t &host, ir::ngen_register_scope_t &scope,
+        const dsl::hw_t &hw, const eltwise_t &func,
+        const std::vector<ir::ngen_operand_t> &args) {
+    using namespace ngen;
+    using namespace alg_kind;
+    gpu_assert(eltwise_f64_is_supported(func.alg_kind));
+    int elems = to_cpp<int>(hw, eltwise_t::arg_elems(args));
+    const auto &data_rd = eltwise_t::arg_data(args).reg_buf_data();
+    const int grf_size = GRF::bytes(hw);
+    const int max_simd = 2 * grf_size / int(sizeof(double));
+
+    auto c = scope.alloc();
+    auto zero = c.df(0), one = c.df(1), alpha = c.df(2), beta = c.df(3),
+         scale = c.df(4);
+    host.mov(1, zero, Immediate(0.0));
+    host.mov(1, one, Immediate(1.0));
+    host.mov(1, alpha, Immediate(double(func.alpha)));
+    host.mov(1, beta, Immediate(double(func.beta)));
+    host.mov(1, scale, Immediate(double(func.scale)));
+    auto tmp = scope.alloc_range(2)[0].df();
+    auto flag = scope.alloc_flag(max_simd);
+
+    // NaN-propagating clamps.
+    auto clamp_lo = [&](int simd, const RegData &x, const Subregister &lo) {
+        host.cmp(simd | host.lt | flag, x, lo);
+        host.sel(simd | flag, x, lo, x);
+    };
+    auto clamp_hi = [&](int simd, const RegData &x, const Subregister &hi) {
+        host.cmp(simd | host.gt | flag, x, hi);
+        host.sel(simd | flag, x, hi, x);
+    };
+    auto linear = [&](int simd, const RegData &dst, const RegData &x) {
+        host.mul(simd, dst, x, alpha);
+        host.add(simd, dst, dst, beta);
+    };
+
+    for (int i = 0; i < elems;) {
+        int simd = std::min(max_simd, utils::rnd_down_pow2(elems - i));
+        int off = data_rd.format(i, DataType::df).byte_offset();
+        while (off + simd * int(sizeof(double)) > 2 * grf_size)
+            simd /= 2;
+        auto x = data_rd.format(i, simd, 1, DataType::df).reg_data();
+        switch (func.alg_kind) {
+            case eltwise_relu:
+                host.cmp(simd | host.le | flag, x, zero);
+                if (func.alpha == 0.f) {
+                    host.sel(simd | flag, x, zero, x);
+                } else {
+                    host.mul(simd, tmp, x, alpha);
+                    host.sel(simd | flag, x, tmp, x);
+                }
+                break;
+            case eltwise_linear: linear(simd, x, x); break;
+            case eltwise_clip:
+            case eltwise_clip_v2:
+                host.max_(simd, x, x, alpha);
+                host.min_(simd, x, x, beta);
+                break;
+            case eltwise_abs: host.mov(simd, x, abs(x)); break;
+            case eltwise_square: host.mul(simd, x, x, x); break;
+            case eltwise_hardsigmoid:
+                linear(simd, x, x);
+                clamp_lo(simd, x, zero);
+                clamp_hi(simd, x, one);
+                break;
+            case eltwise_hardswish:
+                linear(simd, tmp, x);
+                clamp_lo(simd, tmp, zero);
+                clamp_hi(simd, tmp, one);
+                host.mul(simd, x, x, tmp);
+                break;
+            default: gpu_error_not_expected();
+        }
+        if (func.scale != 1.f) host.mul(simd, x, x, scale);
+        i += simd;
+    }
+}
+
+template <typename ngen_generator_t>
 void eltwise(ngen_generator_t &host, ir::ngen_register_scope_t &scope,
         const dsl::hw_t &hw, const eltwise_t &func,
         const std::vector<ir::ngen_operand_t> &args) {
+    if (func.data_type == ngen::DataType::df) {
+        eltwise_f64(host, scope, hw, func, args);
+        return;
+    }
     int elems = to_cpp<int>(hw, eltwise_t::arg_elems(args));
     auto &data_op = eltwise_t::arg_data(args);
     const auto &data_rd = data_op.reg_buf_data();

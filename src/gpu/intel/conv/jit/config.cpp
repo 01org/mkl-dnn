@@ -29,6 +29,7 @@
 #include "gpu/intel/conv/jit/tiler.hpp"
 #include "gpu/intel/jit/eltwise_injector.hpp"
 #include "gpu/intel/jit/ir/config.hpp"
+#include "gpu/intel/jit/ir/eltwise.hpp"
 #include "gpu/intel/jit/ir/gemm_schedule.hpp"
 #include "gpu/intel/jit/ir/tensor_config.hpp"
 #include "gpu/intel/jit/utils/utils.hpp"
@@ -962,8 +963,17 @@ bool post_ops_ok(const problem_t &prb, const dsl::hw_t &hw) {
     auto *pd = prb.conv_pd;
     auto *attr = prb.attr;
 
-    // No post-ops are supported for f64
-    if (prb.is_f64_accumulator() && !attr->has_default_values()) return false;
+    if (prb.is_f64_accumulator()) {
+        using sm = primitive_attr_t::skip_mask_t;
+        if (!attr->has_default_values(sm::post_ops)) return false;
+        if (prb.is_bwd_w && attr->post_ops_.len() > 0) return false;
+        for (int i = 0; i < attr->post_ops_.len(); i++) {
+            auto &po = attr->post_ops_.entry_[i];
+            if (!po.is_eltwise() || !eltwise_f64_is_supported(po.eltwise.alg))
+                return false;
+        }
+        return true;
+    }
 
     using sm = primitive_attr_t::skip_mask_t;
     auto attr_skip_mask = sm::fpmath_mode | sm::accumulation_mode;

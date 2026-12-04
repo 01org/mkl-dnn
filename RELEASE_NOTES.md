@@ -22,8 +22,8 @@
 
 ## AArch64 Processors
 * Improved performance of `f32` matmul on platforms with 128-bit SVE support.
-* Improved performance of `f32`, `f16`, `bf16` matmul, especially when used with with `sum`, and `relu` post-ops.
-* Improved performance of `bf16` matmul and convolution on platforms with SVE BFMMLA instructions.
+* Improved performance of `f32`, `f16`, and `bf16` matmul, especially when used with `sum`, and `relu` post-ops.
+* Improved performance of `bf16` matmul, and convolution on platforms with SVE BFMMLA instructions.
 * Improved performance of NHWC `f32`, `f16`, and `bf16` convolutions, especially with `fpmath_mode::bf16` or `accumulation_mode::relaxed`.
 * Improved performance of `f16` depthwise convolution on platforms with ASIMD support.
 * Improved performance of 1x1 convolutions.
@@ -85,6 +85,12 @@
 ## Intel Graphics
 * Introduced support for Microsoft Visual C++ (MSVC) compiler as a host compiler in SYCL builds on Windows.
 
+## AArch64 Processors
+* Fixed an out-of-bounds memory read in `bf16` shuffle on platforms with ASIMD support.
+* Fixed a build error when using the `ONEDNN_AARCH64_USE_ACL=ON` build option with `ONEDNN_CPU_RUNTIME=THREADPOOL`.
+* Fixed a bug when using the Graph API to call softmax with the `inf_as_zero` mode attribute.
+* Fixed an issue where dumps for linux-perf were not being created.
+
 # Validation
 * Updated benchdnn nightly test set for matmul using parameter space sampling approach.
 * Introduced a benchdnn weekly test set built from verbose logs converted from real workloads.
@@ -97,12 +103,6 @@
 
 [BLAS-like API]: https://uxlfoundation.github.io/oneDNN/v3.15/group_dnnl_api_blas.html
 [matmul primitive]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_matmul.html
-
-## AArch64 Processors
-* Fixed an out-of-bounds memory read in `bf16` shuffle on platforms with ASIMD support.
-* Fixed a build error when using the `ONEDNN_AARCH64_USE_ACL=ON` build option with `ONEDNN_CPU_RUNTIME=THREADPOOL`.
-* Fixed a bug when using the Graph API to call softmax with the `inf_as_zero` mode attribute.
-* Fixed an issue where dumps for linux-perf were not being created.
 
 # Thanks to our Contributors
 This release contains contributions from the [project core team] as well as Ayush-SinghBaiswar @AyushSinghBaiswar, Borys Perski @borysperski, Błażej Ożóg @bozog1, Codrut Irimie @CodrutIrimieARM, Deepak Soma Reddy @deepaks2, Gassan Salama @gassan-arm, @hugo-easlea, Hyacinth-of-Security @lxcxjxhx, Kamil Wieloch @kwieloch-intel, Keerthana KT @Keerthana-64, kongxin @kongxinjun, Leon Kennedy @leoken01, Max Freedom @MaxFreedomPollard, Mengfei Li @mengfei25, Miguel Martin @mmartinv, Mikhail Dvoretckii @mdvoretc-intel, Naveen Kumar @naveenthangudu, Nikita Shulga @malfet, Omkar Vivek Sabnis @osabnis, Pranav Singh @Pranavsingh431, Radhika @radhika1314, Sami Koneru-Ansari @SamiKoneru, @velonica0, @VijayabaskarR-06, Wang hongyan @ww8191201-coder, and 吴均浦 @Junpu-Wu.

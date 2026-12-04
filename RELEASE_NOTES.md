@@ -32,7 +32,7 @@
 * Improved performance of batch normalisation with a `relu` post-op.
 * Improved performance of binary post-ops with a scalar broadcasted second operand.
 * Improved performance of binary post-ops when the second operand format tag is set to `any`.
-* Improved performance of the `swish` post-op on platforms with SVE and ASIMD support.
+* Improved performance of the `swish` post-op on platforms with SVE or ASIMD support.
 * Improved performance of the matmul, convolution, and shuffle primitives on threadpool runtimes.
 
 ## RISC-V Processors
@@ -100,7 +100,7 @@
 
 ## AArch64 Processors
 * Fixed an out-of-bounds memory read in `bf16` shuffle on platforms with ASIMD support.
-* Fixed a build error when using the `ONEDNN_AARCH64_USE_ACL=ON` build option with `ONEDNN_CPU_RUNTIME=TREADPOOL`.
+* Fixed a build error when using the `ONEDNN_AARCH64_USE_ACL=ON` build option with `ONEDNN_CPU_RUNTIME=THREADPOOL`.
 * Fixed a bug when using the Graph API to call softmax with the `inf_as_zero` mode attribute.
 * Fixed an issue where dumps for linux-perf were not being created.
 

@@ -42,11 +42,22 @@ status_t brgemm_blocking(brgemm_desc_t *brg);
 
 status_t brdgmm_blocking(brgemm_desc_t *brg);
 
-/* The ACE kernels compute bf16 and int8 only, see set_isa_impl(). */
+/* ACE computes fp8 x fp8 regardless of whether the problem carries MX block
+ * scales: the MX-scaled outer products (TOP4MX*PS) and the unscaled ones share
+ * the same operand data types. Kept as a separate predicate because the MXFP8
+ * dispatch needs to test "is this an fp8 x fp8 problem?" on its own. */
+inline bool ace_fp8_dt_ok(data_type_t dt_a, data_type_t dt_b) {
+    using namespace data_type;
+    return utils::one_of(dt_a, f8_e5m2, f8_e4m3)
+            && utils::one_of(dt_b, f8_e5m2, f8_e4m3);
+}
+
+/* The ACE kernels compute bf16, int8 and fp8, see set_isa_impl(). */
 inline bool ace_dt_ok(data_type_t dt_a, data_type_t dt_b) {
     using namespace data_type;
     return utils::everyone_is(bf16, dt_a, dt_b)
-            || (utils::one_of(dt_a, u8, s8) && utils::one_of(dt_b, u8, s8));
+            || (utils::one_of(dt_a, u8, s8) && utils::one_of(dt_b, u8, s8))
+            || ace_fp8_dt_ok(dt_a, dt_b);
 }
 
 /* The purpose of this function is to enable initialization of brgemm values

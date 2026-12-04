@@ -145,7 +145,7 @@ status_t brgemm_matmul_base_t::pd_t::init(
     const auto dst_dt = dst_md_.data_type;
 
     const bool is_f32 = everyone_is(f32, src_dt, wei_dt, dst_dt);
-    const bool is_int8 = one_of(src_dt, u8, s8) && wei_dt == s8
+    const bool is_int8 = one_of(src_dt, u8, s8) && one_of(wei_dt, u8, s8)
             && one_of(dst_dt, u8, s8, s32, f32, f16, bf16);
     const bool is_f8 = one_of(src_dt, f8_e5m2, f8_e4m3)
             && one_of(wei_dt, f8_e5m2, f8_e4m3)
@@ -218,8 +218,46 @@ status_t brgemm_matmul_base_t::pd_t::init(
     auto check_attr_scales = [&]() -> status_t {
         const std::vector<int> supported_args
                 = {DNNL_ARG_SRC, DNNL_ARG_WEIGHTS, DNNL_ARG_DST};
-        CHECK(attr_scales_ok(engine, supported_args));
         const auto &asc = attr()->scales_;
+
+        const int ndims = src_md()->ndims;
+        const bool src_is_mx = is_mx_block_scale(asc, DNNL_ARG_SRC, ndims);
+        const bool wei_is_mx = is_mx_block_scale(asc, DNNL_ARG_WEIGHTS, ndims);
+
+        const bool dst_is_mx = !asc.has_default_values(DNNL_ARG_DST)
+                && asc.get(DNNL_ARG_DST).get_quantization_mode()
+                        == quantization_mode::dynamic_mx;
+
+        // MX dst quantization requires MX inputs and an fp8 destination.
+        VDISPATCH_MATMUL(IMPLICATION(dst_is_mx,
+                                 src_is_mx && wei_is_mx
+                                         && one_of(dst_dt, f8_e4m3, f8_e5m2)),
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
+        // MX must be present on both operands or on neither.
+        VDISPATCH_MATMUL(
+                src_is_mx == wei_is_mx, VERBOSE_UNSUPPORTED_SCALES_CFG);
+        // ... and only on fp8 x fp8, which only ACE can compute.
+        VDISPATCH_MATMUL(IMPLICATION(src_is_mx, is_f8 && mayiuse(avx10_2_ace)),
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
+
+        const bool is_mxfp8 = is_f8 && src_is_mx && wei_is_mx;
+
+        // Input scales are always static; `dynamic_mx` describes
+        // library-computed scales and is only meaningful on DST.
+        VDISPATCH_MATMUL(!asc.get(DNNL_ARG_SRC).is_mx()
+                        && !asc.get(DNNL_ARG_WEIGHTS).is_mx(),
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
+        // MX dst scales are e8m0.
+        VDISPATCH_MATMUL(
+                IMPLICATION(dst_is_mx, asc.get_data_type(DNNL_ARG_DST) == e8m0),
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
+
+        // `dynamic_mx` is advertised only when it is on DST of an MXFP8
+        // problem (validated above); every other dynamic mode is rejected.
+        std::vector<int> supported_qmodes = {quantization_mode::static_sazp};
+        if (dst_is_mx)
+            supported_qmodes.push_back(quantization_mode::dynamic_mx);
+        CHECK(attr_scales_ok(engine, supported_args, supported_qmodes));
         if (!asc.has_default_values(DNNL_ARG_SRC)
                 && !asc.has_default_values(DNNL_ARG_WEIGHTS)
                 && asc.get_mask(DNNL_ARG_WEIGHTS) > 0) {
@@ -238,11 +276,14 @@ status_t brgemm_matmul_base_t::pd_t::init(
                             || (supports_xf16_scales
                                     && one_of(scales_dt, bf16, f16))
                             || (is_f32_with_f4_wei && arg == DNNL_ARG_WEIGHTS
-                                    && scales_dt == e8m0),
+                                    && scales_dt == e8m0)
+                            || (is_mxfp8 && scales_dt == e8m0),
                     VERBOSE_UNSUPPORTED_SCALES_CFG);
         }
         // The driver reads destination scales as float to compute the reciprocal.
-        VDISPATCH_MATMUL(one_of(asc.get_data_type(DNNL_ARG_DST), undef, f32),
+        VDISPATCH_MATMUL(
+                IMPLICATION(!dst_is_mx,
+                        one_of(asc.get_data_type(DNNL_ARG_DST), undef, f32)),
                 VERBOSE_UNSUPPORTED_SCALES_CFG);
         // Implementation has limited support w.r.t. scales groups.
         if (!asc.has_default_values(DNNL_ARG_WEIGHTS)) {
@@ -366,11 +407,13 @@ status_t brgemm_matmul_base_t::pd_t::init(
             = bgmmc_.is_runtime_N ? max_num_dynamic_n_tails + 1 : 2;
 
     const bool is_amx = isa_has_tile_accumulators(isa);
-    const bool is_s8s8 = src_dt == s8 && wei_dt == s8;
-    // In the case of dynamic M for amx the last tail kernel generate using
-    // non-amx isa. s8s8 proplem type is exception to avoid compensations
-    // processing for tail kernel
-    const auto backup_isa = is_amx && bgmmc_.is_runtime_M && !is_s8s8
+    // In the case of dynamic M for amx the last tail kernel is generated using
+    // a non-amx isa. VNNI implements u8 x s8 only: s8 x s8 would require
+    // compensation processing in the tail kernel and u8 weights have no VNNI
+    // kernel at all, so every other int8 combination keeps the amx isa.
+    const bool int8_has_non_amx_kernel = src_dt == u8 && wei_dt == s8;
+    const auto backup_isa = is_amx && bgmmc_.is_runtime_M
+                    && IMPLICATION(is_int8, int8_has_non_amx_kernel)
             ? (is_f16 || is_f32_f16 || is_f16_with_int_wei
                               ? avx512_core_fp16
                               : (is_bf16 || is_f32_bf16 || is_bf16_with_int_wei
@@ -496,6 +539,11 @@ status_t brgemm_matmul_base_t::pd_t::init(
                 : brgemm_hint_mem_advice_undef;
         brgattr.max_bs = bs;
         brgattr.hint_prefetchw = bgmmc_.hint_prefetchw;
+        brgattr.use_mxfp8_compute = bgmmc_.is_mxfp8;
+        brgattr.quantize_dst_to_mxfp8 = bgmmc_.is_mxfp8_dst;
+        // The B scales are read straight from the user tensor, whose K rows
+        // are N scales apart.
+        if (bgmmc_.is_mxfp8) brgattr.LDB_scales = bgmmc_.N;
         if (is_superset(kernel_isa, avx512_core_amx)
                 || is_superset(kernel_isa, avx10_2_ace)) {
             // ACE prefers the unrolled kernel; finalize() below drops
@@ -612,6 +660,14 @@ status_t brgemm_matmul_base_t::init(engine_t *engine) {
     if (bgmmc.use_buffer_a || bgmmc.use_buffer_a_tail_only)
         CHECK(create_brgemm_matmul_copy_a(copy_A_kernel_, &bgmmc));
 
+    if (bgmmc.is_mxfp8)
+        CHECK(create_brgemm_matmul_copy_a_scales(
+                copy_A_scales_kernel_, &bgmmc));
+
+    if (bgmmc.is_mxfp8_dst)
+        CHECK(create_brgemm_matmul_copy_d_scales(
+                copy_D_scales_kernel_, &bgmmc));
+
     // C-buffer dtype for cross-K reduction: by default this is acc_dt
     // (f32 / s32). When relaxed accumulation is enabled and nthr_k > 1
     // the per-thread brgemm writes bf16/f16 into the C buffer, so the
@@ -699,6 +755,16 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
                 = bgmmc.use_buffer_a || bgmmc.use_buffer_a_tail_only;
         buf_A_ptr_ = (use_buffer_a)
                 ? scratchpad.template get<char>(key_brgemm_primitive_buffer_a)
+                : nullptr;
+
+        buf_A_scales_ptr_ = bgmmc.is_mxfp8
+                ? scratchpad.template get<char>(
+                          key_brgemm_matmul_copy_a_scales_buffer)
+                : nullptr;
+
+        buf_D_scales_ptr_ = (bgmmc.is_ace && bgmmc.is_mxfp8_dst)
+                ? scratchpad.template get<char>(
+                          key_brgemm_matmul_copy_dst_scales_buffer)
                 : nullptr;
 
         buf_B_ptr_ = (bgmmc.use_buffer_b)
@@ -1428,6 +1494,29 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         return ((const char *)src_scales_ + offset);
     }
 
+    // Returns a pointer to the repacked MXFP8 A block scales of the
+    // (@p mb, @p kb) block within the current chunk. The slab layout is
+    // documented on jit_brgemm_matmul_copy_a_scales_impl_t; this accessor
+    // owns only the outer [M_chunk][K_chunk] indexing, which is why the
+    // repack kernel and the micro-kernel are both block-local.
+    const void *get_tr_src_scales_ptr(dim_t mb, dim_t kb, int ithr) const {
+        assert(bgmmc_.is_mxfp8);
+        const dim_t k_blk_local = kb % bgmmc_.K_chunk_size;
+        const dim_t m_blk_local = mb % bgmmc_.M_chunk_size;
+
+        return buf_A_scales_ptr_ + ithr * bgmmc_.buffer_a_scales_per_thread_sz
+                + m_blk_local * bgmmc_.buffer_a_scales_m_brgm_stride
+                + k_blk_local * bgmmc_.buffer_a_scales_k_brgm_stride;
+    }
+
+    // Returns a pointer to the per-thread MXFP8 dst scales staging buffer.
+    // It holds the scales of a single (M_blk, N_blk) block, in the layout
+    // documented on jit_brgemm_matmul_copy_dst_scales_impl_t.
+    const void *get_tr_dst_scales_ptr(int ithr) const {
+        assert(bgmmc_.is_mxfp8_dst);
+        return buf_D_scales_ptr_ + ithr * bgmmc_.buffer_dst_scales_brgm_size;
+    }
+
     // Returns a pointer to the weights scales for the correspondent block based
     // on @p b_idx, @p k and @p n.
     const void *get_wei_scales_ptr(
@@ -1450,6 +1539,27 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
     }
 
     const void *get_dst_scales_ptr() const { return dst_scales_; }
+
+    // Returns a writable pointer to the mxfp8 dst scales of the block @p mb,
+    // @p nb. The scales are laid out as [m = M][n = N / group_size], and the
+    // dst scales copy kernel writes the block through this pointer, hence it
+    // is not const.
+    // The scales tensor is [batch][M][N / group_size] (dense, dst is never
+    // broadcast), so @p b_idx is the flat dst batch index.
+    void *get_dst_scales_wr_ptr(dim_t b_idx, dim_t mb, dim_t nb) const {
+        assert(bgmmc_.is_mxfp8_dst);
+        const dim_t group_size = bgmmc_.dst_scales_n_gsize;
+        const dim_t N_scales = div_up(bgmmc_.N, group_size);
+
+        const dim_t n = nb * bgmmc_.N_blk;
+        const dim_t m = mb * bgmmc_.M_blk;
+        assert(n % group_size == 0);
+        // e8m0 scales are 1 byte each, so the offset is in elements
+        const dim_t offset
+                = b_idx * bgmmc_.M * N_scales + m * N_scales + n / group_size;
+        return const_cast<char *>(static_cast<const char *>(dst_scales_))
+                + offset;
+    }
 
     // Since `dst_scales_inv_` is a scratchpad memory, @p ithr points to the
     // correspondent piece of that memory.
@@ -1891,6 +2001,8 @@ private:
     brgemm_batch_element_t *batch_element_ptr_;
 
     char *buf_A_ptr_;
+    char *buf_A_scales_ptr_;
+    char *buf_D_scales_ptr_;
     char *buf_B_ptr_;
     char *buf_C_ptr_;
     char *buf_D_ptr_;
@@ -2084,7 +2196,7 @@ status_t brgemm_matmul_base_t::execute_body(const exec_ctx_t &ctx) const {
         brgemm_palettes_.maybe_tile_configure(
                 is_amx, prev_ker_idx, brgmm_ctx.get_base_brgemm_kernel_idx());
 
-        if (bgmmc.with_dst_scales) {
+        if (bgmmc.with_dst_scales && !bgmmc.is_mxfp8_dst) {
             const float *dst_scales_ptr = static_cast<const float *>(
                     brgmm_ctx.get_dst_scales_ptr());
             float *dst_scales_inv_ptr = static_cast<float *>(
@@ -2183,10 +2295,22 @@ status_t brgemm_matmul_base_t::execute_body(const exec_ctx_t &ctx) const {
                                 copy_a_chunk_in_buffer(
                                         brgmm_ctx, a_batch_ptr, ithr, mb, kb);
 
+                            if (bgmmc.is_mxfp8 && nb == n_start)
+                                copy_a_scales_chunk_in_buffer(
+                                        brgmm_ctx, b, ithr, mb, kb);
+
                             compute_kernel(brgmm_ctx, a_batch_ptr, b_batch_ptr,
                                     ithr, b, mb, nb, kb,
                                     kc == kc_start && kb == kb_start,
                                     prev_ker_idx, prefetch);
+
+                            // The micro-kernel stages the mxfp8 dst scales of
+                            // the block in a buffer, relayout them into the
+                            // user layout once the block is complete.
+                            if (bgmmc.is_mxfp8_dst
+                                    && brgmm_ctx.is_last_K_blk(kb))
+                                copy_dst_scales_chunk_from_buffer(
+                                        brgmm_ctx, ithr, b, mb, nb);
                         }
                     }
                     kc_prev = kc;
@@ -2283,7 +2407,7 @@ void brgemm_matmul_base_t::compute_kernel(
     // {do_post_ops, do_apply_comp} as {0,1} (comp only) and {1,1} (epilogue).
     auto execute_brgemm = [&](const brgemm_kernel_t *kernel, const int brg_idx,
                                   const dim_t bs, const bool need_postops) {
-        const bool per_k_scales = bgmmc.is_src_scale_per_k
+        const bool per_k_scales = bgmmc.is_mxfp8 || bgmmc.is_src_scale_per_k
                 || (bgmmc.is_wei_scale_per_k
                         && !bgmmc.apply_scales_in_buffer_b);
         const auto k = k_blk_idx * bgmmc.K_blk * bgmmc.brgemm_batch_size;
@@ -2299,15 +2423,20 @@ void brgemm_matmul_base_t::compute_kernel(
                         scratch, &leading_dimensions);
                 return;
             }
-            const void *src_scales = bgmmc.is_src_scale_per_k
-                    ? brgmm_ctx.get_src_scales_ptr(b_idx, k, m)
-                    : (bgmmc.is_wei_scale_per_k && bgmmc.with_src_scales
-                                      ? brgmm_ctx.get_src_scales_ptr(b_idx)
-                                      : nullptr);
-            const void *wei_scales = bgmmc.is_wei_scale_per_k
-                            && !bgmmc.apply_scales_in_buffer_b
-                    ? brgmm_ctx.get_wei_scales_ptr(b_idx, k, n)
-                    : nullptr;
+            const void *src_scales = nullptr;
+            const void *wei_scales = nullptr;
+            if (bgmmc.is_mxfp8) {
+                src_scales = brgmm_ctx.get_tr_src_scales_ptr(
+                        m_blk_idx, k_blk_idx, ithr);
+                wei_scales = brgmm_ctx.get_wei_scales_ptr(b_idx, k, n);
+            } else {
+                if (bgmmc.is_src_scale_per_k)
+                    src_scales = brgmm_ctx.get_src_scales_ptr(b_idx, k, m);
+                else if (bgmmc.is_wei_scale_per_k && bgmmc.with_src_scales)
+                    src_scales = brgmm_ctx.get_src_scales_ptr(b_idx);
+                if (bgmmc.is_wei_scale_per_k && !bgmmc.apply_scales_in_buffer_b)
+                    wei_scales = brgmm_ctx.get_wei_scales_ptr(b_idx, k, n);
+            }
             void *scratch = is_brg_amx(brg_idx) ? (void *)wsp_tile : nullptr;
             const brgemm_post_ops_data_t post_ops_data {/*bias=*/nullptr,
                     /*binary_post_ops_rhs=*/nullptr, /*oc_logical_off=*/0,
@@ -2326,14 +2455,18 @@ void brgemm_matmul_base_t::compute_kernel(
 
         // Final K-block: apply scales, compensation and post-ops. Per-K scales
         // take precedence over the common ones.
-        const void *src_scales = bgmmc.is_src_scale_per_k
-                ? brgmm_ctx.get_src_scales_ptr(b_idx, k, m)
-                : brgmm_ctx.get_src_scales_ptr(b_idx);
+        const void *src_scales = bgmmc.is_mxfp8
+                ? brgmm_ctx.get_tr_src_scales_ptr(m_blk_idx, k_blk_idx, ithr)
+                : (bgmmc.is_src_scale_per_k
+                                  ? brgmm_ctx.get_src_scales_ptr(b_idx, k, m)
+                                  : brgmm_ctx.get_src_scales_ptr(b_idx));
         const void *wei_scales
                 = bgmmc.is_wei_scale_per_k && !bgmmc.apply_scales_in_buffer_b
                 ? brgmm_ctx.get_wei_scales_ptr(b_idx, k, n)
                 : brgmm_ctx.get_wei_scales_ptr(b_idx, /*k=*/0, n);
-        const void *dst_scales = brgmm_ctx.get_dst_scales_inv_ptr(ithr);
+        const void *dst_scales = bgmmc.is_mxfp8_dst
+                ? brgmm_ctx.get_tr_dst_scales_ptr(ithr)
+                : brgmm_ctx.get_dst_scales_inv_ptr(ithr);
         void *scratch = is_brg_amx(brg_idx)
                 ? (void *)wsp_tile
                 : (void *)brgmm_ctx.get_s8s8_comp_ptr(ithr, b_idx, n_blk_idx);
@@ -2833,6 +2966,63 @@ void brgemm_matmul_base_t::copy_a_chunk_in_buffer(
 
         (*copy_A_kernel_)(&ctx);
     }
+}
+
+void brgemm_matmul_base_t::copy_a_scales_chunk_in_buffer(
+        const brg_matmul_exec_ctx_t &brgmm_ctx, dim_t b_idx, int ithr,
+        dim_t m_blk_idx, dim_t k_blk_idx) const {
+    const auto &bgmmc = pd()->get_brgemm_matmul_conf();
+    assert(bgmmc.is_mxfp8);
+
+    const bool is_K_tail
+            = brgmm_ctx.is_last_K_blk(k_blk_idx) && bgmmc.K_tail > 0;
+    const bool is_M_tail
+            = (m_blk_idx == bgmmc.num_M_blocks - 1) && bgmmc.M_tail > 0;
+    const int ker_idx = mx_scales_kernel_idx(is_M_tail, is_K_tail);
+    assert(copy_A_scales_kernel_[ker_idx] != nullptr);
+
+    // The source scales are the user tensor in the plain [M][K / group_size]
+    // layout, advanced to the first scale of this (M_blk, K_blk) block. The
+    // kernel resolves the in-block coordinates itself.
+    const dim_t k_scales_count = div_up(bgmmc.K, bgmmc.src_scales_k_gsize);
+    const dim_t m = m_blk_idx * bgmmc.M_blk;
+    const dim_t k_scale_idx
+            = div_up(k_blk_idx * bgmmc.K_blk, bgmmc.src_scales_k_gsize);
+
+    // The src scales follow the src shape, so the dst batch index must be
+    // mapped to the (possibly broadcast) src batch index. The batch stride is
+    // derived from the scales mask: it is 0 when the mask has no batch bits,
+    // i.e. one [M][K / group_size] plane shared by all batches.
+    const dim_t src_b = brgmm_ctx.get_bb_idx(b_idx, bgmmc.bcast_A_desc);
+
+    auto ctx = jit_brgemm_matmul_copy_a_scales_t::ctx_t();
+    // e8m0 is one byte per scale, so the element offset is the byte offset.
+    ctx.src_scales
+            = reinterpret_cast<const uint8_t *>(brgmm_ctx.get_src_scales_ptr())
+            + src_b * bgmmc.src_scales_batch_stride + m * k_scales_count
+            + k_scale_idx;
+    ctx.tr_src_scales
+            = brgmm_ctx.get_tr_src_scales_ptr(m_blk_idx, k_blk_idx, ithr);
+    (*copy_A_scales_kernel_[ker_idx])(&ctx);
+}
+
+void brgemm_matmul_base_t::copy_dst_scales_chunk_from_buffer(
+        const brg_matmul_exec_ctx_t &brgmm_ctx, int ithr, dim_t b_idx,
+        dim_t m_blk_idx, dim_t n_blk_idx) const {
+    const auto &bgmmc = pd()->get_brgemm_matmul_conf();
+    assert(bgmmc.is_mxfp8_dst);
+
+    const bool is_N_tail
+            = (n_blk_idx == bgmmc.num_N_blocks - 1) && bgmmc.N_tail > 0;
+    const bool is_M_tail
+            = (m_blk_idx == bgmmc.num_M_blocks - 1) && bgmmc.M_tail > 0;
+    const int ker_idx = mx_scales_kernel_idx(is_M_tail, is_N_tail);
+    assert(copy_D_scales_kernel_[ker_idx] != nullptr);
+
+    auto ctx = jit_brgemm_matmul_copy_dst_scales_t::ctx_t();
+    ctx.d_scales = brgmm_ctx.get_dst_scales_wr_ptr(b_idx, m_blk_idx, n_blk_idx);
+    ctx.tr_d_scales = brgmm_ctx.get_tr_dst_scales_ptr(ithr);
+    (*copy_D_scales_kernel_[ker_idx])(&ctx);
 }
 
 void brgemm_matmul_base_t::copy_b_chunk_in_buffer(

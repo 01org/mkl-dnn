@@ -80,6 +80,58 @@ status_t memory_desc_sanity_check(const memory_desc_t &md) {
             md.ndims, md.dims, md.data_type, md.format_kind);
 }
 
+namespace {
+
+// The buffer sizes of a sparse memory descriptor are products of `nnz` and the
+// size of the data type a given buffer holds, see memory_desc_wrapper::size().
+// Those products are computed in `size_t` and are not checked there, so an
+// unchecked `nnz` wraps them around and understates the memory the descriptor
+// needs.
+status_t sparse_desc_nnz_check(int ndims, const dims_t dims, dim_t nnz,
+        data_type_t values_dt, data_type_t metadata_dt = data_type::undef) {
+    VCHECK_MEMORY(
+            nnz >= 0, status::invalid_arguments, VERBOSE_BAD_PARAM, "nnz");
+
+    bool has_runtime_dims = false;
+    for (int d = 0; d < ndims; ++d) {
+        if (is_runtime_value(dims[d])) has_runtime_dims = true;
+    }
+
+    // A tensor cannot hold more non-zero entries than elements. Runtime dims
+    // are resolved after creation, hence the bound is unknown for them.
+    if (!has_runtime_dims) {
+        const dim_t nelems = utils::array_product(dims, ndims);
+        VCHECK_MEMORY(nnz <= nelems, status::invalid_arguments,
+                VERBOSE_BAD_PARAM, "nnz");
+    }
+
+    const auto buffer_size_fits = [nnz](data_type_t dt) {
+        if (dt == data_type::undef) return true;
+        return (size_t)nnz <= SIZE_MAX / types::data_type_size(dt);
+    };
+    VCHECK_MEMORY(buffer_size_fits(values_dt) && buffer_size_fits(metadata_dt),
+            status::invalid_arguments, VERBOSE_BAD_PARAM, "nnz");
+
+    return status::success;
+}
+
+// The pointers buffer of a CSR memory descriptor holds one entry per row plus
+// one, see memory_desc_wrapper::size(). That product is computed in `size_t`
+// and is not checked there either, so an unchecked number of rows wraps it
+// around the same way an unchecked `nnz` wraps the values and indices buffers.
+status_t sparse_desc_nrows_check(dim_t nrows, data_type_t pointers_dt) {
+    if (is_runtime_value(nrows) || pointers_dt == data_type::undef)
+        return status::success;
+
+    VCHECK_MEMORY(
+            (size_t)nrows + 1 <= SIZE_MAX / types::data_type_size(pointers_dt),
+            status::invalid_arguments, VERBOSE_BAD_DIM, "dims", 0);
+
+    return status::success;
+}
+
+} // namespace
+
 // Returns true if strides are compatible with memory_desc_t
 status_t memory_desc_strides_check(
         const memory_desc_t &md, const dims_t strides) {
@@ -350,6 +402,8 @@ status_t memory_desc_init_by_csr_encoding(memory_desc_t &memory_desc, int ndims,
     VCHECK_MEMORY(ndims <= 2, unimplemented, VERBOSE_BAD_NDIMS, "", ndims);
 
     CHECK(memory_desc_sanity_check(ndims, dims, data_type, format_kind::undef));
+    CHECK(sparse_desc_nnz_check(ndims, dims, nnz, data_type, indices_dt));
+    CHECK(sparse_desc_nrows_check(dims[0], pointers_dt));
 
     auto md = memory_desc_t();
     md.ndims = ndims;
@@ -379,6 +433,7 @@ status_t memory_desc_init_by_coo_encoding(memory_desc_t &memory_desc, int ndims,
     VCHECK_MEMORY(ndims <= 2, unimplemented, VERBOSE_BAD_NDIMS, "", ndims);
 
     CHECK(memory_desc_sanity_check(ndims, dims, data_type, format_kind::undef));
+    CHECK(sparse_desc_nnz_check(ndims, dims, nnz, data_type, indices_dt));
 
     auto md = memory_desc_t();
     md.ndims = ndims;
@@ -403,6 +458,7 @@ status_t memory_desc_init_by_packed_encoding(memory_desc_t &memory_desc,
     }
 
     CHECK(memory_desc_sanity_check(ndims, dims, data_type, format_kind::undef));
+    CHECK(sparse_desc_nnz_check(ndims, dims, nnz, data_type));
 
     auto md = memory_desc_t();
     md.ndims = ndims;

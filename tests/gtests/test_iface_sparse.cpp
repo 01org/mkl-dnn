@@ -39,6 +39,72 @@ TEST(iface_sparse_test_t, TestSparseMDCreation) {
     ASSERT_NO_THROW(md = memory::desc::packed({64, 128}, dt::f32, nnz));
 }
 
+TEST(iface_sparse_test_t, TestSparseMDNnz) {
+    const memory::dim nelems = 64 * 128;
+    // The buffer sizes are `nnz` times the size of the data type the buffer
+    // holds and are computed in `size_t`: (2^62 + 1) * sizeof(f32) wraps
+    // around to 4 and 2^62 * sizeof(f32) wraps around to 0.
+    const memory::dim wrap_nnz = (memory::dim(1) << 62) + 1;
+    // A tensor with enough elements for 2^62 entries to pass the bound above.
+    const memory::dim wrap_dim = memory::dim(1) << 31;
+    const memory::dim wrap_dim_nnz = memory::dim(1) << 62;
+
+    // CSR.
+    EXPECT_THROW(memory::desc::csr({64, 128}, dt::f32, -1, dt::s32, dt::s32),
+            dnnl::error);
+    EXPECT_THROW(
+            memory::desc::csr({64, 128}, dt::f32, nelems + 1, dt::s32, dt::s32),
+            dnnl::error);
+    EXPECT_THROW(
+            memory::desc::csr({64, 128}, dt::f32, wrap_nnz, dt::s32, dt::s32),
+            dnnl::error);
+    EXPECT_THROW(memory::desc::csr({wrap_dim, wrap_dim}, dt::f32, wrap_dim_nnz,
+                         dt::s32, dt::s32),
+            dnnl::error);
+
+    // COO.
+    EXPECT_THROW(
+            memory::desc::coo({64, 128}, dt::f32, -1, dt::s32), dnnl::error);
+    EXPECT_THROW(memory::desc::coo({64, 128}, dt::f32, nelems + 1, dt::s32),
+            dnnl::error);
+    EXPECT_THROW(memory::desc::coo(
+                         {wrap_dim, wrap_dim}, dt::f32, wrap_dim_nnz, dt::s32),
+            dnnl::error);
+
+    // Packed.
+    EXPECT_THROW(memory::desc::packed({64, 128}, dt::f32, -1), dnnl::error);
+    EXPECT_THROW(
+            memory::desc::packed({64, 128}, dt::f32, nelems + 1), dnnl::error);
+
+    // A fully dense and an empty sparse tensor stay valid.
+    memory::desc md;
+    ASSERT_NO_THROW(md
+            = memory::desc::csr({64, 128}, dt::f32, nelems, dt::s32, dt::s32));
+    ASSERT_EQ(md.get_size(0), nelems * sizeof(float));
+    ASSERT_NO_THROW(md = memory::desc::coo({64, 128}, dt::f32, 0, dt::s32));
+    ASSERT_EQ(md.get_size(0), 0u);
+    ASSERT_NO_THROW(md = memory::desc::packed({64, 128}, dt::f32, nelems));
+}
+
+TEST(iface_sparse_test_t, TestSparseMDRows) {
+    // The CSR pointers buffer holds `dims[0] + 1` entries and its size is
+    // computed in `size_t`: with s32 pointers (2^62 + 1) * 4 wraps around to 4
+    // and 2^62 * 4 wraps around to 0.
+    const memory::dim wrap_rows = memory::dim(1) << 62;
+    EXPECT_THROW(
+            memory::desc::csr({wrap_rows, 1}, dt::f32, 1, dt::s32, dt::s32),
+            dnnl::error);
+    EXPECT_THROW(
+            memory::desc::csr({wrap_rows - 1, 1}, dt::f32, 1, dt::s32, dt::s32),
+            dnnl::error);
+
+    // A row count whose pointers buffer fits stays valid.
+    memory::desc md;
+    ASSERT_NO_THROW(
+            md = memory::desc::csr({64, 128}, dt::f32, 16, dt::s32, dt::s32));
+    ASSERT_EQ(md.get_size(2), 65 * sizeof(int32_t));
+}
+
 TEST(iface_sparse_test_t, TestSparseMDComparison) {
     const int nnz = 12;
     memory::desc md1;

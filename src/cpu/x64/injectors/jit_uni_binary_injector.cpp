@@ -407,6 +407,12 @@ static bool is_cmp_alg(alg_kind_t alg) {
             alg_kind::binary_ne);
 }
 
+static bool is_arithmetic_alg(alg_kind_t alg) {
+    return utils::one_of(alg, alg_kind::binary_add, alg_kind::binary_sub,
+            alg_kind::binary_mul, alg_kind::binary_div, alg_kind::binary_min,
+            alg_kind::binary_max);
+}
+
 template <typename Vmm>
 int jit_uni_binary_injector_t<Vmm>::adjust_temp_vmm_hint(int user_hint,
         const injector_utils::vmm_index_set_t &vmm_idxs,
@@ -653,10 +659,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
     const bool scalar_arithmetic = has_avx512_core_ && post_op.is_binary()
             && !needs_ternary_input
             && rhs_broadcasting_strategy == broadcasting_strategy_t::scalar
-            && utils::one_of(post_op.binary.alg, alg_kind::binary_add,
-                    alg_kind::binary_sub, alg_kind::binary_mul,
-                    alg_kind::binary_div, alg_kind::binary_min,
-                    alg_kind::binary_max);
+            && is_arithmetic_alg(post_op.binary.alg);
     const bool scalar_f32_memory_operand = scalar_arithmetic
             && rhs_arg_data_type == data_type::f32 && !dt_helper_vmm_needed
             && (!rhs_arg_static_params_.is_tail
@@ -3672,11 +3675,7 @@ bool jit_uni_binary_injector_t<Vmm>::is_scalar_rhs_preloadable(
         const dnnl_post_ops::entry_t &post_op) const {
     if (!post_op.is_binary() || post_op.is_binary_with_ternary_op())
         return false;
-    if (!utils::one_of(post_op.binary.alg, alg_kind::binary_add,
-                alg_kind::binary_sub, alg_kind::binary_mul,
-                alg_kind::binary_div, alg_kind::binary_min,
-                alg_kind::binary_max))
-        return false;
+    if (!is_arithmetic_alg(post_op.binary.alg)) return false;
     // An exact tail zeroes the scalar in masked lanes, so it can't be shared.
     if (rhs_arg_static_params_.use_exact_tail_scalar_bcast) return false;
 

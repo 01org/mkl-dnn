@@ -72,6 +72,17 @@ int verify_input(const settings_t &s) {
                 n_vdims_inputs, s.prb_vdims.n_inputs());
         SAFE_V(FAIL);
     }
+
+    for (const auto &kv_dts : {s.kv_zp, s.kv_scales}) {
+        for (const auto &i_dt : kv_dts) {
+            if (i_dt != dnnl_data_type_undef && i_dt != dnnl_bf16) {
+                BENCHDNN_PRINT(0, "%s",
+                        "ERROR: sdpa driver: `kv-zp` and `kv-scales` options "
+                        "support only `undef` and `bf16` values.\n");
+                SAFE_V(FAIL);
+            }
+        }
+    }
     return OK;
 }
 

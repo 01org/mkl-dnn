@@ -285,6 +285,12 @@ void prb_t::skip_invalid(res_t *res) const {
                     && ndims == 4 && k_dims()[0] == v_dims()[0]
                     && k_dims()[1] == v_dims()[1]);
     if (!kv_config_ok) {
+        BENCHDNN_PRINT(2,
+                "[INVALID][%s:%d]: `kv-zp` requires forward inference, Q and "
+                "DST data types equal to it, equal s8/u8/s4/u4 K and V data "
+                "types and K and V with equal batch and head dimensions; "
+                "`kv-scales` requires `kv-zp` of the same data type.\n",
+                __FILE__, __LINE__);
         res->state = SKIPPED;
         res->reason = reason_t::invalid;
         return;
@@ -471,11 +477,15 @@ int init_ref_memory_args(dnn_mem_map_t &ref_mem_map, dnn_mem_map_t &mem_map,
                                 == (DNNL_ARG_ATTR_SCALES | DNNL_ARG_VALUES))) {
             const bool is_scale = (exec_arg & DNNL_ARG_ATTR_SCALES) != 0;
             const bool is_value
-                    = (exec_arg & DNNL_ARG_VALUES) == DNNL_ARG_VALUES;
+                    = exec_arg == (DNNL_ARG_ATTR_ZERO_POINTS | DNNL_ARG_VALUES)
+                    || exec_arg == (DNNL_ARG_ATTR_SCALES | DNNL_ARG_VALUES);
             for (int64_t i = 0; i < ref_mem.nelems(); ++i) {
                 const int64_t n = i + (is_value ? 2 : 0);
-                const float val
-                        = is_scale ? 0.125f * (1 + n % 3) : 0.5f * (1 + n % 5);
+                // Zero points are exact in bf16, but their fractional part
+                // makes `q - zp` inexact in bf16, so the test catches a kernel
+                // rounding the difference before applying the scale.
+                const float val = is_scale ? 0.125f * (1 + n % 3)
+                                           : 0.5f * (1 + n % 5) + 0.140625f;
                 ref_mem.set_f32_elem(i, val);
             }
             SAFE(mem.reorder(ref_mem, res), WARN);

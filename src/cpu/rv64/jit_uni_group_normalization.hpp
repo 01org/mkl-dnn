@@ -30,7 +30,7 @@ namespace impl {
 namespace cpu {
 namespace rv64 {
 
-// Pure-JIT forward group normalization for RV64 (RVV / Zvfh), structured after
+// Pure-JIT forward group normalization for RV64 (RVV / Zvfh / Zvfbfwma), structured after
 // the x64 jit_uni_group_normalization: a single non-templated primitive whose
 // internal kernel factories pick the templated kernel at runtime via mayiuse.
 // Two plain layouts are supported in one primitive (pooling-style tag_kind):
@@ -39,7 +39,8 @@ namespace rv64 {
 //   * nspc (channel-last, nhwc...): channels are contiguous per spatial position;
 //     stats accumulate channel chunks across spatial; normalize vectorizes over
 //     channels with per-lane scale/shift.
-// dtypes: f32 (isa v) and f16 (isa zvfh, computed at f32 via widen/narrow).
+// dtypes: f32 (v), f16 (zvfh), and bf16 (zvfbfwma). Low-precision inputs
+// compute at f32 via widen/narrow.
 // post-ops: any injector-supported eltwise chain plus a per-tensor (scalar)
 // broadcast binary. The per-tensor-only restriction matches x64's group-norm
 // binary, but the binary capability is narrower than x64 on dtype: the rv64
@@ -52,7 +53,7 @@ struct jit_uni_group_normalization_fwd_t : public primitive_t {
                 cpu_group_normalization_fwd_pd_t;
 
         // isa_ (set in init from the data type) drives the impl name, mirroring
-        // the rv64 pool pd: "jit:rvv" for f32 (v) / "jit:rvv_zvfh" for f16.
+        // the rv64 pool pd, including the selected low-precision extension.
         DECLARE_COMMON_PD_T(JIT_IMPL_NAME_HELPER("jit:", isa_, ""),
                 jit_uni_group_normalization_fwd_t);
 

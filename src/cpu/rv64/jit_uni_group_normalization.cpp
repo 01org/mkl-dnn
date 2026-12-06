@@ -52,7 +52,7 @@ namespace {
 
 // ============================ stats kernel ===============================
 // Reduces one group to (sum, sum_of_squares) written as doubles. f32 accumulates
-// in f64 (vfwadd.wv / vfwmacc.vv); f16 widens f16->f32->f64 first. Both layouts:
+// in f64 (vfwadd.wv / vfwmacc.vv); f16/bf16 widen to f32->f64 first. Both layouts:
 //   ncsp - the group is one contiguous C_PER_G*SP run, consumed by a VLA loop
 //          (partial-vl vsetvli passes VTA::tu explicitly so the tail safely
 //          accumulates into the running f64 vector before the final reduction).
@@ -84,7 +84,7 @@ private:
 template <cpu_isa_t isa, data_type_t d_type>
 void stat_kernel_t<isa, d_type>::generate() {
 #if defined(XBYAK_RISCV_V) && XBYAK_RISCV_V == 1
-    constexpr bool is_f16 = (d_type == data_type::f16);
+    constexpr bool is_xf16 = (d_type != data_type::f32);
     const Reg reg_param = a0;
     const Reg reg_src = a1, reg_sum = a2, reg_sumsq = a3;
     const Reg reg_cpg = a4, reg_sp = a5, reg_c = a6;
@@ -97,7 +97,7 @@ void stat_kernel_t<isa, d_type>::generate() {
     ld(reg_sp, reg_param, (int)offsetof(stat_call_params_t, sp));
     ld(reg_c, reg_param, (int)offsetof(stat_call_params_t, c));
 
-    if (is_ncsp_ && !is_f16) {
+    if (is_ncsp_ && !is_xf16) {
         // ncsp f32: 4x-unrolled f64 reduction at VLMAX + VLA tail, matching the
         // ILP of the previous intrinsic stats_reduction. Four independent f64m2
         // accumulator pairs hide the widening-FMA latency; combined and reduced
@@ -186,16 +186,16 @@ void stat_kernel_t<isa, d_type>::generate() {
         return;
     }
 
-    // Single-accumulator f64 path: nspc (f32/f16) and ncsp f16.
-    // Accumulators: f32 path uses f64m2, f16 path widens to f64m4.
-    const LMUL acc_lmul = is_f16 ? LMUL::m4 : LMUL::m2;
+    // Single-accumulator f64 path: nspc (f32/f16/bf16) and ncsp f16/bf16.
+    // Accumulators: f32 path uses f64m2, f16/bf16 path widens to f64m4.
+    const LMUL acc_lmul = is_xf16 ? LMUL::m4 : LMUL::m2;
     const VReg v_sum(8);
-    const VReg v_sq = is_f16 ? VReg(12) : VReg(10);
+    const VReg v_sq = is_xf16 ? VReg(12) : VReg(10);
     const VReg v_x(4); // f32 load (m1) for f32 path
-    const VReg v_h(2); // f16 load (m1)
-    const VReg v_f(4); // widened f32 (m2) for f16 path
-    const VReg v_zero = is_f16 ? VReg(16) : VReg(12);
-    const VReg v_red = is_f16 ? VReg(17) : VReg(13);
+    const VReg v_h(2); // f16/bf16 load (m1)
+    const VReg v_f(4); // widened f32 (m2) for f16/bf16 path
+    const VReg v_zero = is_xf16 ? VReg(16) : VReg(12);
+    const VReg v_red = is_xf16 ? VReg(17) : VReg(13);
 
     vsetvli(reg_vl, x0, SEW::e64, acc_lmul, VTA::ta, VMA::ma);
     vmv_v_x(v_sum, x0);
@@ -203,21 +203,24 @@ void stat_kernel_t<isa, d_type>::generate() {
 
     auto accumulate = [&]() {
         // One chunk: load (reg_src/ptr), widen-accumulate into v_sum/v_sq.
-        if (!is_f16) {
+        if (!is_xf16) {
             vle32_v(v_x, reg_src);
             vfwadd_wv(v_sum, v_sum, v_x);
             vfwmacc_vv(v_sq, v_x, v_x);
         } else {
             vle16_v(v_h, reg_src);
-            vfwcvt_f_f_v(v_f, v_h); // f16 -> f32 (m2), under e16/m1
+            if (d_type == data_type::bf16)
+                vfwcvtbf16_f_f_v(v_f, v_h);
+            else
+                vfwcvt_f_f_v(v_f, v_h);
             vsetvli(reg_tmp, reg_vl, SEW::e32, LMUL::m2, VTA::tu, VMA::ma);
             vfwadd_wv(v_sum, v_sum, v_f); // f32 (m2) -> f64 (m4)
             vfwmacc_vv(v_sq, v_f, v_f);
         }
     };
 
-    const SEW load_sew = is_f16 ? SEW::e16 : SEW::e32;
-    const int dtshift = is_f16 ? 1 : 2;
+    const SEW load_sew = is_xf16 ? SEW::e16 : SEW::e32;
+    const int dtshift = is_xf16 ? 1 : 2;
 
     if (is_ncsp_) {
         const Reg reg_n = a7;
@@ -249,7 +252,7 @@ void stat_kernel_t<isa, d_type>::generate() {
         beqz(reg_sprem, sp_done);
         mv(reg_src, reg_ptr); // accumulate() reads reg_src
         accumulate();
-        if (is_f16)
+        if (is_xf16)
             vsetvli(reg_vl, reg_crem, load_sew, LMUL::m1, VTA::tu,
                     VMA::ma); // restore vtype
         add(reg_ptr, reg_ptr, reg_tmp2);
@@ -283,7 +286,7 @@ void stat_kernel_t<isa, d_type>::generate() {
 // dst = (src - mean) * inv_std * gamma + beta, then the fused post-op chain,
 // over a whole group in one call. ncsp loops channels (scalar gamma/beta, vector
 // over spatial); nspc loops spatial positions (vector gamma/beta, vector over
-// channels). f16 computes at f32 (widen on load, narrow on store).
+// channels). f16/bf16 compute at f32 (widen on load, narrow on store).
 template <cpu_isa_t isa, data_type_t d_type>
 struct norm_kernel_t
     : public jit_uni_group_normalization_fwd_t::kernel_norm_base_t,
@@ -322,8 +325,8 @@ private:
 template <cpu_isa_t isa, data_type_t d_type>
 void norm_kernel_t<isa, d_type>::generate() {
 #if defined(XBYAK_RISCV_V) && XBYAK_RISCV_V == 1
-    constexpr bool is_f16 = (d_type == data_type::f16);
-    const int dtshift = is_f16 ? 1 : 2;
+    constexpr bool is_xf16 = (d_type != data_type::f32);
+    const int dtshift = is_xf16 ? 1 : 2;
     const Reg reg_param = a0;
 
     // Prologue: preserve the callee-saved registers used as loop invariants.
@@ -375,13 +378,16 @@ void norm_kernel_t<isa, d_type>::generate() {
     // Process one chunk of the active run. gamma_vec selects per-lane (nspc)
     // vs broadcast (ncsp) scale/shift.
     auto emit_chunk = [&](bool gamma_vec) {
-        if (!is_f16) {
+        if (!is_xf16) {
             vsetvli(reg_vl, reg_runrem, SEW::e32, LMUL::m1, VTA::ta, VMA::ma);
             vle32_v(v_dst, reg_rsrc);
         } else {
             vsetvli(reg_vl, reg_runrem, SEW::e16, LMUL::m1, VTA::ta, VMA::ma);
             vle16_v(v_h, reg_rsrc);
-            vfwcvt_f_f_v(v_dst, v_h); // f16 -> f32 (m2)
+            if (d_type == data_type::bf16)
+                vfwcvtbf16_f_f_v(v_dst, v_h);
+            else
+                vfwcvt_f_f_v(v_dst, v_h);
             vsetvli(reg_tmp, reg_vl, SEW::e32, LMUL::m2, VTA::ta, VMA::ma);
         }
         vfsub_vf(v_dst, v_dst, ft0); // - mean
@@ -400,16 +406,19 @@ void norm_kernel_t<isa, d_type>::generate() {
             } else
                 vfadd_vf(v_dst, v_dst, ft3);
         }
-        // Normalization computes at e32/m1 (f32) or e32/m2 (f16 widened); the
+        // Normalization computes at e32/m1 (f32) or e32/m2 (f16/bf16 widened); the
         // injector uses the matching group_stride for a narrow rhs load.
         if (with_postops_)
             po_inj.compute_vector(
-                    v_dst.getIdx(), rhs_dyn, is_f16 ? 2 : 1 /*group_stride*/);
-        if (!is_f16) {
+                    v_dst.getIdx(), rhs_dyn, is_xf16 ? 2 : 1 /*group_stride*/);
+        if (!is_xf16) {
             vse32_v(v_dst, reg_rdst);
         } else {
             vsetvli(reg_tmp, reg_vl, SEW::e16, LMUL::m1, VTA::ta, VMA::ma);
-            vfncvt_f_f_w(v_h, v_dst);
+            if (d_type == data_type::bf16)
+                vfncvtbf16_f_f_w(v_h, v_dst);
+            else
+                vfncvt_f_f_w(v_h, v_dst);
             vse16_v(v_h, reg_rdst);
         }
         slli(reg_tmp, reg_vl, dtshift);
@@ -501,6 +510,8 @@ jit_uni_group_normalization_fwd_t::kernel_stat_base_t::create(const pd_t *pd) {
     const auto dt = pd->src_md()->data_type;
     if (dt == data_type::f16 && mayiuse(zvfh))
         return new stat_kernel_t<zvfh, data_type::f16>(pd);
+    if (dt == data_type::bf16 && mayiuse(zvfbfwma))
+        return new stat_kernel_t<zvfbfwma, data_type::bf16>(pd);
     if (dt == data_type::f32 && mayiuse(v))
         return new stat_kernel_t<v, data_type::f32>(pd);
     return nullptr;
@@ -511,6 +522,8 @@ jit_uni_group_normalization_fwd_t::kernel_norm_base_t::create(const pd_t *pd) {
     const auto dt = pd->src_md()->data_type;
     if (dt == data_type::f16 && mayiuse(zvfh))
         return new norm_kernel_t<zvfh, data_type::f16>(pd);
+    if (dt == data_type::bf16 && mayiuse(zvfbfwma))
+        return new norm_kernel_t<zvfbfwma, data_type::bf16>(pd);
     if (dt == data_type::f32 && mayiuse(v))
         return new norm_kernel_t<v, data_type::f32>(pd);
     return nullptr;
@@ -529,11 +542,14 @@ status_t jit_uni_group_normalization_fwd_t::pd_t::init(const engine_t *engine) {
     VDISPATCH_GNORM(mayiuse(v), VERBOSE_UNSUPPORTED_ISA);
     VDISPATCH_GNORM(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "");
     VDISPATCH_GNORM(
-            utils::one_of(sdt, data_type::f32, data_type::f16) && sdt == ddt,
+            utils::one_of(sdt, data_type::f32, data_type::f16, data_type::bf16)
+                    && sdt == ddt,
             VERBOSE_UNSUPPORTED_DT);
     VDISPATCH_GNORM(IMPLICATION(sdt == data_type::f16, mayiuse(zvfh)),
             VERBOSE_ISA_DT_MISMATCH);
-    isa_ = (sdt == data_type::f16) ? zvfh : v; // selects kernels + impl name
+    VDISPATCH_GNORM(IMPLICATION(sdt == data_type::bf16, mayiuse(zvfbfwma)),
+            VERBOSE_ISA_DT_MISMATCH);
+    isa_ = sdt == data_type::bf16 ? zvfbfwma : sdt == data_type::f16 ? zvfh : v;
     VDISPATCH_GNORM(check_scale_shift_data_type(), VERBOSE_UNSUPPORTED_FEATURE,
             "unsupported scale or shift data type");
     VDISPATCH_GNORM(set_default_formats_common(), VERBOSE_UNSUPPORTED_TAG);

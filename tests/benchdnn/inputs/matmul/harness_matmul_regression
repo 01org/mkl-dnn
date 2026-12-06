@@ -142,3 +142,7 @@
 # An s8 weight of K past 65793, where byte values can overflow int32 sums.
 --reset --impl=zen:matmul:lowp --dt=u8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:3 2x65800:65800x24_n"zen_lowp_native_long_k"
 --reset --impl=zen:matmul:lowp --dt=s8:s8:f32 --stag=ab --wtag=any --dtag=ab --attr-scales=src:common:0.25+wei:per_oc 1x65797:65797x40_n"zen_lowp_native_long_k_s8"
+# Zero points of an s8 source and an s8 destination on plain weights.
+--reset --impl=zen:matmul:lowp --dt=s8:s8:f32,s8:s8:s8 --stag=ab --wtag=ab,ba --dtag=ab --attr-scales=src:common:0.25+wei:per_oc --attr-zero-points=src:common:-5 33x130:130x257_n"zen_lowp_plain_s8_src_zp"
+--reset --impl=zen:matmul:lowp --dt=u8:s8:s8,s8:s8:s8 --stag=ab --wtag=ab,ba --dtag=ab --attr-scales=src:common:0.25+wei:per_oc+dst:common:4 --attr-zero-points=dst:common:-3,src:common:3+dst:common:-3 --attr-post-ops=,relu 33x130:130x257_n"zen_lowp_plain_s8_dst_zp"
+--reset --impl=zen:matmul:lowp --dt=s8:s8:f32 --stag=abc --wtag=abc --dtag=abc --attr-scales=src:common:0.25+wei:common:0.5 --attr-zero-points=src:common:3 3x33x130:3x130x57_n"zen_lowp_plain_bmm_s8_src_zp"

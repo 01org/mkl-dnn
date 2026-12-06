@@ -119,10 +119,9 @@ private:
     zen_lowp_scale_info_t src_scale_;
     zen_lowp_scale_info_t wei_scale_;
     zen_lowp_scale_info_t dst_scale_;
-    // Zero-point metadata: source (u8 source only) and destination (u8
-    // destination only) for int8 static quant, both per-tensor; weight
-    // zero-point (u4 weights only) for WOQ, matching the weight-scale
-    // granularity.
+    // Zero-point metadata: source and destination for int8 static quant,
+    // both per-tensor; weight zero-point (u4 weights only) for WOQ, matching
+    // the weight-scale granularity.
     zen_lowp_scale_info_t src_zp_;
     zen_lowp_scale_info_t dst_zp_;
     zen_lowp_scale_info_t wei_zp_;

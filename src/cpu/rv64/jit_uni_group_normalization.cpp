@@ -84,7 +84,8 @@ private:
 template <cpu_isa_t isa, data_type_t d_type>
 void stat_kernel_t<isa, d_type>::generate() {
 #if defined(XBYAK_RISCV_V) && XBYAK_RISCV_V == 1
-    constexpr bool is_xf16 = (d_type != data_type::f32);
+    constexpr bool is_xf16
+            = d_type == data_type::f16 || d_type == data_type::bf16;
     const Reg reg_param = a0;
     const Reg reg_src = a1, reg_sum = a2, reg_sumsq = a3;
     const Reg reg_cpg = a4, reg_sp = a5, reg_c = a6;
@@ -325,7 +326,8 @@ private:
 template <cpu_isa_t isa, data_type_t d_type>
 void norm_kernel_t<isa, d_type>::generate() {
 #if defined(XBYAK_RISCV_V) && XBYAK_RISCV_V == 1
-    constexpr bool is_xf16 = (d_type != data_type::f32);
+    constexpr bool is_xf16
+            = d_type == data_type::f16 || d_type == data_type::bf16;
     const int dtshift = is_xf16 ? 1 : 2;
     const Reg reg_param = a0;
 

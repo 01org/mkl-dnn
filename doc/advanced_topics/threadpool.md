@@ -53,6 +53,16 @@ interfasce is also provided in ``include/oneapi/dnnl/dnnl_threadpool_iface.hpp``
 and the following sample implementation from `test/test_thread.cpp` can be used for
 testing.
 
+The threadpool hands events to oneDNN through
+`threadpool_iface::get_event()`. A single event must cover every
+`parallel_for()` call submitted since the previous `get_event()` call: create
+it lazily in the first such `parallel_for()`, share it with subsequent ones,
+and move it out in `get_event()`. When verbose profiling is enabled, oneDNN
+calls `get_event()` before dispatching every primitive to discard events left
+by work it did not profile. It calls `get_event()` again after the dispatch
+only for primitives that pass the verbose filters, to obtain that primitive's
+event. Implementations must not assume that the two calls are always paired.
+
 ~~~cpp
 // Lightweight completion event exposed to oneDNN's verbose profiler.
 // the start time for execution is stamped by the first parallel_for()

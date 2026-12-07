@@ -21,8 +21,6 @@
 
 #include "oneapi/dnnl/dnnl_graph.hpp"
 
-#include <cstring>
-
 // 0.75f is taken randomly and is subject to change in future.
 static constexpr float capacity_factor = 0.75f;
 
@@ -132,52 +130,49 @@ dnn_graph_mem_t::dnn_graph_mem_t(const dnn_mem_t &mem,
 // Fills the graph memory with data from the reference memory `mem`.
 // Returns:
 // - OK and leaves `res->state` unchanged if `mem` is empty or the data is
-//   copied successfully.
-// - OK and sets `res->state` to SKIPPED (reason: not supported) if the graph
-//   memory has non-dense strides and its size differs from the reference
-//   memory size. Callers must check `res->state` even when OK is returned.
-// - FAIL and sets `res->state` to FAILED if the data type or engine conversion
-//   reorder fails, or if the graph memory is dense but its size differs from
-//   the reference memory size.
+//   filled successfully.
+// - FAIL and sets `res->state` to FAILED if the reference memory size doesn't
+//   match the graph tensor layout or the reorder fails.
 int dnn_graph_mem_t::fill_mem_with_data(const dnn_mem_t &mem, res_t *res) {
     // If `mem` comes empty, don't update the underlying `mem_` then.
     if (!mem) return OK;
 
-    dnnl_engine_t src_eng = mem.engine();
-    dnnl_engine_t dst_eng = mem_.engine();
-
-    const auto &src_dt = mem.dt();
-    const auto &dst_dt = mem_.dt();
-
-    // If dt or eng is different, need to transfer data under same dt or
-    // engine to perform a data copy.
-    const bool need_conversion = src_dt != dst_dt || src_eng != dst_eng;
-    dnn_mem_t c_mem;
-    if (need_conversion) {
-        c_mem = dnn_mem_t(mem.ndims(), mem.dims(), dst_dt, mem.strides(),
-                dst_eng, /* prefill = */ true);
-        SAFE(c_mem.reorder(mem, res), WARN);
-    }
-    const dnn_mem_t &src_mem = need_conversion ? c_mem : mem;
-
-    if (src_mem.size() != mem_.size()) {
-        // TODO: add support for non-dense memory filling.
-        if (!mem_.is_dense()) {
-            res->state = SKIPPED;
-            res->reason = reason_t::skip_not_supported;
-            return OK;
-        } else {
-            BENCHDNN_PRINT(0,
-                    "Error: failed to fill graph memory: reference size %zu "
-                    "doesn't match graph size %zu.\n",
-                    src_mem.size(), mem_.size());
-            res->state = FAILED;
-            return FAIL;
-        }
+    // Reference dims may differ from graph ones (e.g., NXC->NCX, unit dims),
+    // but its buffer holds the graph tensor in the graph stride order.
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> view_md;
+    const int ndims = static_cast<int>(graph_dims_.size());
+    if (mem.is_dense()) {
+        const std::string tag
+                = strides2memory_tag(graph_dims_, graph_strides_, false);
+        DNN_SAFE(dnn_mem_t::init_md(
+                         view_md, ndims, graph_dims_.data(), mem.dt(), tag),
+                WARN);
+    } else {
+        DNN_SAFE(dnn_mem_t::init_md(view_md, ndims, graph_dims_.data(),
+                         mem.dt(), tag::undef, graph_strides_),
+                WARN);
     }
 
-    std::memcpy(mem_.get_mapped_pointer<void>(),
-            static_cast<const void *>(src_mem), mem_.size());
+    if (dnnl_memory_desc_get_size(view_md) != mem.size()) {
+        BENCHDNN_PRINT(0,
+                "Error: failed to fill graph memory: reference size %zu "
+                "doesn't match graph layout size %zu.\n",
+                mem.size(), dnnl_memory_desc_get_size(view_md));
+        res->state = FAILED;
+        return FAIL;
+    }
+
+    // The reorder is created from `md_` and only reads the buffer of `m_`, so
+    // temporarily describe the reference buffer with the view md.
+    auto &ref_mem = const_cast<dnn_mem_t &>(mem);
+    dnnl_memory_desc_t ref_md = ref_mem.md_;
+    ref_mem.md_ = view_md;
+    const int status = mem_.reorder(ref_mem, res);
+    ref_mem.md_ = ref_md;
+    if (status != OK) {
+        res->state = FAILED;
+        return FAIL;
+    }
 
     return OK;
 }

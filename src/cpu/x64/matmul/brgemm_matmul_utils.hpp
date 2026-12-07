@@ -150,6 +150,9 @@ struct brgemm_matmul_conf_t {
 
     bool use_buffer_a;
     bool use_buffer_a_tail_only;
+    // The wei zero point compensation comes from a row-sum kernel over A
+    // instead of the copy A routine, A is read by brgemm as is.
+    bool zp_b_comp_rowsum = false;
     bool use_buffer_b;
     bool use_buffer_c;
     // Keep the intermediate C buffer in dst dtype (bf16/f16) when relaxed

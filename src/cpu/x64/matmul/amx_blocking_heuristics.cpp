@@ -1517,8 +1517,8 @@ void matmul_amx_blocking_params_micro_t::set_blocking_parameters(int nthr_k,
 
         // TODO: review extendable_k_ condition to cover more cases
         extendable_k_ = (K % wei_k_blk != 0) && (brgemm_k_elems > wei_k_blk)
-                && wei_zp_type == none && !apply_scales_in_buffer_b
-                && !use_buffer_a && !packed_sparse_weights && current_lda_ == K;
+                && !apply_scales_in_buffer_b && !use_buffer_a
+                && !packed_sparse_weights && current_lda_ == K;
 
         if (extendable_k_) {
             if (brgemm_k_elems >= K) {

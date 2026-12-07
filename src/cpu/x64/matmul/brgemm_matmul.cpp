@@ -612,6 +612,9 @@ status_t brgemm_matmul_base_t::init(engine_t *engine) {
     if (bgmmc.use_buffer_a || bgmmc.use_buffer_a_tail_only)
         CHECK(create_brgemm_matmul_copy_a(copy_A_kernel_, &bgmmc));
 
+    if (bgmmc.zp_b_comp_rowsum)
+        CHECK(create_brgemm_matmul_a_row_sum(a_row_sum_kernel_, &bgmmc));
+
     // C-buffer dtype for cross-K reduction: by default this is acc_dt
     // (f32 / s32). When relaxed accumulation is enabled and nthr_k > 1
     // the per-thread brgemm writes bf16/f16 into the C buffer, so the
@@ -2180,8 +2183,17 @@ status_t brgemm_matmul_base_t::execute_body(const exec_ctx_t &ctx) const {
                                         ithr, b, nb, kb);
 
                             if (use_buffer_a && nb == n_start && !skip_copy_a)
-                                copy_a_chunk_in_buffer(
+                                process_a_chunk(
                                         brgmm_ctx, a_batch_ptr, ithr, mb, kb);
+
+                            // All M blocks of the chunk at once: a single
+                            // non-tile section per chunk keeps the AMX unit
+                            // from idling between brgemm calls.
+                            if (bgmmc.zp_b_comp_rowsum && mb == m_start
+                                    && nb == n_start && !skip_copy_a)
+                                for (dim_t mbb = m_start; mbb < m_end; mbb++)
+                                    process_a_chunk(brgmm_ctx, a_batch_ptr,
+                                            ithr, mbb, kb);
 
                             compute_kernel(brgmm_ctx, a_batch_ptr, b_batch_ptr,
                                     ithr, b, mb, nb, kb,
@@ -2776,10 +2788,12 @@ void brgemm_matmul_base_t::maybe_reduce_partial_results_and_apply_postops(
     });
 }
 
-void brgemm_matmul_base_t::copy_a_chunk_in_buffer(
+void brgemm_matmul_base_t::process_a_chunk(
         const brg_matmul_exec_ctx_t &brgmm_ctx, const char *A_data_batch_ptr,
         int ithr, dim_t m_blk_idx, dim_t k_blk_idx) const {
     const auto &bgmmc = pd()->get_brgemm_matmul_conf();
+    const bool row_sum = bgmmc.zp_b_comp_rowsum;
+    const auto &kernel = row_sum ? a_row_sum_kernel_ : copy_A_kernel_;
 
     auto ctx = jit_brgemm_matmul_copy_a_t::ctx_t();
     const dim_t k_start = k_blk_idx * bgmmc.K_blk * bgmmc.brgemm_batch_size;
@@ -2815,23 +2829,25 @@ void brgemm_matmul_base_t::copy_a_chunk_in_buffer(
     for (dim_t gb = 0; gb < gemm_batch_iters; gb++) {
         const dim_t k = k_start + gb * bgmmc.K_blk;
         ctx.src = (void *)brgmm_ctx.get_data_A_mk_ptr(A_data_batch_ptr, m, k);
-        ctx.tr_src = (void *)brgmm_ctx.get_buf_A_ptr(
-                ithr, m_blk_idx, k_blk_idx, gb);
+        if (!row_sum)
+            ctx.tr_src = (void *)brgmm_ctx.get_buf_A_ptr(
+                    ithr, m_blk_idx, k_blk_idx, gb);
         ctx.current_K_blk = nstl::min(bgmmc.K_blk, bgmmc.K);
         ctx.current_K_start = k;
 
-        (*copy_A_kernel_)(&ctx);
+        (*kernel)(&ctx);
     }
     if (is_K_tail) {
         const auto K_tail = bgmmc.K % bgmmc.K_blk;
         const dim_t k = k_start + gemm_batch * bgmmc.K_blk;
         ctx.src = (void *)brgmm_ctx.get_data_A_mk_ptr(A_data_batch_ptr, m, k);
-        ctx.tr_src = (void *)brgmm_ctx.get_buf_A_ptr(
-                ithr, m_blk_idx, k_blk_idx, gemm_batch_iters);
+        if (!row_sum)
+            ctx.tr_src = (void *)brgmm_ctx.get_buf_A_ptr(
+                    ithr, m_blk_idx, k_blk_idx, gemm_batch_iters);
         ctx.current_K_blk = K_tail;
         ctx.current_K_start = k;
 
-        (*copy_A_kernel_)(&ctx);
+        (*kernel)(&ctx);
     }
 }
 

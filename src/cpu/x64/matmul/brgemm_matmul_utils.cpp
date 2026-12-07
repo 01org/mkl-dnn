@@ -2771,14 +2771,31 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
                                 || bm_conf_utils.is_f16_with_int_wei())
                             && isa == avx512_core_fp16)
                     || (bm_conf_utils.is_f8() && isa == avx10_2)
-                    // Copy A computes the wei zp compensation, grouped int8
-                    // gets it from per-(M, N) compensation instead.
-                    || (bgmmc.wei_zp_type != brgemm_broadcast_t::none
-                            && !bm_conf_utils.with_weights_decompression()
-                            && !bgmmc.with_int8_grouped_quantization)
                     || bgmmc.transposed_A);
+    const bool is_copy_a_required_for_zp_b = !bgmmc.is_gemv
+            && !is_copy_a_required
+            // Copy A computes the wei zp compensation, grouped int8
+            // gets it from per-(M, N) compensation instead.
+            && bgmmc.wei_zp_type != brgemm_broadcast_t::none
+            && !bm_conf_utils.with_weights_decompression()
+            && !bgmmc.with_int8_grouped_quantization;
+    // When A is contiguous along K, the compensation is computed by a row-sum
+    // kernel directly from A: no copy A, and brgemm reads a K tail with
+    // extendable_k. Running the copy between tile kernels stalls the AMX unit
+    // on every call, the row sums run once per M chunk.
+    const bool a_is_k_contiguous = !bgmmc.transposed_A
+            && (bgmmc.treat_A_as_plain
+                    || helper.get_a_stride(bgmmc.ndims - 2) == bgmmc.K);
+    // The row-sum kernel addresses 16 rows with 32-bit displacements.
+    const bool a_row_disp_ok
+            = helper.get_a_stride(bgmmc.ndims - 2) * bgmmc.a_dt_sz * 15
+            < static_cast<dim_t>(INT32_MAX);
+    const bool zp_b_comp_rowsum_ok = is_copy_a_required_for_zp_b
+            && a_is_k_contiguous && a_row_disp_ok
+            && is_superset(isa, avx512_core);
 
-    bgmmc.use_buffer_a = is_copy_a_required;
+    bgmmc.use_buffer_a = is_copy_a_required
+            || (is_copy_a_required_for_zp_b && !zp_b_comp_rowsum_ok);
 
     // Supported computation with copy only part of A related to K_tail if
     // is_copy_a_required == true, but the current performance measurements
@@ -2828,6 +2845,10 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     // - nthr_K
     VCHECK_BG(compute_blocking_heuristic(bgmmc, bm_conf_utils, dst_d, attr),
             VERBOSE_BLOCKING_FAIL, "");
+
+    // The blocking may turn copy A on for its own reasons, then copy A
+    // computes the compensation as before.
+    bgmmc.zp_b_comp_rowsum = zp_b_comp_rowsum_ok && !bgmmc.use_buffer_a;
 
     // The per-(M, N) compensation initializes the f32 buffer C of every tile.
     if (bgmmc.with_per_mn_compensation) bgmmc.use_buffer_c = true;

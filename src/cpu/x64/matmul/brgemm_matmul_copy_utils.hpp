@@ -86,6 +86,12 @@ status_t create_brgemm_matmul_copy_a(
         std::unique_ptr<jit_brgemm_matmul_copy_a_t> &copy_ker,
         const brgemm_matmul_conf_t *conf);
 
+// Computes the wei zero point compensation from row sums of A, see
+// brgemm_matmul_conf_t::zp_b_comp_rowsum. Shares the copy A context.
+status_t create_brgemm_matmul_a_row_sum(
+        std::unique_ptr<jit_brgemm_matmul_copy_a_t> &ker,
+        const brgemm_matmul_conf_t *conf);
+
 } // namespace matmul
 } // namespace x64
 } // namespace cpu

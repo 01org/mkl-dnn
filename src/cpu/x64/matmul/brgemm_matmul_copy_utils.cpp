@@ -556,6 +556,215 @@ void jit_brgemm_matmul_copy_a_impl_t<Vmm>::generate() {
 template struct jit_brgemm_matmul_copy_a_impl_t<Zmm>;
 template struct jit_brgemm_matmul_copy_a_impl_t<Ymm>;
 
+// Row sums of A for the wei zero point compensation without copying A. Same
+// per-K-block protocol as jit_brgemm_matmul_copy_a_impl_t: partial sums go to
+// zp_b_compensation_buffer_ptr (16 dwords per 16 rows), the last K block
+// writes (sum + K * (-zp_a)) * (-zp_b) to zp_a_compensation_result_ptr.
+struct jit_brgemm_matmul_a_row_sum_t : public jit_brgemm_matmul_copy_a_t,
+                                       public jit_generator_t {
+    DECLARE_CPU_JIT_AUX_FUNCTIONS(jit_brgemm_matmul_a_row_sum_t)
+
+    jit_brgemm_matmul_a_row_sum_t(const brgemm_matmul_conf_t *conf)
+        : jit_brgemm_matmul_copy_a_t(conf)
+        , jit_generator_t(jit_name())
+        , src_stride_(conf_->copy_A_src_stride)
+        , use_vnni_(isa_has_int8_vnni(conf_->isa))
+        , last_K_threshold_(rnd_up(conf_->K, conf_->K_blk) - conf_->K_blk) {}
+
+    void operator()(const ctx_t *ctx) override {
+        jit_generator_t::operator()(ctx);
+    }
+    status_t create_kernel() override {
+        return jit_generator_t::create_kernel();
+    }
+
+private:
+    using reg64_t = const Xbyak::Reg64;
+    using opmask_t = const Xbyak::Opmask;
+
+    static constexpr int rows_per_iter_ = 16;
+    static constexpr int k_step_ = 64;
+
+    const dim_t src_stride_;
+    const bool use_vnni_;
+    const dim_t last_K_threshold_;
+
+    opmask_t kTail_load = k7;
+    opmask_t kRows = k6;
+
+    reg64_t reg_src = rax;
+    reg64_t reg_zp_comp_buf = rbx;
+    reg64_t reg_zp_comp_res = rsi;
+    reg64_t reg_M = r9;
+    reg64_t reg_K_blk = r10;
+    reg64_t reg_K = r11;
+    reg64_t reg_aux_src = r12;
+    reg64_t reg_tmp = r13;
+    reg64_t reg_K_start = r14;
+    reg64_t reg_zp_ptr = r15;
+
+    Zmm vmm_acc(int r) { return Zmm(r); }
+    Zmm vmm_red(int i) { return Zmm(rows_per_iter_ + i); }
+    Zmm vmm_ones_words = Zmm(27);
+    Zmm vmm_tmp1 = Zmm(28);
+    Zmm vmm_tmp0 = Zmm(29);
+    Zmm vmm_load = Zmm(30);
+    Zmm vmm_ones = Zmm(31);
+
+    void dot_product(Zmm acc, Zmm a) {
+        const bool a_is_s8 = conf_->src_dt == data_type::s8;
+        if (use_vnni_) {
+            if (a_is_s8)
+                vpdpbusd(acc, vmm_ones, a);
+            else
+                vpdpbusd(acc, a, vmm_ones);
+        } else {
+            if (a_is_s8)
+                vpmaddubsw(vmm_tmp0, vmm_ones, a);
+            else
+                vpmaddubsw(vmm_tmp0, a, vmm_ones);
+            vpmaddwd(vmm_tmp0, vmm_tmp0, vmm_ones_words);
+            vpaddd(acc, acc, vmm_tmp0);
+        }
+    }
+
+    // One K chunk of up to 16 rows. With `guarded`, rows past reg_M are
+    // skipped (they are not readable).
+    void accumulate_chunk(bool tail, bool guarded) {
+        Label chunk_done;
+        for (int r = 0; r < rows_per_iter_; r++) {
+            if (guarded && r > 0) {
+                cmp(reg_M, r);
+                jle(chunk_done, T_NEAR);
+            }
+            const auto addr = EVEX_compress_addr(reg_aux_src, r * src_stride_);
+            if (tail)
+                vmovdqu8(vmm_load | kTail_load | T_z, addr);
+            else
+                vmovdqu8(vmm_load, addr);
+            dot_product(vmm_acc(r), vmm_load);
+        }
+        L(chunk_done);
+    }
+
+    // 16 accumulators of 16 dwords -> vmm_acc(0) holds the 16 row sums.
+    void reduce_rows() {
+        for (int i = 0; i < 8; i++) {
+            vpunpckldq(vmm_tmp0, vmm_acc(2 * i), vmm_acc(2 * i + 1));
+            vpunpckhdq(vmm_tmp1, vmm_acc(2 * i), vmm_acc(2 * i + 1));
+            vpaddd(vmm_red(i), vmm_tmp0, vmm_tmp1);
+        }
+        for (int i = 0; i < 4; i++) {
+            vpunpcklqdq(vmm_tmp0, vmm_red(2 * i), vmm_red(2 * i + 1));
+            vpunpckhqdq(vmm_tmp1, vmm_red(2 * i), vmm_red(2 * i + 1));
+            vpaddd(vmm_red(i), vmm_tmp0, vmm_tmp1);
+        }
+        for (int i = 0; i < 2; i++) {
+            vshufi32x4(vmm_tmp0, vmm_red(2 * i), vmm_red(2 * i + 1), 0x44);
+            vshufi32x4(vmm_tmp1, vmm_red(2 * i), vmm_red(2 * i + 1), 0xEE);
+            vpaddd(vmm_red(i), vmm_tmp0, vmm_tmp1);
+        }
+        vshufi32x4(vmm_tmp0, vmm_red(0), vmm_red(1), 0x88);
+        vshufi32x4(vmm_tmp1, vmm_red(0), vmm_red(1), 0xDD);
+        vpaddd(vmm_acc(0), vmm_tmp0, vmm_tmp1);
+    }
+
+    void finalize_rows(bool guarded) {
+        Label not_first, not_last, done;
+        const auto acc = vmm_acc(0);
+        cmp(reg_K_start, 0);
+        je(not_first, T_NEAR);
+        vpaddd(acc, acc, ptr[reg_zp_comp_buf]);
+        L(not_first);
+
+        mov(reg_tmp, last_K_threshold_);
+        cmp(reg_K_start, reg_tmp);
+        jl(not_last, T_NEAR);
+        if (conf_->src_zp_type != brgemm_broadcast_t::none) {
+            mov(reg_zp_ptr, ptr[param1 + GET_OFF(zp_ab_comp_ptr)]);
+            vpaddd(acc, acc, zword_b[reg_zp_ptr]);
+        }
+        mov(reg_zp_ptr, ptr[param1 + GET_OFF(zp_b_neg_val_ptr)]);
+        vpmulld(acc, acc, zword_b[reg_zp_ptr]);
+        if (guarded)
+            vmovdqu32(ptr[reg_zp_comp_res] | kRows, acc);
+        else
+            vmovups(ptr[reg_zp_comp_res], acc);
+        jmp(done, T_NEAR);
+
+        L(not_last);
+        vmovups(ptr[reg_zp_comp_buf], acc);
+        L(done);
+    }
+
+    void rows_body(bool guarded) {
+        for (int r = 0; r < rows_per_iter_; r++)
+            vpxord(vmm_acc(r), vmm_acc(r), vmm_acc(r));
+        mov(reg_aux_src, reg_src);
+        mov(reg_K, reg_K_blk);
+
+        Label k_loop, k_tail, k_done;
+        L(k_loop);
+        cmp(reg_K, k_step_);
+        jl(k_tail, T_NEAR);
+        accumulate_chunk(false, guarded);
+        add(reg_aux_src, k_step_);
+        sub(reg_K, k_step_);
+        jmp(k_loop, T_NEAR);
+
+        L(k_tail);
+        test(reg_K, reg_K);
+        jz(k_done, T_NEAR);
+        mov(reg_tmp, -1);
+        bzhi(reg_tmp, reg_tmp, reg_K);
+        kmovq(kTail_load, reg_tmp);
+        accumulate_chunk(true, guarded);
+        L(k_done);
+
+        reduce_rows();
+        finalize_rows(guarded);
+    }
+
+    void generate() override {
+        preamble();
+
+        mov(reg_src, ptr[param1 + GET_OFF(src)]);
+        mov(reg_K_blk, ptr[param1 + GET_OFF(current_K_blk)]);
+        mov(reg_M, ptr[param1 + GET_OFF(current_M_blk)]);
+        mov(reg_K_start, ptr[param1 + GET_OFF(current_K_start)]);
+        mov(reg_zp_comp_buf,
+                ptr[param1 + GET_OFF(zp_b_compensation_buffer_ptr)]);
+        mov(reg_zp_comp_res,
+                ptr[param1 + GET_OFF(zp_a_compensation_result_ptr)]);
+
+        mov(reg_tmp, 1);
+        vpbroadcastb(vmm_ones, reg_tmp.cvt8());
+        if (!use_vnni_) vpbroadcastw(vmm_ones_words, reg_tmp.cvt16());
+
+        Label m_loop, m_tail, done;
+        L(m_loop);
+        cmp(reg_M, rows_per_iter_);
+        jl(m_tail, T_NEAR);
+        rows_body(false);
+        add(reg_src, rows_per_iter_ * src_stride_);
+        add(reg_zp_comp_buf, rows_per_iter_ * sizeof(int32_t));
+        add(reg_zp_comp_res, rows_per_iter_ * sizeof(int32_t));
+        sub(reg_M, rows_per_iter_);
+        jmp(m_loop, T_NEAR);
+
+        L(m_tail);
+        test(reg_M, reg_M);
+        jz(done, T_NEAR);
+        mov(reg_tmp, -1);
+        bzhi(reg_tmp, reg_tmp, reg_M);
+        kmovw(kRows, reg_tmp.cvt32());
+        rows_body(true);
+
+        L(done);
+        postamble();
+    }
+};
+
 template <typename Vmm>
 struct jit_brgemm_matmul_copy_a_transposed_impl_t
     : public jit_brgemm_matmul_copy_a_t,
@@ -7632,6 +7841,14 @@ status_t create_brgemm_matmul_copy_a(
     }
 
     return copy_ker->create_kernel();
+}
+
+status_t create_brgemm_matmul_a_row_sum(
+        std::unique_ptr<jit_brgemm_matmul_copy_a_t> &ker,
+        const brgemm_matmul_conf_t *conf) {
+    if (!is_superset(conf->isa, avx512_core)) return status::unimplemented;
+    CHECK(safe_ptr_assign(ker, new jit_brgemm_matmul_a_row_sum_t(conf)));
+    return ker->create_kernel();
 }
 
 } // namespace matmul

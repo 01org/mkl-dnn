@@ -104,7 +104,8 @@ private:
             const dim_t n_end, const brgemm_matmul_conf_t &bgmmc,
             const brg_matmul_exec_ctx_t &brgmm_ctx) const;
 
-    void copy_a_chunk_in_buffer(const brg_matmul_exec_ctx_t &brgmm_ctx,
+    // Runs copy A or, with zp_b_comp_rowsum, the row-sum kernel over A.
+    void process_a_chunk(const brg_matmul_exec_ctx_t &brgmm_ctx,
             const char *A_data_batch_ptr, int ithr, dim_t m_blk_idx,
             dim_t k_blk_idx) const;
     void copy_b_chunk_in_buffer(const brg_matmul_exec_ctx_t &brgmm_ctx,
@@ -127,6 +128,7 @@ private:
 
     std::unique_ptr<jit_brgemm_matmul_copy_b_t> copy_B_kernel_;
     std::unique_ptr<jit_brgemm_matmul_copy_a_t> copy_A_kernel_;
+    std::unique_ptr<jit_brgemm_matmul_copy_a_t> a_row_sum_kernel_;
     std::unique_ptr<cpu_accumulator_1d_t<data_type::f32>> acc_ker_f32_;
     std::unique_ptr<cpu_accumulator_1d_t<data_type::s32>> acc_ker_s32_;
     std::unique_ptr<cpu_accumulator_1d_t<data_type::bf16>> acc_ker_bf16_;

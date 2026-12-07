@@ -989,7 +989,9 @@ struct jit_softmax_dense_kernel_t : jit_softmax_kernel_base_t,
 
     jit_softmax_dense_kernel_t(const softmax_pd_t *pd, cpu_isa_t isa)
         : jit_softmax_kernel_base_t(pd)
-        , jit_generator_t(jit_name(), isa)
+        // Not capping avx512 lets fp8 conversion use native AVX10.2.
+        , jit_generator_t(jit_name(),
+                  is_superset(isa, avx512_core) ? get_max_cpu_isa() : isa)
         , isa_(isa)
         , src_d_(pd_->invariant_src_md())
         , dst_d_(pd_->dst_md())
@@ -1572,7 +1574,9 @@ struct jit_softmax_strided_kernel_t : jit_softmax_kernel_base_t,
 
     jit_softmax_strided_kernel_t(const softmax_pd_t *pd, cpu_isa_t isa)
         : jit_softmax_kernel_base_t(pd)
-        , jit_generator_t(jit_name(), isa)
+        // Not capping avx512 lets fp8 conversion use native AVX10.2.
+        , jit_generator_t(jit_name(),
+                  is_superset(isa, avx512_core) ? get_max_cpu_isa() : isa)
         , isa_(isa)
         , src_d_(pd_->invariant_src_md())
         , dst_d_(pd_->dst_md())

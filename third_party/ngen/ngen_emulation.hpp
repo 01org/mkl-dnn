@@ -118,6 +118,13 @@ struct EmulationImplementation {
     template <typename T1, typename T2> static bool equal(const T1 &o1, const T2 &o2) { return o1 == o2; }
     static bool equal(const RegData &o1, const Immediate &o2) { return false; }
 
+    static bool equalIgnoreSign(const RegData &o1, RegData o2)
+    {
+        return (unsignedType(o1.getType()) == unsignedType(o2.getType())) && (o1 == o2.setType(o1.getType()));
+    }
+    static bool equalIgnoreSign(const RegData &, const Immediate &) { return false; }
+    static bool equalIgnoreSign(const Immediate &, const RegData &) { return false; }
+
     static void downgradeToDW(RegData &op)
     {
         if (isQW(op)) {
@@ -238,6 +245,32 @@ struct EmulationImplementation {
     }
 
     static void regionVSAdvance(HW hw, Immediate &imm, int i) {}
+
+    static int regionSpanBytes(int esize, const RegData &rd)
+    {
+        if (esize <= 0) return 0;
+        int last = esize - 1, w = rd.getWidth();
+        int maxOff = last * rd.getHS();
+        if (w > 0) {
+            int rows = last / w;
+            maxOff = rows * rd.getVS() + (last % w) * rd.getHS();
+            if (rows > 0) maxOff = std::max(maxOff, (rows - 1) * rd.getVS() + (w - 1) * rd.getHS());
+        }
+        return ((maxOff + 1) * rd.getBits() + 7) >> 3;
+    }
+
+    // Conservative check whether two register regions' byte spans overlap.
+    static bool regionsOverlap(HW hw, int esize, const RegData &a, const RegData &b)
+    {
+        if (a.isInvalid() || b.isInvalid() || a.getRegFile() != b.getRegFile() || a.isNull() || b.isNull()) return false;
+        if (a.isARF() && a.getARFType() != b.getARFType()) return false;
+        if (a.isIndirect() || b.isIndirect()) return true;
+        int grfBytes = GRF::bytes(hw);
+        int a0 = a.getBase() * grfBytes + a.getByteOffset(), b0 = b.getBase() * grfBytes + b.getByteOffset();
+        return a0 < b0 + regionSpanBytes(esize, b) && b0 < a0 + regionSpanBytes(esize, a);
+    }
+    static bool regionsOverlap(HW, int, const RegData &, const Immediate &) { return false; }
+    static bool regionsOverlap(HW, int, const Immediate &, const RegData &) { return false; }
 
     // Move, emulating 64-bit moves with 32-bit (generally a good idea).
     template <typename DT = void, typename Generator>
@@ -363,19 +396,63 @@ struct EmulationImplementation {
         /* no-op */
     }
 
+    // Flag-path 64-bit add when src0 and/or src1 is a signed 32-bit (:d) register.
+    // Sign-extends/tests any `:d` operand before `add.ov` so aliasing with `dstLo` is safe.
     template <typename Generator>
-    static void eaddFixupQD(Generator &g, const InstructionModifier &mod, const FlagRegister &flag, const RegData &dstHi, const RegData &src1, const SourceLocation &loc)
+    static void eaddFlagSigned32(Generator &g, const InstructionModifier &mod, const RegData &dst, const RegData &src0, const RegData &src1, const EmulationState &state, const SourceLocation &loc)
     {
-        if ((src1.getBytes() < 8) && isSigned(src1.getType())) {
-            // Add sign extension of src1 to high 32 bits of dst (inefficient but rarely used path).
-            g.cmp(mod | (src1.getNeg() ? g.le : g.lt) | flag, src1, 0, loc);
-            g.add(mod | flag, dstHi, dstHi, -1, loc);
+        auto fmod = (mod.getChannelOffset() == 0) ? (mod | g.ExecutionOffset(state.flagOffset)) : mod;
+        auto flag = state.flag;
+        RegData dstLo, dstHi, s0Lo, s0Hi, s1Lo, s1Hi;
+        splitToDW(dst, dstLo, dstHi);
+        splitToDW(src0, s0Lo, s0Hi);
+        splitToDW(src1, s1Lo, s1Hi);
+
+        bool s0Signed = isSigned(s0Lo.getType());
+        bool s1Signed = isSigned(s1Lo.getType());
+        if (s0Signed && s1Signed && !s1Lo.getNeg()) {
+            auto dstLoD = RegData(dstLo).setType(DataType::d);
+            g.add(fmod | g.ov | flag, dstLoD, s0Lo, s1Lo, loc);
+            g.asr(mod, RegData(dstHi).setType(DataType::d), dstLoD, uint16_t(31), loc);
+            g.not_(fmod | flag, dstHi, dstHi, loc);
+            return;
         }
+        if (s0Signed && s1Signed) {
+            g.asr(mod, RegData(dstHi).setType(DataType::d), s0Lo, uint16_t(31), loc);
+            s0Hi = dstHi;
+        }
+
+        const RegData &dSrc = s1Signed ? s1Lo : s0Lo;
+        const RegData &oHi = s1Signed ? s0Hi : s1Hi;
+        bool dNeg = dSrc.getNeg();
+        bool oNeg = !s1Signed && eaddIsNegative(s1Lo);
+        RegData dPos = dNeg ? -dSrc : dSrc;
+        if (!regionsOverlap(g.getHardware(), mod.getExecSize(), dstHi, oHi)) {
+            if (dNeg) g.shr(mod, dstHi, RegData(dPos).setType(DataType::ud), uint16_t(31), loc);
+            else      g.asr(mod, RegData(dstHi).setType(DataType::d), dPos, uint16_t(31), loc);
+            if (oHi.isValid()) g.add(mod, dstHi, dstHi, oHi, loc);
+        } else {
+            g.cmp(fmod | g.lt | flag, g.null.d(), dPos, int16_t(0), loc);
+            if (!equalIgnoreSign(dstHi, oHi)) g.mov(mod, dstHi, oHi, loc);
+            g.add(fmod | flag, dstHi, dstHi, dNeg ? +1 : -1, loc);
+        }
+        g.add(fmod | g.ov | flag, dstLo, RegData(s0Lo).setType(DataType::ud), s1Signed ? RegData(s1Lo).setType(DataType::ud) : s1Lo, loc);
+        g.add(fmod | flag, dstHi, dstHi, (dNeg || oNeg) ? -1 : +1, loc);
     }
 
     template <typename Generator>
-    static void eaddFixupQD(Generator &g, const InstructionModifier &mod, const FlagRegister &flag, const RegData &dstHi, const Immediate &src1, const SourceLocation &loc) {
-        /* no-op */
+    static void eaddFlagSigned32(Generator &g, const InstructionModifier &mod, const RegData &dst, const RegData &src0, const Immediate &src1, const EmulationState &state, const SourceLocation &loc)
+    {
+        auto fmod = (mod.getChannelOffset() == 0) ? (mod | g.ExecutionOffset(state.flagOffset)) : mod;
+        RegData dstLo, dstHi;
+        Immediate s1Lo, s1Hi;
+        splitToDW(dst, dstLo, dstHi);
+        splitToDW(src1, s1Lo, s1Hi);
+
+        g.asr(mod, RegData(dstHi).setType(DataType::d), src0, uint16_t(31), loc);
+        if (isQW(src1)) g.add(mod, dstHi, dstHi, s1Hi, loc);
+        g.add(fmod | g.ov | state.flag, dstLo, RegData(src0).setType(DataType::ud), s1Lo, loc);
+        g.add(fmod | state.flag, dstHi, dstHi, eaddIsNegative(s1Lo) ? -1 : +1, loc);
     }
 
     static bool eaddIsNegative(const RegData &r)
@@ -389,6 +466,10 @@ struct EmulationImplementation {
     }
 
     // Integer addition, emulating 64-bit arithmetic if configured.
+    // Note: 64-bit emulation does not support <32-bit register operands (:w/:uw/:b/:ub),
+    // execSize > GRF_bytes/4 or operands spanning >2 GRFs, cross-half/cross-lane aliasing
+    // (dstLo overlapping srcHi or dstHi overlapping srcLo), non-flat Src1 on Xe3p+ with
+    // execSize > 1, -src0 + imm, -src0 - src1, or slow-path two-signed-32-bit (d +/- d, d + imm:d).
     template <typename DT = void, typename S1, typename Generator>
     static void eaddInternal(Generator &g, const InstructionModifier &mod, RegData dst, RegData src0, S1 src1, const EmulationStrategy &strategy, const EmulationState &state, const SourceLocation &loc)
     {
@@ -428,6 +509,10 @@ struct EmulationImplementation {
                 downgradeToDW(src1);
                 g.add(mod, dst, src0, src1, loc);
             } else {
+                bool useFlag = state.flag.isValid() && mod.getPredCtrl() == PredCtrl::None && !eaddIsNegative(src0);
+                if (useFlag && ((!s0Q && isSigned(src0.getType())) || (!std::is_base_of<Immediate, S1>::value && !s1Q && isSigned(src1.getType()))))
+                    return eaddFlagSigned32(g, mod, dst, src0, src1, state, loc);
+
                 RegData dstHi, dstLo, s0Hi, s0Lo;
                 S1 s1Hi, s1Lo, s1LoPos;
                 FlagRegister flag = state.flag;
@@ -440,22 +525,12 @@ struct EmulationImplementation {
                 bool s0Signed = isSigned(s0Lo.getType());
                 bool s1Signed = isSigned(s1Lo.getType());
 
-                if (flag.isValid() && mod.getPredCtrl() == PredCtrl::None && !eaddIsNegative(s0Lo)) {
+                if (useFlag) {
                     // Use flag register + ov.
                     auto fmod = (mod.getChannelOffset() == 0) ? (mod | g.ExecutionOffset(state.flagOffset)) : mod;
-                    bool neg = eaddIsNegative(s1Lo);
-                    bool revFlag = false;
-
                     auto s0LoUD = s0Lo;
-                    auto s1LoMod = s1Lo;
                     s0LoUD.setType(DataType::ud);
-                    if (s1Signed && !std::is_base_of<Immediate, S1>::value) {
-                        s1LoMod.setType(DataType::ud);
-                        revFlag = neg;
-                        neg = false;
-                    }
-
-                    g.add(fmod | g.ov | flag, dstLo, s0LoUD, s1LoMod, loc);
+                    g.add(fmod | g.ov | flag, dstLo, s0LoUD, s1Lo, loc);
                     if (s0Q && s1Q)
                         g.add(mod, dstHi, s0Hi, s1Hi, loc);
                     else if (s0Q && !equal(dstHi, s0Hi))
@@ -464,9 +539,7 @@ struct EmulationImplementation {
                         g.mov(mod, dstHi, s1Hi, loc);
                     else if (!s0Q && !s1Q)
                         g.mov(mod, dstHi, 0, loc);
-                    g.add(fmod | (revFlag ? ~flag : flag), dstHi, dstHi, neg ? -1 : +1, loc);
-                    eaddFixupQD(g, fmod, flag, dstHi, src0, loc);
-                    eaddFixupQD(g, fmod, flag, dstHi, src1, loc);
+                    g.add(fmod | flag, dstHi, dstHi, eaddIsNegative(s1Lo) ? -1 : +1, loc);
                 } else {
                     // Slow path: addc/subb + acc.
                     RegData carry = temp[0].ud();

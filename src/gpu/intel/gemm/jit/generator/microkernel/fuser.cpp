@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -24,7 +25,7 @@
 #include <vector>
 
 #include "generator/microkernel/elf.hpp"
-#include "generator/microkernel/payload.hpp"
+#include "generator/microkernel/zeinfo.hpp"
 #include "gemmstone/microkernel/fuser.hpp"
 #include "ngen_elf.hpp"
 
@@ -35,7 +36,7 @@ static void fixupJumpTargets(uint8_t *start, size_t len, ptrdiff_t adjust);
 
 /* Host payloads, checked against the microkernel's register placement. */
 struct PayloadCheck {
-    const std::vector<KernelInfo> *kernels;
+    ZeInfo *zeInfo;
     uint32_t argumentBase;
     int grfBytes;
     bool *validated;
@@ -373,25 +374,69 @@ static bool findZeInfo(
     return false;
 }
 
+static uint32_t alignUp(uint32_t x, uint32_t align) {
+    return (x + align - 1) & ~(align - 1);
+}
+
+// Thread payload geometry of a .ze_info kernel, in bytes relative to r0.
+// `grfBytes` must be supplied: .ze_info records grf_count, not the GRF width.
+// Throws if a payload argument lacks its offset or size.
+static uint32_t crossthreadBase(const ZeInfo::View &kernel, int grfBytes) {
+    /* Only the extent matters; local IDs need no padding fixup. */
+    uint32_t perThread = 0;
+    const char *args = "per_thread_payload_arguments";
+    for (size_t a = 0; a < kernel.count(args); a++) {
+        auto arg = kernel.focus(args, a);
+        perThread = std::max(perThread,
+                *arg.get<uint32_t>("offset") + *arg.get<uint32_t>("size"));
+    }
+    auto grf = uint32_t(grfBytes);
+    return grf + alignUp(perThread, grf);
+}
+
+static uint32_t payloadEndBytes(const ZeInfo::View &kernel, int grfBytes) {
+    // Inline data occupies a whole GRF regardless of inline_data_payload_size,
+    // so offsets at or past it shift by the padding.
+    uint32_t inlineData = 0;
+    if (auto bytes = kernel.get<uint32_t>(
+                "execution_env.inline_data_payload_size"))
+        inlineData = *bytes;
+    uint32_t pad = inlineData
+            ? alignUp(inlineData, uint32_t(grfBytes)) - inlineData
+            : 0;
+
+    auto base = crossthreadBase(kernel, grfBytes);
+    auto end = base;
+    for (size_t a = 0; a < kernel.count("payload_arguments"); a++) {
+        auto arg = kernel.focus("payload_arguments", a);
+        auto offset = *arg.get<uint32_t>("offset");
+        auto start = base + offset + ((offset >= inlineData) ? pad : 0);
+        end = std::max(end, start + *arg.get<uint32_t>("size"));
+    }
+    return end;
+}
+
 // vISA does not reserve registers against IGC's thread payload, so a microkernel
 // placed too low silently corrupts the host kernel's arguments.
 static void checkPayload(const PayloadCheck &check, const char *kernelName) {
-    for (auto &kernel : *check.kernels) {
-        if (kernel.name != kernelName) continue;
-        *check.validated = true;
-
-        auto payloadEnd = payloadEndBytes(kernel, check.grfBytes);
-        if (payloadEnd <= check.argumentBase) return;
-
-        auto argumentBytes = payloadEnd - crossthreadBase(kernel, check.grfBytes);
-        throw std::runtime_error("Microkernel registers (r"
-                + std::to_string(check.argumentBase / check.grfBytes)
-                + " and up) overlap the thread payload of kernel "
-                + kernel.name + ", which ends at r"
-                + std::to_string((payloadEnd - 1) / check.grfBytes)
-                + ". Raise HostPayload::argumentBytes to "
-                + std::to_string(argumentBytes) + " or more");
+    uint32_t base = 0, payloadEnd = 0;
+    try {
+        auto kernel = check.zeInfo->kernel(kernelName);
+        base = crossthreadBase(kernel, check.grfBytes);
+        payloadEnd = payloadEndBytes(kernel, check.grfBytes);
+    } catch (const std::runtime_error &) {
+        return; /* best effort: fused but unvalidated */
     }
+    *check.validated = true;
+    if (payloadEnd <= check.argumentBase) return;
+
+    throw std::runtime_error("Microkernel registers (r"
+            + std::to_string(check.argumentBase / check.grfBytes)
+            + " and up) overlap the thread payload of kernel "
+            + std::string(kernelName) + ", which ends at r"
+            + std::to_string((payloadEnd - 1) / check.grfBytes)
+            + ". Raise HostPayload::argumentBytes to "
+            + std::to_string(payloadEnd - base) + " or more");
 }
 
 bool fuse(std::vector<uint8_t> &binary, const char *source, int grfBytes) {
@@ -406,11 +451,12 @@ bool fuse(std::vector<uint8_t> &binary, const char *source, int grfBytes) {
     };
 
     /* Read the payload layout before fusing moves the .ze_info section. */
-    std::vector<KernelInfo> kernels;
-    const char *zeInfo = nullptr;
+    ZeInfo zeInfo;
+    const char *zeInfoText = nullptr;
     size_t zeInfoLength = 0;
-    bool haveLayout = grfBytes > 0 && findZeInfo(binary, zeInfo, zeInfoLength)
-            && parseZeInfo(zeInfo, zeInfoLength, kernels);
+    bool haveLayout = grfBytes > 0
+            && findZeInfo(binary, zeInfoText, zeInfoLength);
+    if (haveLayout) zeInfo.parse(zeInfoText, zeInfoLength);
     bool validated = false;
 
     for (const char *s = std::strstr(source, sigilBinary); s;
@@ -427,7 +473,7 @@ bool fuse(std::vector<uint8_t> &binary, const char *source, int grfBytes) {
             microkernel.push_back(static_cast<uint8_t>(
                     (toNybble(s[0]) << 4) | toNybble(s[1])));
         }
-        PayloadCheck check {&kernels, argumentBase, grfBytes, &validated};
+        PayloadCheck check {&zeInfo, argumentBase, grfBytes, &validated};
         fuse(binary, microkernel, id,
                 (haveLayout && argumentBase > 0) ? &check : nullptr, filler);
     }

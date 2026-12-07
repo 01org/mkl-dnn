@@ -385,7 +385,7 @@ struct EmulationImplementation {
 
     static bool eaddIsNegative(const Immediate &i)
     {
-        return int32_t(uint64_t(i)) < 0;
+        return isSigned(i.getType()) && int32_t(uint64_t(i)) < 0;
     }
 
     // Integer addition, emulating 64-bit arithmetic if configured.

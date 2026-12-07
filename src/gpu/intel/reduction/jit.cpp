@@ -59,7 +59,8 @@ status_t gen_t::pd_t::init_conf(const impl::engine_t *engine) {
             reduction_stride = src_mdw.blocking_desc().strides[i];
         }
     }
-    assert(reduction_size);
+
+    VDISPATCH_REDUCTION_IC(reduction_size != 0, "unsupported reduction size");
     assert(reduction_stride);
 
     dim_t dst_nelems = dst_mdw.nelems();

@@ -104,3 +104,10 @@
 --reset --tensor-property=18:host_scalar+21:host_scalar --op-attrs=3:mask:3 --in-shapes=1:2x2+18:scalar+21:scalar --case=complex_fusion/mha/gqa-dynamic-fp8-bf16.json
 # GQA decode (Sq=1) through the fused kernel
 --reset --tensor-property=18:host_scalar+21:host_scalar --op-attrs=3:mask:0 --in-shapes=1:scalar+18:scalar+21:scalar+0:2x2x8x1x64 --case=complex_fusion/mha/gqa-dynamic-fp8-bf16.json
+
+# non-dense inputs
+--reset --in-shapes=4:1x16x384x64*786432x64x2048x1 --case=complex_fusion/mha/MHA-bert_large-inf-int8-bs1.json
+--reset --in-shapes=0:2x16x128x64*393216x192x3072x1+3:2x16x128x64*393216x192x3072x1+20:2x16x128x64*393216x192x3072x1 --case=complex_fusion/mha/sdpa-fp8-f32.json
+--reset --in-shapes=0:2x16x128x64*393216x192x3072x1+4:2x16x128x64*393216x192x3072x1+24:2x16x128x64*393216x192x3072x1 --case=complex_fusion/mha/sdpa-dynamic-fp8-bf16.json
+--reset --dt=0:f8_e5m2+4:f8_e5m2+19:f8_e5m2+24:f8_e5m2 --in-shapes=0:2x16x128x64*393216x192x3072x1+4:2x16x128x64*393216x192x3072x1+24:2x16x128x64*393216x192x3072x1 --case=complex_fusion/mha/sdpa-dynamic-fp8-bf16.json
+--reset --in-shapes=0:2x2x8x128x64*262144x131072x16384x128x1+4:2x2x1x128x64*32768x16384x16384x128x1+24:2x2x1x128x64*32768x16384x16384x128x1 --case=complex_fusion/mha/gqa-dynamic-fp8-bf16.json

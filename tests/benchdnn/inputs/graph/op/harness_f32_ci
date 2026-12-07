@@ -55,3 +55,12 @@
 --reset --in-shapes=0:1x2x2x2+1:1x2x2x2*acdb --op-attrs=0:axis:0 --case=op/f32/concat.json
 --reset --in-shapes=0:2x3x4+1:2x0x4+2:2x3x4 --op-attrs=0:axis:1 --case=op/f32/concat_2.json
 --reset --case=op/f32/concat_64.json
+
+# non-dense input strides
+--reset --in-shapes=0:1x32x28x28*50176x1568x56x1,0:1x32x28x28*50176x1x1792x64 --case=op/f32/relu.json
+--reset --in-shapes=0:1x32x28x28*50176x1568x56x1 --case=op/f32/quantize.json
+--reset --in-shapes=0:1x16x32x32*32768x2048x64x1 --case=op/f32/dequantize_s8.json
+--reset --in-shapes=0:2x64x3x3*768x12x4x1 --case=op/f32/dynamicq.json
+--reset --in-shapes=0:2x64x3x3*768x12x4x1 --case=op/f32/dynamicdq.json
+--reset --in-shapes=0:1x32x128x32*262144x8192x1x256 --case=op/f32/dynamicdq_s4.json
+--reset --in-shapes=0:4x8x32x384*131072x16384x512x1+1:384x1024*1x512 --case=op/f32/matmul.json

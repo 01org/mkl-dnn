@@ -104,4 +104,39 @@ TEST_F(pd_test_t, TestOptionalQueries) {
     ASSERT_EQ(pd.get_prop_kind(), dnnl::prop_kind::undef);
 }
 
+TEST_F(pd_test_t, TestPoolingDeconvBadNdims) {
+    dnnl_engine_t c_engine = e.get();
+
+    dnnl_dims_t dims = {8, 8, 8, 8, 8};
+    dnnl_dims_t ones = {1, 1, 1};
+    dnnl_dims_t zeros = {0, 0, 0};
+
+    // Pooling and deconvolution accept 3D, 4D and 5D sources. A source with
+    // fewer dimensions leaves no spatial dimension and must be rejected
+    // before the spatial stride, kernel, dilation and padding arrays are
+    // read.
+    for (int ndims : {0, 1, 2}) {
+        const dnnl_format_tag_t tag = ndims == 1 ? dnnl_a : dnnl_ab;
+
+        dnnl_memory_desc_t md = nullptr;
+        dnnl_status_t st = dnnl_memory_desc_create_with_tag(
+                &md, ndims, dims, dnnl_f32, tag);
+        ASSERT_EQ(st, dnnl_success);
+
+        dnnl_primitive_desc_t pool_pd = nullptr;
+        st = dnnl_pooling_forward_primitive_desc_create(&pool_pd, c_engine,
+                dnnl_forward_inference, dnnl_pooling_max, md, md, ones, ones,
+                zeros, zeros, zeros, nullptr);
+        ASSERT_EQ(st, dnnl_invalid_arguments);
+
+        dnnl_primitive_desc_t deconv_pd = nullptr;
+        st = dnnl_deconvolution_forward_primitive_desc_create(&deconv_pd,
+                c_engine, dnnl_forward_inference, dnnl_deconvolution_direct, md,
+                md, nullptr, md, ones, zeros, zeros, zeros, nullptr);
+        ASSERT_EQ(st, dnnl_invalid_arguments);
+
+        ASSERT_EQ(dnnl_memory_desc_destroy(md), dnnl_success);
+    }
+}
+
 } // namespace dnnl

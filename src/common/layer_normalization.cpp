@@ -162,7 +162,11 @@ status_t layer_normalization_attr_check(const layer_normalization_desc_t &desc,
 
         const bool is_int8 = utils::one_of(src_dt, data_type::s8, data_type::u8)
                 || utils::one_of(dst_dt, data_type::s8, data_type::u8);
-        if (is_int8) fwd_attr_mask |= smask_t::scales;
+        const bool is_fp8
+                = utils::one_of(src_dt, data_type::f8_e5m2, data_type::f8_e4m3)
+                || utils::one_of(
+                        dst_dt, data_type::f8_e5m2, data_type::f8_e4m3);
+        if (is_int8 || is_fp8) fwd_attr_mask |= smask_t::scales;
 
         VCHECK_LNORM_UNIMPL(attr->has_default_values(fwd_attr_mask, dst_dt),
                 VERBOSE_UNSUPPORTED_ATTR);

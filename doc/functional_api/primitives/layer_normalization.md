@@ -168,11 +168,11 @@ Attributes enable you to modify the behavior of the layer normalization
 primitive. The following attributes are supported by the layer normalization
 primitive:
 
-| Propagation | Type      | Operation                                            | Description                                                   | Restrictions                                                                       |
-|:------------|:----------|:-----------------------------------------------------|:--------------------------------------------------------------|:-----------------------------------------------------------------------------------|
-| forward     | attribute | [Scales](@ref dnnl::primitive_attr::set_scales_mask) | Scales the corresponding tensor by the given scale factor(s). | Supported only for int8 layer normalization and one scale per tensor is supported. |
-| forward     | Post-op   | [Eltwise](@ref dnnl::post_ops::append_eltwise)       | Applies an @ref dnnl_api_eltwise operation to the result      |                                                                                    |
-| forward     | Post-op   | [Binary](@ref dnnl::post_ops::append_binary)         | Applies a @ref dnnl_api_binary operation to the result.       | General binary post-op restrictions.                                               |
+| Propagation | Type      | Operation                                            | Description                                                   | Restrictions                                                                               |
+|:------------|:----------|:-----------------------------------------------------|:--------------------------------------------------------------|:-------------------------------------------------------------------------------------------|
+| forward     | attribute | [Scales](@ref dnnl::primitive_attr::set_scales_mask) | Scales the corresponding tensor by the given scale factor(s). | Supported only for int8 and fp8 layer normalization and one scale per tensor is supported. |
+| forward     | Post-op   | [Eltwise](@ref dnnl::post_ops::append_eltwise)       | Applies an @ref dnnl_api_eltwise operation to the result      |                                                                                            |
+| forward     | Post-op   | [Binary](@ref dnnl::post_ops::append_binary)         | Applies a @ref dnnl_api_binary operation to the result.       | General binary post-op restrictions.                                                       |
 
 ### Data Type Support
 
@@ -181,6 +181,7 @@ The operation supports the following combinations of data types:
 | Propagation | Source                      | Destination                 | Scale and Shift|
 |:------------|:----------------------------|:----------------------------|----------------|
 | forward     | f32, bf16, f16, u8, s8, f64 | f32, bf16, f16, u8, s8, f64 | f32, bf16, f16 |
+| forward     | f32, bf16, f16, u8, s8      | f8_e5m2, f8_e4m3            | f32, bf16, f16 |
 | backward    | f32, bf16, f16, f64         | f32, bf16, f16, f64         | f32, bf16, f16 |
 
 Mean and Variance data types are always `f32` and independent of Source and

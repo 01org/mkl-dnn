@@ -18,7 +18,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -240,7 +239,6 @@ static void fuse(std::vector<uint8_t> &binary,
         const PayloadCheck *check, const uint8_t *filler, ZeInfo *zeInfo,
         uint32_t barrierCount) {
     auto base = binary.data();
-    auto bytes = binary.size();
 
     auto fheader = fileHeader(binary);
 
@@ -301,10 +299,7 @@ static void fuse(std::vector<uint8_t> &binary,
 
         auto removeBytes = spliceEnd - spliceStart + 16;
 
-        size_t before = spliceStart - base;
-        auto after = bytes - before - removeBytes;
-
-        auto kbefore = before - text.offset;
+        auto kbefore = uint64_t(spliceStart - base) - text.offset;
 
         /* Keep the microkernel's (uncompacted) instructions 16-byte aligned
            so they do not straddle instruction cache lines. */
@@ -316,42 +311,16 @@ static void fuse(std::vector<uint8_t> &binary,
 
         auto kafter = text.size - kbefore - removeBytes;
 
-        std::vector<uint8_t> newBinary(bytes + sizeAdjust);
-        auto newBase = newBinary.data();
+        spliceSection(binary, textSectionID, kbefore, uint64_t(removeBytes),
+                blob.data(), blob.size());
 
-        memmove(newBase, base, before);
-        memmove(newBase + before, blob.data(), blob.size());
-        memmove(newBase + before + blob.size(),
-                spliceStart + removeBytes, after);
-
-        fixupJumpTargets(newBase + text.offset, kbefore, +sizeAdjust);
-        fixupJumpTargets(
-                newBase + before + blob.size(), kafter, -sizeAdjust);
-
-        if (fheader.sectionTableOff > before) {
-            fheader.sectionTableOff += sizeAdjust;
-            storeFileHeader(newBinary, fheader);
-        }
-
-        sheaders = sectionHeaders(newBinary);
-        sheaders[textSectionID].size += sizeAdjust;
-        for (int s = 0; s < fheader.sectionCount; s++)
-            if (sheaders[s].offset > before) sheaders[s].offset += sizeAdjust;
-        storeSectionHeaders(newBinary, sheaders);
+        auto newText = binary.data() + text.offset;
+        fixupJumpTargets(newText, kbefore, +sizeAdjust);
+        fixupJumpTargets(newText + kbefore + blob.size(), kafter, -sizeAdjust);
 
         TextSplice splice {
                 textSectionID, kbefore, uint64_t(removeBytes), blob.size()};
-        fixupElf(newBinary, splice);
-
-#ifdef SPLICE_DEBUG
-        std::ofstream dump0("original." + std::to_string(id) + ".bin");
-        dump0.write((const char *)binary.data(), binary.size());
-
-        std::ofstream dump("patched." + std::to_string(id) + ".bin");
-        dump.write((const char *)newBinary.data(), newBinary.size());
-#endif
-
-        std::swap(binary, newBinary);
+        fixupElf(binary, splice);
 
         // Tail-recurse to handle any further instances of this microkernel
         fuse(binary, microkernel, id, check, filler, zeInfo, barrierCount);

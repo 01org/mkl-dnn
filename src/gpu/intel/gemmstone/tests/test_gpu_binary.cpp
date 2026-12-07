@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -24,6 +25,7 @@
 #include "gemmstone/microkernel/package.hpp"
 #include "gemmstone/microkernel/shim.hpp"
 #include "generator/microkernel/elf.hpp"
+#include "generator/microkernel/zeinfo.hpp"
 #include "ngen_dynamic.hpp"
 #include "ngen_elf.hpp"
 #include "test_common.hpp"
@@ -173,6 +175,15 @@ std::string microkernel_shim(const Architecture &arch, bool shortKernel) {
     }
 }
 
+// Contents of the .ze_info section, or empty if there is none.
+std::string ze_info(const Binary &binary) {
+    for (auto &header : sectionHeaders(binary))
+        if (header.type == SectionHeader::ZeInfo)
+            return std::string(binary.begin() + ptrdiff_t(header.offset),
+                    binary.begin() + ptrdiff_t(header.offset + header.size));
+    return {};
+}
+
 // The host calls the microkernel within a branch.
 constexpr const char *hostName = "host";
 const char *hostKernel = R"CL(
@@ -312,7 +323,16 @@ bool test_fusion(const Ocloc &ocloc, const Architecture &arch, bool debug,
     auto inserted = codeBytes + (start & 8);
     if (shortKernel) REQUIRE(inserted < end - start);
 
-    fuse(binary, source.c_str(), ngen::GRF::bytes(arch.hw));
+    // IGC's own .ze_info round-trips and lists the host payload.
+    auto zeInfoText = ze_info(binary);
+    ZeInfo zeInfo;
+    zeInfo.parse(zeInfoText.data(), zeInfoText.size());
+    EXPECT(zeInfo.text() == zeInfoText);
+    EXPECT(zeInfo.root().count("kernels") == 1
+            && zeInfo.kernel(hostName).count("payload_arguments") > 0);
+
+    // Fusion reports success only after checking the host payload.
+    EXPECT(fuse(binary, source.c_str(), ngen::GRF::bytes(arch.hw)));
     EXPECT(check_debug_relocations(original, binary,
             sectionName(original, host.section), start, end - start, inserted,
             debug));

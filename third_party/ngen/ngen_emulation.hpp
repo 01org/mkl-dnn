@@ -386,7 +386,6 @@ struct EmulationImplementation {
 
     static void eaddHandleS1Neg(bool &doSub, RegData &s1LoPos, const RegData &s1Lo)
     {
-        if (isSigned(s1Lo.getType())) stub();
         doSub = s1Lo.getNeg();
         s1LoPos = -s1Lo;
     }
@@ -509,6 +508,9 @@ struct EmulationImplementation {
                 downgradeToDW(src1);
                 g.add(mod, dst, src0, src1, loc);
             } else {
+                if (getBytes(src0.getType()) < 4 || (!std::is_base_of<Immediate, S1>::value && getBytes(src1.getType()) < 4)) stub();
+                if (mod.getExecSize() > GRF::bytes(g.getHardware()) / 4) stub();
+
                 bool useFlag = state.flag.isValid() && mod.getPredCtrl() == PredCtrl::None && !eaddIsNegative(src0);
                 if (useFlag && ((!s0Q && isSigned(src0.getType())) || (!std::is_base_of<Immediate, S1>::value && !s1Q && isSigned(src1.getType()))))
                     return eaddFlagSigned32(g, mod, dst, src0, src1, state, loc);
@@ -542,6 +544,7 @@ struct EmulationImplementation {
                     g.add(fmod | flag, dstHi, dstHi, eaddIsNegative(s1Lo) ? -1 : +1, loc);
                 } else {
                     // Slow path: addc/subb + acc.
+                    if (s0Signed && s1Signed) stub();
                     RegData carry = temp[0].ud();
                     bool lateCarry = false;
                     RegData subDstLo;

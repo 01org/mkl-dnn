@@ -442,7 +442,7 @@ struct EmulationImplementation {
 
                 if (flag.isValid() && mod.getPredCtrl() == PredCtrl::None && !eaddIsNegative(s0Lo)) {
                     // Use flag register + ov.
-                    auto Mx = g.ExecutionOffset(state.flagOffset);
+                    auto fmod = (mod.getChannelOffset() == 0) ? (mod | g.ExecutionOffset(state.flagOffset)) : mod;
                     bool neg = eaddIsNegative(s1Lo);
                     bool revFlag = false;
 
@@ -455,7 +455,7 @@ struct EmulationImplementation {
                         neg = false;
                     }
 
-                    g.add(mod | Mx | g.ov | flag, dstLo, s0LoUD, s1LoMod, loc);
+                    g.add(fmod | g.ov | flag, dstLo, s0LoUD, s1LoMod, loc);
                     if (s0Q && s1Q)
                         g.add(mod, dstHi, s0Hi, s1Hi, loc);
                     else if (s0Q && !equal(dstHi, s0Hi))
@@ -464,9 +464,9 @@ struct EmulationImplementation {
                         g.mov(mod, dstHi, s1Hi, loc);
                     else if (!s0Q && !s1Q)
                         g.mov(mod, dstHi, 0, loc);
-                    g.add(mod | Mx | (revFlag ? ~flag : flag), dstHi, dstHi, neg ? -1 : +1, loc);
-                    eaddFixupQD(g, mod | Mx, flag, dstHi, src0, loc);
-                    eaddFixupQD(g, mod | Mx, flag, dstHi, src1, loc);
+                    g.add(fmod | (revFlag ? ~flag : flag), dstHi, dstHi, neg ? -1 : +1, loc);
+                    eaddFixupQD(g, fmod, flag, dstHi, src0, loc);
+                    eaddFixupQD(g, fmod, flag, dstHi, src1, loc);
                 } else {
                     // Slow path: addc/subb + acc.
                     RegData carry = temp[0].ud();

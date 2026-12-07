@@ -440,7 +440,7 @@ struct EmulationImplementation {
                 bool s0Signed = isSigned(s0Lo.getType());
                 bool s1Signed = isSigned(s1Lo.getType());
 
-                if (flag.isValid() && !eaddIsNegative(s0Lo)) {
+                if (flag.isValid() && mod.getPredCtrl() == PredCtrl::None && !eaddIsNegative(s0Lo)) {
                     // Use flag register + ov.
                     auto Mx = g.ExecutionOffset(state.flagOffset);
                     bool neg = eaddIsNegative(s1Lo);

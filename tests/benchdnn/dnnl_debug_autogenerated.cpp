@@ -964,6 +964,8 @@ dnnl_format_tag_t str2fmt_tag(const char *str) {
     CASE(aBcdef32b);
     CASE(AcdB2b16a4b);
     CASE(AcdB2b32a4b);
+    CASE(AcdB2b16a8b);
+    CASE(AcdB2b32a8b);
     CASE(x);
     CASE(nc);
     CASE(cn);
@@ -1621,6 +1623,7 @@ dnnl_format_tag_t str2fmt_tag(const char *str) {
     CASE(OhwI16i16o2i);
     CASE(OhwI16i16o4i);
     CASE(OhwI2i16o4i);
+    CASE(OhwI2i16o8i);
     CASE(OdhwI16i16o2i);
     CASE(OdhwI16i16o4i);
     CASE(IwO16o16i2o);
@@ -1668,6 +1671,7 @@ dnnl_format_tag_t str2fmt_tag(const char *str) {
     CASE(OhwI16i32o2i);
     CASE(OhwI16i32o4i);
     CASE(OhwI2i32o4i);
+    CASE(OhwI2i32o8i);
     CASE(OhwI16i48o2i);
     CASE(OhwI16i48o4i);
     CASE(OhwI16i64o2i);

@@ -60,6 +60,12 @@ bool use_in_loop_compensation(const jit_brgemm_conv_conf_t &jcp) {
 // Convolution accepts a full BF16 K8 block or a single INT8 K8 group.
 constexpr int mmla_ic_granularity = 8;
 
+format_tag_t mmla_wei_tag(data_type_t wei_dt, int oc_block) {
+    assert(one_of(wei_dt, bf16, s8) && one_of(oc_block, 16, 32));
+    if (wei_dt == bf16) return oc_block == 16 ? OhwI2i16o4i : OhwI2i32o4i;
+    return oc_block == 16 ? OhwI2i16o8i : OhwI2i32o8i;
+}
+
 bool use_mmla(const jit_brgemm_conv_conf_t &jcp,
         const memory_desc_t &weights_md, bool is_1x1_path) {
     const bool is_bf16 = everyone_is(bf16, jcp.src_dt, jcp.wei_dt);
@@ -96,9 +102,10 @@ bool use_mmla(const jit_brgemm_conv_conf_t &jcp,
 
     // Explicit weights must match MMLA packing; 'any' permits either path.
     if (weights_md.format_kind != format_kind::any) {
-        auto want_weights_md = weights_md;
-        CHECK_BOOL(
-                brgemm_utils::init_mmla_wei_md(want_weights_md, 1, 0, n_block));
+        memory_desc_t want_weights_md;
+        CHECK_BOOL(memory_desc_init_by_tag(want_weights_md, weights_md.ndims,
+                weights_md.dims, weights_md.data_type,
+                mmla_wei_tag(jcp.wei_dt, n_block)));
         // Include the metadata for the compensation sums appended to S8 weights.
         if (is_int8) want_weights_md.extra = weights_md.extra;
         return weights_md == want_weights_md;
@@ -240,14 +247,7 @@ status_t pick_tags(jit_brgemm_conv_conf_t &jcp, memory_desc_t &src_md,
     } else {
         jcp.LDB = jcp.oc_block;
         if (jcp.use_mmla) {
-            if (jcp.wei_dt == data_type::bf16) {
-                wei_tag = jcp.oc_block == 16 ? OhwI2i16o4i : OhwI2i32o4i;
-            } else if (weights_d.format_kind() == format_kind::any) {
-                const auto extra = weights_md.extra;
-                CHECK(brgemm_utils::init_mmla_wei_md(
-                        weights_md, 1, 0, jcp.oc_block));
-                weights_md.extra = extra;
-            }
+            wei_tag = mmla_wei_tag(jcp.wei_dt, jcp.oc_block);
         } else if (jcp.oc_block == 64) {
             if (is_3d) {
                 switch (vnni_granularity) {
@@ -557,10 +557,7 @@ status_t pick_tags(jit_brgemm_conv_conf_t &jcp, memory_desc_t &src_md,
     const bool any_eligible = is_any_eligible(jcp);
     CHECK(init_tag(jcp.src_tag, src_md, src_d, src_tag, any_eligible));
     CHECK(init_tag(jcp.dst_tag, dst_md, dst_d, dst_tag, any_eligible));
-    if (jcp.use_mmla && jcp.wei_dt == data_type::s8)
-        jcp.wei_tag = format_tag::undef;
-    else
-        CHECK(init_tag(jcp.wei_tag, weights_md, weights_d, wei_tag, true));
+    CHECK(init_tag(jcp.wei_tag, weights_md, weights_d, wei_tag, true));
 
     return status::success;
 }

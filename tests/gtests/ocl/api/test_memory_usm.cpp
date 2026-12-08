@@ -14,8 +14,6 @@
 * limitations under the License.
 *******************************************************************************/
 
-#include "src/xpu/ocl/usm_utils.hpp"
-
 #include "dnnl_test_common.hpp"
 #include "gtest/gtest.h"
 
@@ -26,15 +24,74 @@
 #include <vector>
 #include <CL/cl_ext.h>
 
-using namespace dnnl::impl::xpu;
-
 namespace dnnl {
 
 namespace {
+template <typename F>
+F get_usm_func(const engine &eng, const char *name) {
+    cl_platform_id platform = nullptr;
+    TEST_OCL_CHECK(clGetDeviceInfo(ocl_interop::get_device(eng),
+            CL_DEVICE_PLATFORM, sizeof(platform), &platform, nullptr));
+    auto f = reinterpret_cast<F>(
+            clGetExtensionFunctionAddressForPlatform(platform, name));
+    // A missing `cl_intel_unified_shared_memory` extension must fail the test
+    // rather than crash the whole binary on a null call.
+    EXPECT_NE(f, nullptr) << name << " is not available.";
+    return f;
+}
+
+using usm_malloc_func_t = void *(*)(cl_context, cl_device_id, const cl_ulong *,
+        size_t, cl_uint, cl_int *);
+
+void *usm_malloc(const engine &eng, size_t size, const char *name) {
+    auto f = get_usm_func<usm_malloc_func_t>(eng, name);
+    if (!f) return nullptr;
+    cl_int err = CL_SUCCESS;
+    void *ptr = f(ocl_interop::get_context(eng), ocl_interop::get_device(eng),
+            nullptr, size, 0, &err);
+    TEST_OCL_CHECK(err);
+    return ptr;
+}
+
+void *usm_malloc_device(const engine &eng, size_t size) {
+    return usm_malloc(eng, size, "clDeviceMemAllocINTEL");
+}
+
+void *usm_malloc_shared(const engine &eng, size_t size) {
+    return usm_malloc(eng, size, "clSharedMemAllocINTEL");
+}
+
+void usm_free(const engine &eng, void *ptr) {
+    using F = cl_int (*)(cl_context, void *);
+    auto f = get_usm_func<F>(eng, "clMemFreeINTEL");
+    if (!f) return;
+    TEST_OCL_CHECK(f(ocl_interop::get_context(eng), ptr));
+}
+
+void usm_memcpy(const stream &strm, void *dst, const void *src, size_t size) {
+    using F = cl_int (*)(cl_command_queue, cl_bool, void *, const void *,
+            size_t, cl_uint, const cl_event *, cl_event *);
+    auto f = get_usm_func<F>(strm.get_engine(), "clEnqueueMemcpyINTEL");
+    if (!f) return;
+    TEST_OCL_CHECK(f(ocl_interop::get_command_queue(strm), CL_FALSE, dst, src,
+            size, 0, nullptr, nullptr));
+}
+
+cl_uint usm_get_alloc_type(const engine &eng, const void *ptr) {
+    using F = cl_int (*)(
+            cl_context, const void *, cl_uint, size_t, void *, size_t *);
+    auto f = get_usm_func<F>(eng, "clGetMemAllocInfoINTEL");
+    cl_uint alloc_type = CL_MEM_TYPE_UNKNOWN_INTEL;
+    if (!f) return alloc_type;
+    TEST_OCL_CHECK(f(ocl_interop::get_context(eng), ptr,
+            CL_MEM_ALLOC_TYPE_INTEL, sizeof(alloc_type), &alloc_type, nullptr));
+    return alloc_type;
+}
+
 void fill_data(void *usm_ptr, memory::dim n, const engine &eng) {
-    auto alloc_kind = ocl::usm::get_pointer_type(eng.get(), usm_ptr);
-    if (alloc_kind == ocl::usm::kind_t::host
-            || alloc_kind == ocl::usm::kind_t::shared) {
+    auto alloc_type = usm_get_alloc_type(eng, usm_ptr);
+    if (alloc_type == CL_MEM_TYPE_HOST_INTEL
+            || alloc_type == CL_MEM_TYPE_SHARED_INTEL) {
         for (int i = 0; i < n; i++)
             ((float *)usm_ptr)[i] = float(i);
     } else {
@@ -43,15 +100,15 @@ void fill_data(void *usm_ptr, memory::dim n, const engine &eng) {
             host_ptr[i] = float(i);
 
         auto s = stream(eng);
-        ocl::usm::memcpy(s.get(), usm_ptr, host_ptr.data(), n * sizeof(float));
+        usm_memcpy(s, usm_ptr, host_ptr.data(), n * sizeof(float));
         s.wait();
     }
 }
 
 using usm_unique_ptr_t = std::unique_ptr<void, std::function<void(void *)>>;
 usm_unique_ptr_t allocate_usm(size_t size, const engine &eng) {
-    return usm_unique_ptr_t(ocl::usm::malloc_shared(eng.get(), size),
-            [&](void *ptr) { ocl::usm::free(eng.get(), ptr); });
+    return usm_unique_ptr_t(usm_malloc_shared(eng, size),
+            [&](void *ptr) { usm_free(eng, ptr); });
 }
 
 } // namespace
@@ -170,7 +227,7 @@ void test_usm_map_unmap(
     memory::dim n = 100;
     memory::desc mem_d({n}, memory::data_type::f32, memory::format_tag::x);
 
-    auto *ptr = alloc_func(eng.get(), mem_d.get_size());
+    auto *ptr = alloc_func(eng, mem_d.get_size());
     ASSERT_NE(ptr, nullptr);
 
     auto mem = ocl_interop::make_memory(
@@ -193,7 +250,7 @@ void test_usm_map_unmap(
         }
         mem.unmap_data(mapped_ptr);
     }
-    free_func(eng.get(), ptr);
+    free_func(eng, ptr);
 }
 
 /// This test checks if passing system allocated memory(e.g. using malloc)
@@ -237,11 +294,11 @@ TEST(ocl_memory_usm_test, ErrorMakeMemoryUsingSystemMemory) {
 }
 
 TEST(ocl_memory_usm_test_t, DeviceMapUnmap) {
-    test_usm_map_unmap(ocl::usm::malloc_device, ocl::usm::free);
+    test_usm_map_unmap(usm_malloc_device, usm_free);
 }
 
 TEST(ocl_memory_usm_test_t, SharedMapUnmap) {
-    test_usm_map_unmap(ocl::usm::malloc_shared, ocl::usm::free);
+    test_usm_map_unmap(usm_malloc_shared, usm_free);
 }
 
 TEST(ocl_memory_usm_test_t, TestSparseMemoryCreation) {
@@ -309,12 +366,9 @@ TEST(ocl_memory_usm_test_t, TestSparseMemoryMapUnmap) {
     ASSERT_NE(ocl_col_indices, nullptr);
 
     auto s = stream(eng);
-    ocl::usm::memcpy(
-            s.get(), ocl_values.get(), coo_values.data(), md.get_size(0));
-    ocl::usm::memcpy(
-            s.get(), ocl_row_indices.get(), row_indices.data(), md.get_size(1));
-    ocl::usm::memcpy(
-            s.get(), ocl_col_indices.get(), col_indices.data(), md.get_size(2));
+    usm_memcpy(s, ocl_values.get(), coo_values.data(), md.get_size(0));
+    usm_memcpy(s, ocl_row_indices.get(), row_indices.data(), md.get_size(1));
+    usm_memcpy(s, ocl_col_indices.get(), col_indices.data(), md.get_size(2));
     s.wait();
 
     memory coo_mem;

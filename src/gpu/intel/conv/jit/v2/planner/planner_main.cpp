@@ -24,8 +24,9 @@ namespace conv {
 namespace jit {
 namespace v2 {
 namespace planner {
+// TODO: see the `planner_main` definition on why `DNNL_API` should be dropped.
 void DNNL_API planner_main(int argc, const char **argv);
-}
+} // namespace planner
 } // namespace v2
 } // namespace jit
 } // namespace conv

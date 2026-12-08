@@ -126,6 +126,14 @@ void init_params(
     if (!s_model.empty()) params.model_set = jit::parse<model_set_t>(s_model);
 }
 
+// TODO: the shipped library exports internal symbols only for benchdnn
+// validation, unless justified otherwise. `DNNL_API` here is needed only
+// because `gpu_conv_planner` links the shared library while the planner
+// objects are built into it through `DNNL_LIB_DEPS`, though nothing in the
+// library uses them. Building the executable from all planner sources and
+// linking it against `${LIB_PACKAGE_NAME}_unit_archive` gives it access to
+// internal symbols, which allows dropping both `DNNL_API` and the planner
+// code from the shipped library.
 void DNNL_API planner_main(int argc, const char **argv) {
     auto status = set_primitive_cache_capacity(0, 1024);
     if (status != status::success) {

@@ -111,6 +111,8 @@ The pooling primitive supports the following combinations of data types:
 | forward inference  | u8     | f16         | f32                                                    |
 | forward inference  | f16    | s8          | f32                                                    |
 | forward inference  | f16    | u8          | f32                                                    |
+| forward inference  | bf16   | s8          | f32                                                    |
+| forward inference  | bf16   | u8          | f32                                                    |
 | forward inference  | s8     | f32         | f32                                                    |
 | forward inference  | u8     | f32         | f32                                                    |
 | forward inference  | f32    | s8          | f32                                                    |

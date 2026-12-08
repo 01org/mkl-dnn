@@ -141,10 +141,10 @@ argument index as specified by the following table.
 
 The operation supports the following combinations of data types:
 
-| Propagation        | Source / Destination | Mean / Variance / ScaleShift |
-|:-------------------|:---------------------|:-----------------------------|
-| forward / backward | f32, bf16, f16       | f32                          |
-| forward            | s8                   | f32                          |
+| Propagation        | Source                 | Destination            | Mean / Variance / ScaleShift |
+|:-------------------|:-----------------------|:-----------------------|:-----------------------------|
+| forward            | f32, bf16, f16, s8, u8 | f32, bf16, f16, s8, u8 | f32                          |
+| backward           | f32, bf16, f16         | f32, bf16, f16         | f32                          |
 
 @warning
     There might be hardware- or implementation-specific restrictions. Check the

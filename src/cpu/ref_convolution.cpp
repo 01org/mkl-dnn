@@ -191,8 +191,9 @@ status_t ref_convolution_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
 
     auto sum_dt = pd()->attr()->post_ops_.get_sum_dt(dst_d.data_type());
 
-    auto compute_dst = [= COMPAT_THIS_CAPTURE](dim_t g, dim_t mb, dim_t oc,
-                               dim_t od, dim_t oh, dim_t ow) {
+    parallel_nd(G, MB, OC, OD, OH, OW,
+            [= COMPAT_THIS_CAPTURE](
+                    dim_t g, dim_t mb, dim_t oc, dim_t od, dim_t oh, dim_t ow) {
         float acc = 0;
         if (src_d.is_plain() && weights_d.is_plain() && src_ic_stride == 1
                 && weights_kw_stride == 1)
@@ -225,11 +226,7 @@ status_t ref_convolution_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
                     rnd_seed[0], dst_d.data_type());
 
         io::store_float_value(dst_d.data_type(), d, dst, dst_off);
-    };
-    if (dst_d.data_type() == data_type::f4_e2m1)
-        for_nd(0, 1, G, MB, OC, OD, OH, OW, compute_dst);
-    else
-        parallel_nd(G, MB, OC, OD, OH, OW, compute_dst);
+    });
 
     return status::success;
 }

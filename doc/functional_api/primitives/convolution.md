@@ -445,7 +445,9 @@ of Winograd algorithm implementations.
      Xe-HPC and Xe2-LPG, and Xe2-HPG uArch.
 
 4. **CPU**
-   - No support is available for `f4_e2m1`.
+   - On x64 CPUs with Intel AVX-512 Core, reference forward convolution supports
+     `f4_e2m1` source and weights with `f32`, `f16`, or `bf16` destination,
+     subject to platform support for the destination type.
    - No support is available for `f64`.
 
 ## Performance Tips

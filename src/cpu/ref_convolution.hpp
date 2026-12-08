@@ -62,7 +62,7 @@ struct ref_convolution_fwd_t : public primitive_t {
                                            && src_type == f32),
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_CONV(src_type == f4_e2m1
-                            ? utils::one_of(dst_type, bf16, f4_e2m1)
+                            ? utils::one_of(dst_type, f32, f16, bf16)
                             : utils::one_of(dst_type, src_type, f32, s8, u8),
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_CONV(

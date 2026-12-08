@@ -76,6 +76,14 @@ enum scale_type_t {
 scale_type_t str2scale_type(const char *str);
 const char *scale_type2str(scale_type_t st);
 
+// Where the attention scale lives: a host scalar or a device buffer.
+enum scale_mem_t {
+    SCALE_MEM_HOST = 0,
+    SCALE_MEM_DEVICE = 1,
+};
+scale_mem_t str2scale_mem(const char *str);
+const char *scale_mem2str(scale_mem_t sm);
+
 struct settings_t : public base_settings_t {
     using base_settings_t::base_settings_t;
 
@@ -88,6 +96,8 @@ struct settings_t : public base_settings_t {
     std::vector<dnnl_data_type_t> mdt {dnnl_f32};
     std::vector<mask_type_t> mask_type {MASK_NONE};
     std::vector<scale_type_t> scale_type {SCALE_LIBRARY};
+    std::vector<dnnl_data_type_t> scale_dt {dnnl_f32};
+    std::vector<scale_mem_t> scale_mem {SCALE_MEM_HOST};
 
     const char *perf_template_csv() const {
         static const std::string args = "%sdt%,%stag%,%dtag%";
@@ -100,8 +110,8 @@ struct settings_t : public base_settings_t {
         return dir.size() == 1 && dt.size() == 1 && qtag.size() == 1
                 && ktag.size() == 1 && vtag.size() == 1 && dtag.size() == 1
                 && mdt.size() == 1 && mask_type.size() == 1
-                && scale_type.size() == 1
-                && base_settings_t::has_single_setup();
+                && scale_type.size() == 1 && scale_dt.size() == 1
+                && scale_mem.size() == 1 && base_settings_t::has_single_setup();
     }
 };
 
@@ -110,8 +120,8 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
     prb_t(const settings_t &s)
         : prb_t(s.prb_vdims, s.dir[0], s.dt[0], s.qtag[0], s.ktag[0], s.vtag[0],
                   s.dtag[0], s.mdt[0], s.mask_type[0], s.scale_type[0],
-                  s.attributes.front(), s.ctx_init[0], s.ctx_exe[0],
-                  s.impl_filter) {
+                  s.scale_dt[0], s.scale_mem[0], s.attributes.front(),
+                  s.ctx_init[0], s.ctx_exe[0], s.impl_filter) {
         SAFE_V(s.has_single_setup() ? OK : FAIL);
     }
 
@@ -119,9 +129,10 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
             const std::vector<dnnl_data_type_t> &dt, const std::string &qtag,
             const std::string &ktag, const std::string &vtag,
             const std::string &dtag, dnnl_data_type_t mdt,
-            mask_type_t mask_type, scale_type_t scale_type, const attr_t &attr,
-            const thr_ctx_t &ctx_init, const thr_ctx_t &ctx_exe,
-            const impl_filter_t &impl_filter)
+            mask_type_t mask_type, scale_type_t scale_type,
+            dnnl_data_type_t scale_dt, scale_mem_t scale_mem,
+            const attr_t &attr, const thr_ctx_t &ctx_init,
+            const thr_ctx_t &ctx_exe, const impl_filter_t &impl_filter)
         : prb_vdims_t(prb_vdims)
         , base_prb_t(dir, false, attr, ctx_init, ctx_exe, impl_filter)
         , dt(dt)
@@ -131,7 +142,9 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         , dtag(dtag)
         , mdt(mdt)
         , mask_type(mask_type)
-        , scale_type(scale_type) {
+        , scale_type(scale_type)
+        , scale_dt(scale_dt)
+        , scale_mem(scale_mem) {
 
         // Broadcast data types if needed: Q,K,V,DST
         broadcast_vector(this->dt, dt[0], 4);
@@ -192,6 +205,8 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
     dnnl_data_type_t mdt;
     mask_type_t mask_type;
     scale_type_t scale_type;
+    dnnl_data_type_t scale_dt;
+    scale_mem_t scale_mem;
 
     double ops;
     dims_t dst_dims;

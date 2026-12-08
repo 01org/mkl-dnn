@@ -35,12 +35,15 @@ void check_correctness(const settings_t &s, task_executor_t &task_executor) {
     for_(const auto &i_mdt : s.mdt)
     for_(const auto &i_mask_type : s.mask_type)
     for_(const auto &i_scale_type : s.scale_type)
+    for_(const auto &i_scale_dt : s.scale_dt)
+    for_(const auto &i_scale_mem : s.scale_mem)
     for_(const auto &i_attr : s.attributes)
     for_(const auto &i_ctx_init : s.ctx_init)
     for (const auto &i_ctx_exe : s.ctx_exe) {
         auto prb = std::make_shared<prb_t>(s.prb_vdims, i_dir, i_dt, i_qtag,
                 i_ktag, i_vtag, i_dtag, i_mdt, i_mask_type, i_scale_type,
-                i_attr, i_ctx_init, i_ctx_exe, s.impl_filter);
+                i_scale_dt, i_scale_mem, i_attr, i_ctx_init, i_ctx_exe,
+                s.impl_filter);
         if (s.pattern && !match_regex(prb->str(), s.pattern)) return;
 
         task_executor.submit(prb, s.perf_template, createit, checkit, doit);
@@ -86,6 +89,11 @@ static const char *help_scale
           "1/sqrt(head_size),\n    `mul` - multiply by scale, `div` - divide "
           "by scale.\n";
 
+static const char *help_scale_mem
+        = "MEM    (Default: `host`)\n    Specifies where the attention "
+          "scale is stored.\n    `host` - a host scalar, `device` - a "
+          "one-element device buffer.\n";
+
 int bench(int argc, char **argv) {
     driver_name = "sdpa";
     using namespace parser;
@@ -106,6 +114,9 @@ int bench(int argc, char **argv) {
                         str2mask_type, argv[0], "mask", help_mask)
                 || parse_vector_option(s.scale_type, def.scale_type,
                         str2scale_type, argv[0], "scale", help_scale)
+                || parse_dt(s.scale_dt, def.scale_dt, argv[0], "scale-dt")
+                || parse_vector_option(s.scale_mem, def.scale_mem,
+                        str2scale_mem, argv[0], "scale-mem", help_scale_mem)
                 || parse_driver_shared_settings(s, def, argv[0]);
         if (!parsed_options) {
             catch_unknown_options(argv[0]);

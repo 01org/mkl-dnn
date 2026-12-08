@@ -45,6 +45,25 @@ dnnl_status_t create_md(benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> &md,
     return dnn_mem_t::init_md(md, ndims, dims.data(), dt, tag);
 }
 
+// The attention scale is a single value in a host scalar or a device buffer.
+static benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> create_scale_md(
+        const prb_t *prb) {
+    if (prb->scale_mem == SCALE_MEM_HOST)
+        return dnn_mem_t::init_host_scalar_md(prb->scale_dt);
+
+    const dims_t dims(prb->ndims, 1);
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> md;
+    DNN_SAFE_V(dnn_mem_t::init_md(
+            md, prb->ndims, dims.data(), prb->scale_dt, tag::abx));
+    return md;
+}
+
+static dnn_mem_t create_scale_mem(const prb_t *prb) {
+    const auto md = create_scale_md(prb);
+    if (prb->scale_mem == SCALE_MEM_HOST) return dnn_mem_t(md);
+    return dnn_mem_t(md, get_test_engine(), /* prefill = */ true);
+}
+
 dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
     const prb_t *prb = prb_t::from(init_pd_args.base_prb);
     res_t *res = init_pd_args.res;
@@ -74,7 +93,7 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
     }
 
     // Always pass a valid md — the API unconditionally dereferences it.
-    auto scale_d = dnn_mem_t::init_host_scalar_md(dnnl_f32);
+    auto scale_d = create_scale_md(prb);
 
     // Map benchdnn mask_type_t to API's dnnl_attn_mask_type_t values.
     // All buffer variants (full, 1D, 2D) use dnnl_attn_mask_buffer (1).
@@ -410,11 +429,13 @@ int init_ref_memory_args(dnn_mem_map_t &ref_mem_map, dnn_mem_map_t &mem_map,
                     dnn_mem_t(1, s_dims, dnnl_f32, tag::x, ref_engine,
                             /* prefill = */ false));
             auto &ref_mem = ref_mem_map[exec_arg];
-            float scale_val = prb->invert_scale()
-                    ? sqrtf(static_cast<float>(prb->head_size))
-                    : 1.0f / sqrtf(static_cast<float>(prb->head_size));
+            const float scale_val = round_to_nearest_representable(
+                    prb->scale_dt,
+                    prb->invert_scale()
+                            ? sqrtf(static_cast<float>(prb->head_size))
+                            : 1.0f / sqrtf(static_cast<float>(prb->head_size)));
             ref_mem.set_f32_elem(0, scale_val);
-            mem.set_f32_elem(0, scale_val);
+            mem.set_elem(0, scale_val);
             continue;
         }
 
@@ -532,10 +553,7 @@ int doit(const std::vector<benchdnn_dnnl_wrapper_t<dnnl_primitive_t>> &v_prim,
                  mem_map, prb, v_prim[0], res, /*override_dir_with_fwd=*/true),
             WARN);
 
-    {
-        auto scale_md = dnn_mem_t::init_host_scalar_md(dnnl_f32);
-        mem_map.emplace(DNNL_ARG_SCALE, dnn_mem_t(scale_md));
-    }
+    mem_map.emplace(DNNL_ARG_SCALE, create_scale_mem(prb));
 
     TIME_FILL(SAFE(
             init_ref_memory_args(ref_mem_map, mem_map, v_prim[0], prb, res),
@@ -569,10 +587,7 @@ int doit(const std::vector<benchdnn_dnnl_wrapper_t<dnnl_primitive_t>> &v_prim,
 
         // Re-add scale (pruned by init_memory_args since SCALE is not in
         // exec_bwd_args; init_ref_memory_args will fill the value).
-        {
-            auto scale_md = dnn_mem_t::init_host_scalar_md(dnnl_f32);
-            mem_map.emplace(DNNL_ARG_SCALE, dnn_mem_t(scale_md));
-        }
+        mem_map.emplace(DNNL_ARG_SCALE, create_scale_mem(prb));
 
         TIME_FILL(SAFE(
                 init_ref_memory_args(ref_mem_map, mem_map, v_prim[1], prb, res),

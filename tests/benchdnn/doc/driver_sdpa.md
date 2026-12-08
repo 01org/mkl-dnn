@@ -47,6 +47,11 @@ where *sdpa-knobs* are:
             explicitly via the `invert_scale=false` API path, `div` passes
             `sqrt(head_size)` via the `invert_scale=true` API path. All three
             produce the same mathematical result `scores / sqrt(head_size)`.
+ - `--scale-dt={f32 [default], f16, bf16}` -- data type of the scale value.
+            The reference uses the value rounded to this data type.
+ - `--scale-mem={host [default], device}` -- where the scale value is
+            stored. `host` passes a host scalar, `device` passes a one-element
+            device buffer.
  - `--match=REGEX` -- skip problems not matching the regular expression in
             `REGEX`. By default no pattern is applied (run everything).
             Note: Windows may interpret only string arguments surrounded by

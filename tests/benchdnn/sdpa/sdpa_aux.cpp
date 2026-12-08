@@ -64,6 +64,21 @@ const char *scale_type2str(scale_type_t st) {
     }
 }
 
+scale_mem_t str2scale_mem(const char *str) {
+    if (!strcmp(str, "host")) return SCALE_MEM_HOST;
+    if (!strcmp(str, "device")) return SCALE_MEM_DEVICE;
+    assert(!"unknown scale memory kind");
+    return SCALE_MEM_HOST;
+}
+
+const char *scale_mem2str(scale_mem_t sm) {
+    switch (sm) {
+        case SCALE_MEM_HOST: return "host";
+        case SCALE_MEM_DEVICE: return "device";
+        default: assert(!"unknown scale memory kind"); return "unknown";
+    }
+}
+
 dnnl_data_type_t prb_t::get_dt(data_kind_t data_kind) const {
     switch (data_kind) {
         case SRC: return q_dt();
@@ -156,6 +171,10 @@ std::string prb_t::set_repro_line() {
     if (canonical || mdt != def.mdt[0]) s << "--mdt=" << mdt << " ";
     if (canonical || scale_type != def.scale_type[0])
         s << "--scale=" << scale_type2str(scale_type) << " ";
+    if (canonical || scale_dt != def.scale_dt[0])
+        s << "--scale-dt=" << scale_dt << " ";
+    if (canonical || scale_mem != def.scale_mem[0])
+        s << "--scale-mem=" << scale_mem2str(scale_mem) << " ";
 
     s << attr;
     if (canonical || ctx_init != def.ctx_init[0])

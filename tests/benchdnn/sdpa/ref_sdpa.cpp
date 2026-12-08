@@ -205,15 +205,12 @@ dnn_mem_t prob_mag(dnnl_engine_t eng, const dnn_mem_t &p, int64_t d0,
 
 } // anonymous namespace
 
-// Scale all elements of `mem` by 1/sqrt(head_size), or by the user-provided
-// scale value when --scale=mul or --scale=div is configured.
+// Scale all elements of `mem` by the scale argument, which holds
+// 1/sqrt(head_size) unless --scale=div is configured.
 static void scale_scores(
         const prb_t *prb, const args_t &args, dnn_mem_t &mem, int64_t n) {
-    float sv = 1.0f / std::sqrt(static_cast<float>(prb->head_size));
-    if (prb->with_scale()) {
-        float s = args.find(DNNL_ARG_SCALE).get_f32_elem(0);
-        sv = prb->invert_scale() ? 1.0f / s : s;
-    }
+    const float s = args.find(DNNL_ARG_SCALE).get_f32_elem(0);
+    const float sv = prb->invert_scale() ? 1.0f / s : s;
     float *p = static_cast<float *>(mem);
     for (int64_t i = 0; i < n; i++)
         p[i] *= sv;

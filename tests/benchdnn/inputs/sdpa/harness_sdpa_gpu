@@ -69,6 +69,39 @@
 1x2x1x512:1x2x512x1025:1x2x1025x512
 
 ########################################
+# Attention scale data type and memory #
+########################################
+
+--reset
+--scale=div
+--ktag=abdc
+--scale-mem=device,host
+--dt=f16
+--scale-dt=f16
+1x2x384x128:1x2x128x384:1x2x384x128
+1x2x1x128:1x2x128x385:1x2x385x128
+--dt=bf16
+--scale-dt=bf16
+1x2x384x128:1x2x128x384:1x2x384x128
+1x2x1x128:1x2x128x385:1x2x385x128
+--dt=f32
+--scale-dt=f32
+1x2x384x128:1x2x128x384:1x2x384x128
+1x2x1x128:1x2x128x385:1x2x385x128
+
+--reset
+--dir=BWD_D
+--scale=div
+--scale-mem=device
+--dt=f16
+--scale-dt=f16
+--mask=causal_top_left
+1x2x64x32:1x2x32x64:1x2x64x32
+--dt=bf16
+--scale-dt=bf16
+1x2x64x32:1x2x32x64:1x2x64x32
+
+########################################
 # Backward: f16, all mask kinds        #
 ########################################
 

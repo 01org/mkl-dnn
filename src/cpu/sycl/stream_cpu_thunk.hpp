@@ -51,7 +51,7 @@ struct thunk_params_t {
 } // namespace impl
 } // namespace dnnl
 
-void DNNL_API dnnl_impl_sycl_cpu_thunk(
+void dnnl_impl_sycl_cpu_thunk(
         const dnnl::impl::cpu::sycl::thunk_params_t *params);
 
 #endif // CPU_SYCL_STREAM_CPU_THUNK_HPP

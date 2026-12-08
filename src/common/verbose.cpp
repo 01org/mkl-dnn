@@ -90,7 +90,7 @@ namespace impl {
 // Versioning is used to communicate breaking verbose lines changes to
 // verbose_converter tool for maintaining compatibility smoother.
 // Numeration uses integers only and goes linearly from 0 to infinity.
-static constexpr char verbose_version[] = "v1";
+static constexpr char verbose_version[] = "v2";
 
 static setting_t<uint32_t> verbose {0};
 
@@ -1822,12 +1822,15 @@ std::string rt_mds2str(primitive_kind_t prim_kind, const memory_desc_t *src_md,
     return s;
 }
 
-// Designated function to prepend a verbose marker and correspondent version.
+// Designated function to prepend a verbose marker, correspondent version and
+// the severity level of the message.
 // Note: intended to be called inside `verbose_printf_impl` only!
-std::string prepend_identifier_and_version(const char *fmt_str) {
+std::string prepend_identifier_and_version(
+        const char *fmt_str, verbose_t::flag_kind kind) {
     assert(std::string(fmt_str).find("onednn_verbose") == std::string::npos);
-    std::string s
-            = "onednn_verbose," + std::string(verbose_version) + "," + fmt_str;
+    std::string s = "onednn_verbose," + std::string(verbose_version) + ","
+            + severity_t::to_str(severity_t::from_verbose_kind(kind)) + ","
+            + fmt_str;
     return s;
 }
 
@@ -1836,9 +1839,14 @@ void verbose_printf_impl(const char *raw_fmt_str, verbose_t::flag_kind kind) {
     return;
 #endif
 
-    if (get_verbose(kind)) print_header();
+    // Messages without a specific kind used to pass `create_check`; they now
+    // pass `none` to get the info severity level, so keep the same condition
+    // for printing the header.
+    const auto header_kind
+            = kind == verbose_t::none ? verbose_t::create_check : kind;
+    if (get_verbose(header_kind)) print_header();
 
-    const auto &fmt_str = prepend_identifier_and_version(raw_fmt_str);
+    const auto &fmt_str = prepend_identifier_and_version(raw_fmt_str, kind);
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
     const log_manager_t &log_manager = log_manager_t::get_log_manager();
@@ -1860,7 +1868,7 @@ void verbose_printf_impl(const char *raw_fmt_str, verbose_t::flag_kind kind) {
                         {verbose_t::exec_check, log_manager_t::error},
                         {verbose_t::error, log_manager_t::critical},
                         {verbose_t::warn, log_manager_t::warn},
-                        {verbose_t::none, log_manager_t::off},
+                        {verbose_t::none, log_manager_t::info},
                 };
 
         log_manager.log(fmt_str.c_str(), verbose_to_log_map.at(kind));

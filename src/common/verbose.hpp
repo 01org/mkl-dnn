@@ -418,16 +418,14 @@ inline std::string format_verbose_string(
 
 // processes fixed strings for logging and printing
 inline void verbose_printf(const char *fmt_str) {
-    // by default, verbose_t::create_check is passed to the logger
-    // so that it prints at spdlog log_level_t::info when no verbose flag
-    // is specified. This is useful for printing headers, format fields, etc.
-    // which do not correspond to a specific verbose kind.
-    verbose_printf_impl(fmt_str, verbose_t::create_check);
+    // verbose_t::none marks messages that do not correspond to a specific
+    // verbose kind, such as headers and format fields. They are printed with
+    // the info severity level.
+    verbose_printf_impl(fmt_str, verbose_t::none);
 }
 
 // When logging is enabled, a verbose flag can be specified which allows the
 // message to be printed at the log level that aligns with the verbose flag.
-// By default, all messages are printed at log_level_t::info.
 inline void verbose_printf(verbose_t::flag_kind kind, const char *fmt_str) {
     verbose_printf_impl(fmt_str, kind);
 }
@@ -436,11 +434,10 @@ inline void verbose_printf(verbose_t::flag_kind kind, const char *fmt_str) {
 template <typename... str_args>
 inline void verbose_printf(const char *fmt_str, str_args... args) {
     std::string msg = format_verbose_string(fmt_str, args...);
-    // by default, verbose_t::create_check is passed to the logger
-    // so that it prints at spdlog log_level_t::info when no verbose flag
-    // is specified. This is useful for printing headers, format fields, etc.
-    // which do not correspond to a specific verbose kind.
-    verbose_printf_impl(msg.c_str(), verbose_t::create_check);
+    // verbose_t::none marks messages that do not correspond to a specific
+    // verbose kind, such as headers and format fields. They are printed with
+    // the info severity level.
+    verbose_printf_impl(msg.c_str(), verbose_t::none);
 }
 
 template <typename... str_args>

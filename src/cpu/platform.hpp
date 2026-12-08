@@ -164,7 +164,7 @@ status_t set_max_cpu_isa(dnnl_cpu_isa_t isa);
 status_t set_cpu_isa_hints(dnnl_cpu_isa_hints_t isa_hints);
 dnnl_cpu_isa_hints_t get_cpu_isa_hints();
 
-bool DNNL_API prefer_ymm_requested();
+bool prefer_ymm_requested();
 // This call is limited to performing checks on plain C-code implementations
 // (e.g. 'ref' and 'simple_primitive') and should avoid any x64 JIT
 // implementations since these require specific code-path updates.

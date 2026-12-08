@@ -34,6 +34,22 @@ add_unit_test(cpu x64_ir
         DumpTests.*
     SOURCES
         ${DIR}/test_ir.cpp)
+add_unit_test(cpu x64_isa_hints
+    FILTERS
+        isa_hints_test_t.*
+    SOURCES
+        ${DIR}/test_isa_hints.cpp)
+add_unit_test(cpu x64_isa_iface
+    FILTERS
+        isa_set_once_test.*
+    SOURCES
+        ${DIR}/test_isa_iface.cpp)
+add_unit_test(cpu x64_isa_mask
+    FILTERS
+        isa_test_t.*
+        *isa_enumeration_test_t.*
+    SOURCES
+        ${DIR}/test_isa_mask.cpp)
 add_unit_test(cpu x64_xbyak_no_exception
     FILTERS
         jit_generator_test.*

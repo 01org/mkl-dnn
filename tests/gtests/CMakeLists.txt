@@ -132,20 +132,6 @@ if(NOT DNNL_USE_CLANG_SANITIZER)
     endif()
 endif()
 
-
-# Add X64-specific tests
-if(DNNL_TARGET_ARCH STREQUAL "X64" AND NOT DNNL_CPU_RUNTIME STREQUAL "NONE")
-    file(GLOB X64_PRIM_TEST_CASES_SRC
-        test_isa_mask.cpp
-        test_isa_hints.cpp
-        test_isa_iface.cpp
-        )
-    foreach(TEST_FILE ${X64_PRIM_TEST_CASES_SRC})
-        list(APPEND PRIM_TEST_CASES_SRC "${TEST_FILE}")
-        set_source_files_properties(${TEST_FILE} PROPERTIES NO_ENGINE_PARAM true)
-    endforeach()
-endif()
-
 # Higher optimization levels cause access violation in _CxxThrowException.
 if(WIN32 AND DNNL_WITH_SYCL)
     set_source_files_properties(

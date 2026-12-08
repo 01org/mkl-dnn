@@ -65,3 +65,22 @@
 # Forward and backward (GPU only)
 --reset
 --batch=harness_sdpa_gpu
+
+# Quantized keys and values (GPU only): grouped per-token s8 with zero points
+# and per-token s4
+--reset
+--dt=f16:s8:s8:f16
+--scale=div
+--ktag=abdc
+--mask=causal_top_left
+--attr-scales=keys:per_tensor:f16:128x1+values:per_tensor:f16:1x128
+--attr-zero-points=keys:per_tensor:s8:128x1+values:per_tensor:s8:1x128
+1x32x384x128:1x32x128x384:1x32x384x128
+1x32x1x128:1x32x128x385:1x32x385x128
+--dt=bf16:s4:s4:bf16
+--mask=buffer_2d
+--mdt=bf16
+--attr-scales=keys:11:bf16+values:7:bf16
+--attr-zero-points=keys:11:s8+values:7:s8
+1x2x384x128:1x2x128x384:1x2x384x128
+1x2x1x128:1x2x128x386:1x2x386x128

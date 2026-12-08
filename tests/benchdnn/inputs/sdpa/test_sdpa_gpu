@@ -74,6 +74,10 @@
 # CI tests
 --batch=test_sdpa_ci
 
+# Quantized keys and values
+--reset
+--batch=harness_sdpa_quant_gpu
+
 # Dropout with offset. benchdnn treats p=0 as no dropout, so 1e-6 (keeps every
 # element after 16-bit rounding) stands in for it. p=0.99999 drops nearly every
 # element, so benchdnn reports it as mistrusted; that is expected.

@@ -27,6 +27,7 @@
 
 #include "dnnl_common.hpp"
 #include "dnnl_memory.hpp"
+#include "utils/parallel.hpp"
 #include "utils/stream_kind.hpp"
 
 #include "sdpa/sdpa.hpp"
@@ -205,6 +206,36 @@ dnn_mem_t prob_mag(dnnl_engine_t eng, const dnn_mem_t &p, int64_t d0,
 
 } // anonymous namespace
 
+// Applies the zero points and scales of `arg` to `src`. Returns `src` when it
+// has neither, otherwise `buf` holding the result.
+static const dnn_mem_t &dequantize(const prb_t *prb, const args_t &args,
+        int arg, const dnn_mem_t &src, dnn_mem_t &buf) {
+    const auto &sc = prb->attr.scales;
+    const auto &zp = prb->attr.zero_points;
+    const bool with_sc = !sc.is_def(arg);
+    const bool with_zp = !zp.is_def(arg);
+    if (!with_sc && !with_zp) return src;
+
+    const int nd = prb->ndims;
+    const int sc_mask = sc.get_mask(arg, dnnl_undefined_primitive, nd);
+    const int zp_mask = zp.get_mask(arg, dnnl_undefined_primitive, nd);
+    const dims_t sc_groups = sc.get(arg).groups;
+    const dims_t zp_groups = zp.get(arg).groups;
+    const dnn_mem_t &scales = args.find(DNNL_ARG_ATTR_SCALES | arg);
+    const dnn_mem_t &zps = args.find(DNNL_ARG_ATTR_ZERO_POINTS | arg);
+
+    buf = dnn_mem_t(src.md_, get_cpu_engine(), /* prefill = */ false);
+    benchdnn_parallel_nd(src.nelems(), [&](int64_t i) {
+        float v = src.get_f32_elem(i);
+        if (with_zp)
+            v -= zps.get_f32_elem(src.get_idx(i, zp_mask, nd, zp_groups));
+        if (with_sc)
+            v *= scales.get_f32_elem(src.get_idx(i, sc_mask, nd, sc_groups));
+        buf.set_f32_elem(i, v);
+    });
+    return buf;
+}
+
 // Scale all elements of `mem` by the scale argument, which holds
 // 1/sqrt(head_size) unless --scale=div is configured.
 static void scale_scores(
@@ -343,8 +374,18 @@ size_t get_ref_extra_size(const prb_t *prb, dir_t dir) {
 
     // Q/K/V working copies, live for the whole call; `score2_dp` joins them
     // when dropout is configured.
-    const size_t base
-            = q_sz + k_sz + v_sz + (prb->attr.dropout.is_def() ? 0 : s_sz);
+    size_t base = q_sz + k_sz + v_sz + (prb->attr.dropout.is_def() ? 0 : s_sz);
+
+    // Dequantized copies of the inputs, shaped like the inputs.
+    const std::pair<int, const dims_t *> inputs[] = {
+            {DNNL_ARG_QUERIES, &prb->q_dims()},
+            {DNNL_ARG_KEYS, &prb->k_dims()},
+            {DNNL_ARG_VALUES, &prb->v_dims()},
+    };
+    for (const auto &in : inputs)
+        if (!prb->attr.scales.is_def(in.first)
+                || !prb->attr.zero_points.is_def(in.first))
+            base += dims_sz(*in.second);
 
     if (dir & FLAG_BWD) {
         // Magnitude buffers `doit` adds to `ref_mem_map`, shaped like diff_*.
@@ -374,6 +415,12 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
     const dnn_mem_t &v_m = args.find(DNNL_ARG_VALUES);
     const dnn_mem_t &dst_m = args.find(DNNL_ARG_DST);
 
+    dnn_mem_t q_deq, k_deq, v_deq;
+    const dnn_mem_t &q_src
+            = dequantize(prb, args, DNNL_ARG_QUERIES, q_m, q_deq);
+    const dnn_mem_t &k_src = dequantize(prb, args, DNNL_ARG_KEYS, k_m, k_deq);
+    const dnn_mem_t &v_src = dequantize(prb, args, DNNL_ARG_VALUES, v_m, v_deq);
+
     const int64_t MB = prb->mb; // product of all batch dims (incl. heads)
     const int64_t SQ = prb->n_queries;
     const int64_t SK = prb->n_keys;
@@ -393,17 +440,17 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
     auto v_ref = make_3d(eng, MB, SK, V);
 
     // Copy Q (always same batch count).
-    std::memcpy(static_cast<float *>(q_ref), static_cast<float *>(q_m),
+    std::memcpy(static_cast<float *>(q_ref), static_cast<float *>(q_src),
             MB * SQ * H * sizeof(float));
 
     if (!is_gqa) {
-        std::memcpy(static_cast<float *>(k_ref), static_cast<float *>(k_m),
+        std::memcpy(static_cast<float *>(k_ref), static_cast<float *>(k_src),
                 MB * H * SK * sizeof(float));
-        std::memcpy(static_cast<float *>(v_ref), static_cast<float *>(v_m),
+        std::memcpy(static_cast<float *>(v_ref), static_cast<float *>(v_src),
                 MB * SK * V * sizeof(float));
     } else {
-        expand_kv_heads(k_m, k_ref, outer_batch, q_heads, kv_heads, H * SK);
-        expand_kv_heads(v_m, v_ref, outer_batch, q_heads, kv_heads, SK * V);
+        expand_kv_heads(k_src, k_ref, outer_batch, q_heads, kv_heads, H * SK);
+        expand_kv_heads(v_src, v_ref, outer_batch, q_heads, kv_heads, SK * V);
     }
 
     if (dir & FLAG_FWD) {

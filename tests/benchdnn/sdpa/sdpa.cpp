@@ -133,9 +133,12 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         DNN_SAFE_STATUS(attr_args.prepare_post_ops_mds(
                 prb->attr, prb->ndims, prb->score_dims.data()));
     }
+    // Scales and zero points go to the KQ and VS attributes below.
+    attr_t attr = prb->attr;
+    attr.scales = attr_t::arg_scales_t();
+    attr.zero_points = attr_t::zero_points_t();
     benchdnn_dnnl_wrapper_t<dnnl_primitive_attr_t> dnnl_attr;
-    DNN_SAFE_STATUS(
-            create_dnnl_attr(dnnl_attr, prb->attr, attr_args, prb->ndims));
+    DNN_SAFE_STATUS(create_dnnl_attr(dnnl_attr, attr, attr_args, prb->ndims));
 
     const auto mask_ptr
             = prb->with_mask() ? (const_dnnl_memory_desc_t)mask_d : nullptr;
@@ -144,9 +147,18 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         auto prop = prb->dir & FLAG_INF ? dnnl_forward_inference
                                         : dnnl_forward_training;
 
+        // KQ dequantizes Q as its source and K as its weights, VS dequantizes
+        // V as its weights.
+        const auto &sc = prb->attr.scales;
+        const auto &zp = prb->attr.zero_points;
         attr_t kq, vs;
         kq.insert(prb->kq_acc_mode);
         vs.insert(prb->vs_acc_mode);
+        kq.scales.set(DNNL_ARG_SRC, sc.get(DNNL_ARG_QUERIES));
+        kq.scales.set(DNNL_ARG_WEIGHTS, sc.get(DNNL_ARG_KEYS));
+        kq.zero_points.set(DNNL_ARG_WEIGHTS, zp.get(DNNL_ARG_KEYS));
+        vs.scales.set(DNNL_ARG_WEIGHTS, sc.get(DNNL_ARG_VALUES));
+        vs.zero_points.set(DNNL_ARG_WEIGHTS, zp.get(DNNL_ARG_VALUES));
         benchdnn_dnnl_wrapper_t<dnnl_primitive_attr_t> kq_attr, vs_attr;
         DNN_SAFE_STATUS(create_stage_attr(kq_attr, kq, prb->ndims));
         DNN_SAFE_STATUS(create_stage_attr(vs_attr, vs, prb->ndims));
@@ -313,7 +325,9 @@ void prb_t::skip_invalid(res_t *res) const {
     }
 
     // The backward primitive has no KQ and VS attributes.
-    if ((prb->dir & FLAG_BWD) && prb->with_f16_acc()) {
+    if ((prb->dir & FLAG_BWD)
+            && (prb->with_f16_acc() || !prb->attr.scales.is_def()
+                    || !prb->attr.zero_points.is_def())) {
         res->state = SKIPPED;
         res->reason = reason_t::invalid;
         return;

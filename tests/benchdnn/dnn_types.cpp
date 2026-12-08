@@ -105,8 +105,24 @@ static const std::map<int, std::vector<const char *>> supported_args {
         {DNNL_ARG_ATTR_POST_OP_DW | DNNL_ARG_WEIGHTS, {"attr_post_op_dw_wei"}},
 };
 
+// SDPA names its inputs and the probabilities between its two matmuls. The
+// KQ matmul quantizes them as its destination, the VS one dequantizes them as
+// its source.
+static const std::map<int, std::vector<const char *>> sdpa_supported_args {
+        {DNNL_ARG_SRC_0, {"queries"}},
+        {DNNL_ARG_SRC_1, {"keys"}},
+        {DNNL_ARG_SRC_2, {"values"}},
+        {DNNL_ARG_SRC_3, {"vs_src"}},
+        {DNNL_ARG_DST_1, {"kq_dst"}},
+        {DNNL_ARG_DST, {"dst"}},
+};
+
+static const std::map<int, std::vector<const char *>> &get_supported_args() {
+    return driver_name == "sdpa" ? sdpa_supported_args : supported_args;
+}
+
 int str2arg(const std::string &str) {
-    for_(const auto &arg : supported_args)
+    for_(const auto &arg : get_supported_args())
     for (const auto &s : arg.second)
         if (str.compare(s) == 0) return arg.first;
 
@@ -126,8 +142,8 @@ int str2arg(const std::string &str) {
 }
 
 std::string arg2str(int arg) {
-    if (supported_args.find(arg) != supported_args.end())
-        return std::string(supported_args.at(arg)[0]);
+    const auto &args = get_supported_args();
+    if (args.find(arg) != args.end()) return std::string(args.at(arg)[0]);
     if (arg & DNNL_ARG_MULTIPLE_SRC) {
         std::string msrc("msrc");
         const int index = arg - DNNL_ARG_MULTIPLE_SRC;

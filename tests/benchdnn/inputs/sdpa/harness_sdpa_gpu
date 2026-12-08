@@ -69,6 +69,19 @@
 1x2x1x512:1x2x512x1025:1x2x1025x512
 
 ########################################
+# Forward: query scales                #
+########################################
+
+# Per (batch, head) scales, MHA and GQA. GQA decode is not supported and is
+# expected to be skipped.
+--reset
+--dt=f16
+--attr-scales=queries:per_dim_01:f32
+2x4x128x64:2x4x64x128:2x4x128x64
+2x8x128x64:2x2x64x128:2x2x128x64
+1x8x1x64:1x2x64x128:1x2x128x64
+
+########################################
 # Forward: f16 accumulation            #
 ########################################
 

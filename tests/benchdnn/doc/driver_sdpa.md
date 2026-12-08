@@ -63,6 +63,12 @@ where *sdpa-knobs* are:
             Note: Windows may interpret only string arguments surrounded by
             double quotation marks.
  - Any attributes options. Refer to [attributes](knobs_attr.md) for details.
+   Scales and zero points name their argument after the SDPA tensor:
+   `queries` (scales only), `keys` and `values`. Forward only. For example,
+   `--attr-scales=keys:per_tensor:f16:128x1+values:per_tensor:f16:1x128`
+   applies a scale per key and per value token with a head size of 128.
+   Policy `per_tensor` with groups selects the grouped per-token
+   granularity, `per_dim_01` one value per (batch, head).
 
 and *sdpa-desc* is a problem descriptor. The canonical form is:
 ```

@@ -753,13 +753,14 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         const global MSK_DATA_T *msk
 #endif
         ,
-        constant long *stride_params, const int remainder_k,
-        const int remainder_q) {
-
-    BWD_UNPACK_STRIDE_PARAMS(stride_params)
+        BWD_KEY_OFFSETS, BWD_QRY_OFFSETS, VAL_OFFSETS, BWD_DST_OFFSETS,
+        BWD_DA_OFFSETS, DK_STRIDES, BWD_DQ_OFFSETS, BWD_DV_OFFSETS
 #if WITH_ATTN_MASK
-    BWD_UNPACK_MSK_PARAMS(stride_params)
+        ,
+        MSK_OFFSETS
 #endif
+        ,
+        const int remainder_k, const int remainder_q) {
 
     uint wg_k = get_group_id(0);
 

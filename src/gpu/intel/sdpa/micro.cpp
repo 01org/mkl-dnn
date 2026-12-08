@@ -87,7 +87,7 @@ int alignment_for_md(const memory_desc_wrapper &mdw, dim_t ld_bytes) {
 
 // micro_sdpa/micro_sdpa_bwd cross-thread argument bytes, plus headroom.
 constexpr int host_argument_bytes_fwd = 336;
-constexpr int host_argument_bytes_bwd = 256;
+constexpr int host_argument_bytes_bwd = 512;
 
 compute::gpu_arch_t gpu_arch(const micro::HWInformation &hw_info) {
     return jit::convert_ngen_arch_to_dnnl(
@@ -1198,11 +1198,6 @@ status_t micro_bwd_t::pd_t::init_scratchpad(const impl::engine_t *engine) {
     scratchpad.book(memory_tracking::names::key_sdpa_Di, Di_size, sizeof(float),
             gpu_align);
 
-    // buffer for stride/offset parameters passed to backwards kernel
-    // through global pointer to reduce kernel arguments size
-    scratchpad.book(memory_tracking::names::key_sdpa_bwd_strides, 32,
-            sizeof(int64_t), gpu_align);
-
     return status::success;
 }
 
@@ -1890,8 +1885,6 @@ status_t micro_bwd_t::execute_backward(const exec_ctx_t &ctx) const {
             memory_tracking::names::key_sdpa_dK_reduction);
     auto diff_v_scratch = ctx.get_scratchpad_grantor().get_memory_storage(
             memory_tracking::names::key_sdpa_dV_reduction);
-    auto strides_scratch = ctx.get_scratchpad_grantor().get_memory_storage(
-            memory_tracking::names::key_sdpa_bwd_strides);
 
     const bool with_dS = pd()->with_dS();
 
@@ -2114,8 +2107,6 @@ status_t micro_bwd_t::execute_backward(const exec_ctx_t &ctx) const {
     arg_list.append(mask_type);
     if (pd()->with_attn_mask()) arg_list.append(attn_mask);
 
-    // pack all stride/offset parameters into a global buffer to reduce
-    // kernel argument pressure (replaces 27-32 int64 args with 1 pointer).
     offset_t diff_key_off, diff_qry_off, diff_val_off;
     set_offsets(diff_key_mdw, diff_key_off);
     set_offsets(diff_qry_mdw, diff_qry_off);
@@ -2124,48 +2115,34 @@ status_t micro_bwd_t::execute_backward(const exec_ctx_t &ctx) const {
     const auto &dk_off_ref = needs_intermediate_dKV ? dk_off : diff_key_off;
     const auto &dq_off_ref = needs_intermediate_dQ ? dq_off : diff_qry_off;
     const auto &dv_off_ref = needs_intermediate_dKV ? dv_off : diff_val_off;
-    {
-        void *mapped = nullptr;
-        CHECK(strides_scratch->map_data(
-                &mapped, ctx.stream(), 32 * sizeof(int64_t)));
-        auto *buf = static_cast<int64_t *>(mapped);
-        buf[0] = key_off[1][0]; // KEY_S0
-        buf[1] = key_off[1][1]; // KEY_S1
-        buf[2] = key_off[1][2]; // KEY_S2
-        buf[3] = key_off[1][3]; // KEY_S3
-        buf[4] = qry_off[1][0]; // QRY_S0
-        buf[5] = qry_off[1][1]; // QRY_S1
-        buf[6] = qry_off[1][2]; // QRY_S2
-        buf[7] = val_off[1][0]; // VAL_S0
-        buf[8] = val_off[1][1]; // VAL_S1
-        buf[9] = val_off[1][2]; // VAL_S2
-        buf[10] = dst_off[1][0]; // DST_S0
-        buf[11] = dst_off[1][1]; // DST_S1
-        buf[12] = dst_off[1][2]; // DST_S2
-        buf[13] = dst_off[3][1]; // DST_D1
-        buf[14] = da_off[1][0]; // DA_S0
-        buf[15] = da_off[1][1]; // DA_S1
-        buf[16] = da_off[1][2]; // DA_S2
-        buf[17] = dk_off_ref[1][0]; // DK_S0
-        buf[18] = dk_off_ref[1][1]; // DK_S1
-        buf[19] = dk_off_ref[1][2]; // DK_S2
-        buf[20] = dk_off_ref[1][3]; // DK_S3
-        buf[21] = dq_off_ref[1][0]; // DQ_S0
-        buf[22] = dq_off_ref[1][1]; // DQ_S1
-        buf[23] = dq_off_ref[1][2]; // DQ_S2
-        buf[24] = dv_off_ref[1][0]; // DV_S0
-        buf[25] = dv_off_ref[1][1]; // DV_S1
-        buf[26] = dv_off_ref[1][2]; // DV_S2
-        if (pd()->with_attn_mask()) {
-            buf[27] = msk_off[1][0]; // MSK_S0
-            buf[28] = msk_off[1][1]; // MSK_S1
-            buf[29] = msk_off[1][2]; // MSK_S2
-            buf[30] = msk_off[3][0]; // MSK_D0
-            buf[31] = msk_off[3][1]; // MSK_D1
-        }
-        CHECK(strides_scratch->unmap_data(mapped, ctx.stream()));
+
+    arg_list.append((int64_t)key_off[1][0]); // KEY_S0
+    arg_list.append((int64_t)key_off[1][1]); // KEY_S1
+    arg_list.append((int64_t)key_off[1][2]); // KEY_S2
+    arg_list.append((int64_t)key_off[1][3]); // KEY_S3
+    append_qry_offs(arg_list, qry_off);
+    arg_list.append((int64_t)val_off[1][0]); // VAL_S0
+    arg_list.append((int64_t)val_off[1][1]); // VAL_S1
+    arg_list.append((int64_t)val_off[1][2]); // VAL_S2
+    append_dst_offs(arg_list, dst_off);
+    append_da_offs(arg_list, da_off);
+    arg_list.append((int64_t)dk_off_ref[1][0]); // DK_S0
+    arg_list.append((int64_t)dk_off_ref[1][1]); // DK_S1
+    arg_list.append((int64_t)dk_off_ref[1][2]); // DK_S2
+    arg_list.append((int64_t)dk_off_ref[1][3]); // DK_S3
+    arg_list.append((int64_t)dq_off_ref[1][0]); // DQ_S0
+    arg_list.append((int64_t)dq_off_ref[1][1]); // DQ_S1
+    arg_list.append((int64_t)dq_off_ref[1][2]); // DQ_S2
+    arg_list.append((int64_t)dv_off_ref[1][0]); // DV_S0
+    arg_list.append((int64_t)dv_off_ref[1][1]); // DV_S1
+    arg_list.append((int64_t)dv_off_ref[1][2]); // DV_S2
+    if (pd()->with_attn_mask()) {
+        arg_list.append((int64_t)msk_off[1][0]); // MSK_S0
+        arg_list.append((int64_t)msk_off[1][1]); // MSK_S1
+        arg_list.append((int64_t)msk_off[1][2]); // MSK_S2
+        arg_list.append((int64_t)msk_off[3][0]); // MSK_D0
+        arg_list.append((int64_t)msk_off[3][1]); // MSK_D1
     }
-    arg_list.append(*strides_scratch);
 
     const int remainder_k = (K % wg_tile_k) != 0;
 

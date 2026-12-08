@@ -3293,9 +3293,7 @@ status_t decompose_softmax_with_stats(std::shared_ptr<subgraph_t> &sg) {
         // support stats computation: stats = reducemax(src) - log(reducemax(f32_dst))
         const auto &stats = cur_op->get_output_value(2);
         const auto &src = cur_op->get_input_value(0);
-        // reduction primitive doesn't support identity operation.
-        // check if reduce ops are needed before creating them.
-        // if the dims[axis] = 1, no need to add reduce ops.
+        // Skip reduce ops when dims[axis] == 1 as the reduction is a no-op.
         bool need_reduction = true;
         int64_t axis = cur_op->get_attr<int64_t>(op_attr::axis);
         axis = axis < 0 ? axis + src->get_logical_tensor().ndims : axis;

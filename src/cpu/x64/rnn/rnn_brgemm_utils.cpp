@@ -414,10 +414,6 @@ status_t rnn_brgemm_t<prop_kind::forward>::configure_brgemm(
     std::tie(rnn.k1_block, rnn.k2_block) = brgemm_calc_k_block(rnn, rnn.K1,
             rnn.K2, rnn.M, rnn.n_block, cell_kind, src_layer_type_size, As, Bs,
             Cs, l2_cache_size, rnn.brgemm_isa);
-    rnn.KB1_blocks = rnn.K1 / rnn.k1_block;
-    rnn.k1_tail = rnn.K1 % rnn.k1_block;
-    rnn.KB2_blocks = rnn.K2 / rnn.k2_block;
-    rnn.k2_tail = rnn.K2 % rnn.k2_block;
     rnn.m_block = brgemm_calc_m_block(cell_kind, prop_kind::forward, rnn.nthr,
             rnn.M, rnn.N_blocks, rnn.is_cell_dt_f32(), rnn.is_cell_int8_amx(),
             rnn.is_cell_xf16_amx(), work_by_N, As, Bs, Cs, l2_cache_size);
@@ -426,6 +422,31 @@ status_t rnn_brgemm_t<prop_kind::forward>::configure_brgemm(
 
     rnn.brgemm_isa = adjust_isa_by_m_block(
             rnn.brgemm_isa, rnn.m_block, rnn.is_cell_int8_amx());
+
+    constexpr dim_t target_m_block = 4;
+    constexpr dim_t target_n_block = 16;
+    if (rnn.brgemm_isa == avx2 && !rnn.is_training && rnn.is_cell_dt_f32()
+            && utils::one_of(
+                    cell_kind, alg_kind::vanilla_lstm, alg_kind::lbr_gru)
+            && rnn.m_block >= target_m_block && rnn.n_block >= target_n_block) {
+        const dim_t max_k_one_row = platform::get_per_core_cache_size(1)
+                / src_layer_type_size;
+        const dim_t k_limit = utils::rnd_dn(max_k_one_row / target_m_block, 4);
+        if (k_limit > 0) {
+            // Four rows and two output vectors provide eight accumulators.
+            // If even one row exceeds L1, BRGEMM already keeps the maximum
+            // row block, so there is no need to split K in that case.
+            if (rnn.k1_block <= max_k_one_row)
+                rnn.k1_block = nstl::min(rnn.k1_block, k_limit);
+            if (rnn.k2_block <= max_k_one_row)
+                rnn.k2_block = nstl::min(rnn.k2_block, k_limit);
+        }
+    }
+    rnn.KB1_blocks = rnn.K1 / rnn.k1_block;
+    rnn.k1_tail = rnn.K1 % rnn.k1_block;
+    rnn.KB2_blocks = rnn.K2 / rnn.k2_block;
+    rnn.k2_tail = rnn.K2 % rnn.k2_block;
+
     // Unfused post-gemm for lstm cell allows to parallelize across gates loop
     // and reduces brgemm problem size for the single iteration of parallel loop
     rnn.unfused_post_gemm = cell_kind == alg_kind::vanilla_lstm

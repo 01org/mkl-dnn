@@ -96,6 +96,10 @@ def filter_verbose(
         elif line.startswith("onednn_verbose,"):
             # Detect driver
             parts = line.split(",")
+            # Starting with v2, the severity level follows the version
+            version = parts[1][1:] if parts[1].startswith("v") else "0"
+            if version.isdigit() and int(version) >= 2:
+                parts.pop(2)
             try:
                 float(parts[2])  # check for timestamp
             except ValueError:

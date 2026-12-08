@@ -652,6 +652,13 @@ class V1ParserImpl(ParserImpl):
         )
 
 
+# v2 adds the severity level after the version. The rest of the line has the
+# same format as v1.
+@register(version=2)
+class V2ParserImpl(V1ParserImpl):
+    pass
+
+
 class Parser:
     _parser_impls: Dict[int, ParserImpl] = {}
     _default_events = "exec", "create", "create_nested"
@@ -689,6 +696,9 @@ class Parser:
                     pass
                 else:
                     operation, args = args.split(",", 1)
+                    # Starting with v2, the severity level follows the version
+                    if version >= 2:
+                        operation, args = args.split(",", 1)
             timestamp = None
             try:
                 timestamp = float(operation)

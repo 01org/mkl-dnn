@@ -58,41 +58,10 @@
     const long DST_S0, const long DST_S1, const long DST_S2, const long DST_D1
 #define BWD_DA_OFFSETS const long DA_S0, const long DA_S1, const long DA_S2
 
-#define BWD_UNPACK_STRIDE_PARAMS(buf) \
-    long KEY_S0 = buf[0]; \
-    long KEY_S1 = buf[1]; \
-    long KEY_S2 = buf[2]; \
-    long KEY_S3 = buf[3]; \
-    long QRY_S0 = buf[4]; \
-    long QRY_S1 = buf[5]; \
-    long QRY_S2 = buf[6]; \
-    long VAL_S0 = buf[7]; \
-    long VAL_S1 = buf[8]; \
-    long VAL_S2 = buf[9]; \
-    long DST_S0 = buf[10]; \
-    long DST_S1 = buf[11]; \
-    long DST_S2 = buf[12]; \
-    long DST_D1 = buf[13]; \
-    long DA_S0 = buf[14]; \
-    long DA_S1 = buf[15]; \
-    long DA_S2 = buf[16]; \
-    long DK_S0 = buf[17]; \
-    long DK_S1 = buf[18]; \
-    long DK_S2 = buf[19]; \
-    long DK_S3 = buf[20]; \
-    long DQ_S0 = buf[21]; \
-    long DQ_S1 = buf[22]; \
-    long DQ_S2 = buf[23]; \
-    long DV_S0 = buf[24]; \
-    long DV_S1 = buf[25]; \
-    long DV_S2 = buf[26];
-
-#define BWD_UNPACK_MSK_PARAMS(buf) \
-    long MSK_S0 = buf[27]; \
-    long MSK_S1 = buf[28]; \
-    long MSK_S2 = buf[29]; \
-    long MSK_D0 = buf[30]; \
-    long MSK_D1 = buf[31];
+#define BWD_KEY_OFFSETS \
+    const long KEY_S0, const long KEY_S1, const long KEY_S2, const long KEY_S3
+#define BWD_DQ_OFFSETS const long DQ_S0, const long DQ_S1, const long DQ_S2
+#define BWD_DV_OFFSETS const long DV_S0, const long DV_S1, const long DV_S2
 
 #define FULL_QRY_OFFSETS \
     const long QRY_D0, const long QRY_D1, const long QRY_D2, \

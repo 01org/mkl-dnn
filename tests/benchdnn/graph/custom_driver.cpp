@@ -26,7 +26,7 @@
 
 #include "custom_driver.hpp"
 
-extern "C" dnnl_status_t dnnl_memory_desc_create_with_string_tag(
+extern "C" dnnl_status_t dnnl_impl_memory_desc_create_with_string_tag(
         dnnl_memory_desc_t *, int, const dnnl_dims_t, dnnl_data_type_t,
         const char *);
 
@@ -188,8 +188,8 @@ int execute(const prb_t *prb, const args_t &args, res_t *res) {
 
     // update output shape with dense stride
     dnnl_memory_desc_destroy(pad.md_);
-    dnnl_memory_desc_create_with_string_tag(&pad.md_, dst.ndims(), dst.dims(),
-            dst.dt(), normalize_tag(tag::abx, dst.ndims()).c_str());
+    dnnl_impl_memory_desc_create_with_string_tag(&pad.md_, dst.ndims(),
+            dst.dims(), dst.dt(), normalize_tag(tag::abx, dst.ndims()).c_str());
     return dst.reorder(pad, res);
 }
 } // namespace reshape

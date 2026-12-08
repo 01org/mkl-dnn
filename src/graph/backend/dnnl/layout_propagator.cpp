@@ -1329,7 +1329,7 @@ status_t layout_propagator_for_reorder(op_ptr &op, const dnnl::engine &p_engine,
             auto format_tag = md2fmt_tag_str(out_md.get());
             const auto &dims = out_md.get_dims();
             dnnl_memory_desc_t tmp_md;
-            dnnl_memory_desc_create_with_string_tag(&tmp_md,
+            dnnl_impl_memory_desc_create_with_string_tag(&tmp_md,
                     static_cast<int>(dims.size()), dims.data(),
                     static_cast<dnnl_data_type_t>(out_lt.data_type),
                     format_tag.data());

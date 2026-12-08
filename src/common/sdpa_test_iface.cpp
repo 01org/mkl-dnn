@@ -25,7 +25,7 @@
 
 using namespace dnnl::impl;
 
-status_t sdpa_primitive_desc_create(
+status_t dnnl_impl_sdpa_forward_primitive_desc_create(
         primitive_desc_iface_t **primitive_desc_iface, engine_t *engine,
         const memory_desc_t *query_desc, const memory_desc_t *key_desc,
         const memory_desc_t *value_desc, const memory_desc_t *dst_desc,
@@ -46,7 +46,7 @@ status_t sdpa_primitive_desc_create(
             (const op_desc_t *)&sdpa_desc, nullptr, attr);
 }
 
-status_t sdpa_primitive_desc_create(
+status_t dnnl_impl_sdpa_backward_primitive_desc_create(
         primitive_desc_iface_t **primitive_desc_iface, engine_t *engine,
         const memory_desc_t *query_desc, const memory_desc_t *key_desc,
         const memory_desc_t *value_desc, const memory_desc_t *dst_desc,
@@ -70,4 +70,19 @@ status_t sdpa_primitive_desc_create(
             softmax_alg);
     return primitive_desc_create(primitive_desc_iface, engine,
             (const op_desc_t *)&sdpa_desc, hint_fwd_pd, attr);
+}
+
+status_t sdpa_primitive_desc_create(
+        primitive_desc_iface_t **primitive_desc_iface, engine_t *engine,
+        const memory_desc_t *query_desc, const memory_desc_t *key_desc,
+        const memory_desc_t *value_desc, const memory_desc_t *dst_desc,
+        const memory_desc_t *mask_desc, const memory_desc_t *scale_desc,
+        bool invert_scale, dim_t kv_head_number, int attn_mask_type,
+        alg_kind_t softmax_alg, prop_kind_t prop, const primitive_attr_t *attr,
+        const primitive_attr_t *kq_attr, const primitive_attr_t *vs_attr,
+        const memory_desc_t *stats_desc) {
+    return dnnl_impl_sdpa_forward_primitive_desc_create(primitive_desc_iface,
+            engine, query_desc, key_desc, value_desc, dst_desc, mask_desc,
+            scale_desc, invert_scale, kv_head_number, attn_mask_type,
+            softmax_alg, prop, attr, kq_attr, vs_attr, stats_desc);
 }

@@ -155,7 +155,7 @@ int check_pd_cache(const_dnnl_primitive_desc_t pd, res_t *res) {
         && DNNL_CPU_THREADING_RUNTIME != DNNL_RUNTIME_THREADPOOL
     int capacity = 0;
     DNN_SAFE(dnnl_get_primitive_cache_capacity(&capacity), FAIL);
-    if (capacity && !dnnl_test_is_pd_in_cache(pd)) {
+    if (capacity && !dnnl_impl_primitive_cache_is_pd_in_cache(pd)) {
         res->state = FAILED;
         BENCHDNN_PRINT(0, "%s\n",
                 "Error: primitive descriptor is expected to be fetched from "
@@ -172,7 +172,7 @@ int check_primitive_cache(dnnl_primitive_t p, res_t *res) {
         && DNNL_CPU_THREADING_RUNTIME != DNNL_RUNTIME_THREADPOOL
     int capacity = 0;
     DNN_SAFE(dnnl_get_primitive_cache_capacity(&capacity), WARN);
-    if (capacity && !dnnl_test_is_primitive_in_cache(p)) {
+    if (capacity && !dnnl_impl_primitive_cache_is_primitive_in_cache(p)) {
         res->state = FAILED;
         BENCHDNN_PRINT(0, "%s\n",
                 "Error: primitive is expected to be fetched from the primitive "
@@ -286,7 +286,7 @@ int test_persistent_cache_api(
     // 1. Disable primitive cache to make sure that the next primitive will
     // be created from the cache blob and not fetched from the primitive cache.
     const auto old_capacity
-            = dnnl_test_set_primitive_cache_capacity_without_clearing(0);
+            = dnnl_impl_primitive_cache_set_capacity_without_clearing(0);
     // 2. Get cache blob ID to use it as a key for the `test_cache`.
     std::vector<uint8_t> cache_blob_id;
     auto st = get_cache_blob_id(cache_blob_id, pd);
@@ -324,7 +324,7 @@ int test_persistent_cache_api(
         // may contain no kernels therefore the cache blob will always be empty,
         // which is the correct behavior.
         if (cache_blob.empty()) {
-            dnnl_test_set_primitive_cache_capacity_without_clearing(
+            dnnl_impl_primitive_cache_set_capacity_without_clearing(
                     old_capacity);
             if (query_prim_kind(pd) == dnnl_reorder
                     && (res->impl_name.find("cross_engine") != std::string::npos
@@ -354,7 +354,7 @@ int test_persistent_cache_api(
     prim.reset(p);
 
     // 4. Restore the original primitive cache capacity to make it functional.
-    dnnl_test_set_primitive_cache_capacity_without_clearing(old_capacity);
+    dnnl_impl_primitive_cache_set_capacity_without_clearing(old_capacity);
 
     return OK;
 }

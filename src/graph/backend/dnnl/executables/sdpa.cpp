@@ -97,9 +97,9 @@ sdpa_executable_t::sdpa_executable_t(std::shared_ptr<op_t> &op,
         md_stats = make_dnnl_memory_desc(op->get_output_logical_tensor(2));
 
     dnnl_primitive_desc_t pd = nullptr;
-    auto ret = sdpa_primitive_desc_create(&pd, p_engine.get(), md_q.get(),
-            md_k.get(), md_v.get(), md_dst.get(), md_mask.get(), md_scale.get(),
-            is_invert_scale_, kv_head_number, mask_type_,
+    auto ret = dnnl_impl_sdpa_forward_primitive_desc_create(&pd, p_engine.get(),
+            md_q.get(), md_k.get(), md_v.get(), md_dst.get(), md_mask.get(),
+            md_scale.get(), is_invert_scale_, kv_head_number, mask_type_,
             static_cast<dnnl_alg_kind_t>(softmax_alg), prop, attr.get(),
             qk_attr.get(), vs_attr.get(), md_stats.get());
 
@@ -307,9 +307,10 @@ sdpa_bwd_executable_t::sdpa_bwd_executable_t(std::shared_ptr<op_t> &op,
 
     // create hint_fwd pd
     dnnl_primitive_desc_t hint_pd = nullptr;
-    auto ret = sdpa_primitive_desc_create(&hint_pd, p_engine.get(), md_q.get(),
-            md_k.get(), md_v.get(), md_dst.get(), md_attn_mask.get(),
-            md_scale.get(), is_invert_scale_, kv_head_number, mask_type_,
+    auto ret = dnnl_impl_sdpa_forward_primitive_desc_create(&hint_pd,
+            p_engine.get(), md_q.get(), md_k.get(), md_v.get(), md_dst.get(),
+            md_attn_mask.get(), md_scale.get(), is_invert_scale_,
+            kv_head_number, mask_type_,
             static_cast<dnnl_alg_kind_t>(softmax_alg), dnnl_forward_training,
             attr.get(), qk_attr.get(), vs_attr.get());
 
@@ -320,11 +321,12 @@ sdpa_bwd_executable_t::sdpa_bwd_executable_t(std::shared_ptr<op_t> &op,
     }
 
     dnnl_primitive_desc_t pd = nullptr;
-    ret = sdpa_primitive_desc_create(&pd, p_engine.get(), md_q.get(),
-            md_k.get(), md_v.get(), md_dst.get(), md_attn_mask.get(),
-            md_scale.get(), md_diff_q.get(), md_diff_k.get(), md_diff_v.get(),
-            md_diff_dst.get(), md_dS.get(), is_invert_scale_, kv_head_number,
-            mask_type_, static_cast<dnnl_alg_kind_t>(softmax_alg), attr.get(),
+    ret = dnnl_impl_sdpa_backward_primitive_desc_create(&pd, p_engine.get(),
+            md_q.get(), md_k.get(), md_v.get(), md_dst.get(),
+            md_attn_mask.get(), md_scale.get(), md_diff_q.get(),
+            md_diff_k.get(), md_diff_v.get(), md_diff_dst.get(), md_dS.get(),
+            is_invert_scale_, kv_head_number, mask_type_,
+            static_cast<dnnl_alg_kind_t>(softmax_alg), attr.get(),
             hint_pd_.get());
 
     if (pd && ret == dnnl_success) {

@@ -1046,7 +1046,7 @@ status_t dnnl_primitive_attr_get_rnn_weights_projection_qparams(
     return success;
 }
 
-status_t DNNL_API dnnl_primitive_attr_set_rnn_tparams(
+status_t DNNL_API dnnl_impl_primitive_attr_set_rnn_tparams(
         dnnl_primitive_attr_t attr, bool mode, dim_t ngates,
         const float *scales, float cscale) {
     if (attr == nullptr) return invalid_arguments;

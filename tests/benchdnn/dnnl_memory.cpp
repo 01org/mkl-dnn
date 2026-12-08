@@ -58,11 +58,11 @@
 #include "utils/parallel.hpp"
 #include "utils/stream_kind.hpp"
 
-extern "C" dnnl_status_t dnnl_memory_desc_create_with_string_tag(
+extern "C" dnnl_status_t dnnl_impl_memory_desc_create_with_string_tag(
         dnnl_memory_desc_t *, int, const dnnl_dims_t, dnnl_data_type_t,
         const char *);
 
-extern "C" dnnl_status_t dnnl_memory_desc_set_data_type(
+extern "C" dnnl_status_t dnnl_impl_memory_desc_set_data_type(
         dnnl_memory_desc_t memory_desc, dnnl_data_type_t data_type);
 
 dnn_mem_t::dnn_mem_t(const_dnnl_memory_desc_t md, const engine_t &engine,
@@ -729,7 +729,7 @@ dnnl_status_t dnn_mem_t::init_md(
         return dnnl_success;
     }
 
-    DNN_SAFE_STATUS(dnnl_memory_desc_create_with_string_tag(
+    DNN_SAFE_STATUS(dnnl_impl_memory_desc_create_with_string_tag(
             &md, ndims, dims, data_type, tag.data()));
     md_out.reset(md);
     return dnnl_success;
@@ -1367,7 +1367,7 @@ int dnn_mem_t::cleanup() {
 
 void dnn_mem_t::set_dt(dnnl_data_type_t dt) const {
     // NOLINTNEXTLINE(readability-make-member-function-const)
-    dnnl_memory_desc_set_data_type(md_, dt);
+    dnnl_impl_memory_desc_set_data_type(md_, dt);
 }
 
 // Queries from memory descriptor.

@@ -116,9 +116,10 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         auto prop = prb->dir & FLAG_INF ? dnnl_forward_inference
                                         : dnnl_forward_training;
 
-        TIME_C_PD(DNN_SAFE_STATUS(sdpa_primitive_desc_create(&init_pd_args.pd,
-                init_pd_args.engine, q_d, k_d, v_d, dst_d, mask_ptr, scale_d,
-                invert, kv_hn, attn_mask_type_val, softmax_alg, prop, dnnl_attr,
+        TIME_C_PD(DNN_SAFE_STATUS(dnnl_impl_sdpa_forward_primitive_desc_create(
+                &init_pd_args.pd, init_pd_args.engine, q_d, k_d, v_d, dst_d,
+                mask_ptr, scale_d, invert, kv_hn, attn_mask_type_val,
+                softmax_alg, prop, dnnl_attr,
                 /* kq_attr = */ nullptr,
                 /* vs_attr = */ nullptr)));
     } else {
@@ -135,9 +136,9 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         DNN_SAFE_STATUS(create_md(
                 diff_dst_d, prb->ndims, prb->dst_dims, dst_dt, prb->dtag));
 
-        TIME_C_PD(DNN_SAFE_STATUS(sdpa_primitive_desc_create(&init_pd_args.pd,
-                init_pd_args.engine, q_d, k_d, v_d, dst_d, mask_ptr, scale_d,
-                diff_q_d, diff_k_d, diff_v_d, diff_dst_d,
+        TIME_C_PD(DNN_SAFE_STATUS(dnnl_impl_sdpa_backward_primitive_desc_create(
+                &init_pd_args.pd, init_pd_args.engine, q_d, k_d, v_d, dst_d,
+                mask_ptr, scale_d, diff_q_d, diff_k_d, diff_v_d, diff_dst_d,
                 /* dS = */ nullptr, invert, kv_hn, attn_mask_type_val,
                 softmax_alg, dnnl_attr, init_pd_args.hint)));
     }

@@ -23,6 +23,16 @@ add_unit_test(cpu dropout_philox
     SOURCES
         ${DIR}/test_dropout_philox.cpp)
 
+# Checking all format pairs takes too long for CI and sanitizer runs.
+if(NOT DNNL_USE_CLANG_SANITIZER
+        AND DNNL_TEST_SET_COVERAGE GREATER DNNL_TEST_SET_CI)
+    add_unit_test(cpu reorder_formats
+        FILTERS
+            reorder_formats_test_t.*
+        SOURCES
+            ${DIR}/test_reorder_formats.cpp)
+endif()
+
 if(DNNL_TARGET_ARCH STREQUAL "X64")
     add_subdirectory(x64)
 endif()

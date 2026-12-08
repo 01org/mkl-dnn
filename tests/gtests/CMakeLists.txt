@@ -124,7 +124,6 @@ if(NOT DNNL_USE_CLANG_SANITIZER)
     if(DNNL_TEST_SET_COVERAGE GREATER DNNL_TEST_SET_CI)
         file(GLOB LARGE_PRIM_TEST_CASES_SRC
             test_ip_formats.cpp
-            test_reorder_formats.cpp
             )
         foreach(TEST_FILE ${LARGE_PRIM_TEST_CASES_SRC})
             list(APPEND PRIM_TEST_CASES_SRC "${TEST_FILE}")

@@ -69,6 +69,12 @@ where *sdpa-knobs* are:
    applies a scale per key and per value token with a head size of 128.
    Policy `per_tensor` with groups selects the grouped per-token
    granularity, `per_dim_01` one value per (batch, head).
+   `kq_dst` and `vs_src` scale the softmax probabilities: they are quantized
+   to f8_e4m3 with the `kq_dst` scale and dequantized with the `vs_src` one,
+   e.g. `--attr-scales=kq_dst:host_scalar:0.00390625+vs_src:host_scalar:0.00390625`.
+   When the quantization scale lets probabilities exceed the f8_e4m3
+   maximum, they saturate depending on the key tiling and the driver only
+   checks that the output is finite.
 
 and *sdpa-desc* is a problem descriptor. The canonical form is:
 ```

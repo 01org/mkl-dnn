@@ -147,8 +147,9 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         auto prop = prb->dir & FLAG_INF ? dnnl_forward_inference
                                         : dnnl_forward_training;
 
-        // KQ dequantizes Q as its source and K as its weights, VS dequantizes
-        // V as its weights.
+        // KQ dequantizes Q as its source and K as its weights and quantizes the
+        // probabilities as its destination. VS dequantizes them as its source
+        // and V as its weights.
         const auto &sc = prb->attr.scales;
         const auto &zp = prb->attr.zero_points;
         attr_t kq, vs;
@@ -156,7 +157,9 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         vs.insert(prb->vs_acc_mode);
         kq.scales.set(DNNL_ARG_SRC, sc.get(DNNL_ARG_QUERIES));
         kq.scales.set(DNNL_ARG_WEIGHTS, sc.get(DNNL_ARG_KEYS));
+        kq.scales.set(DNNL_ARG_DST, sc.get(DNNL_ARG_DST_1));
         kq.zero_points.set(DNNL_ARG_WEIGHTS, zp.get(DNNL_ARG_KEYS));
+        vs.scales.set(DNNL_ARG_SRC, sc.get(DNNL_ARG_SRC_3));
         vs.scales.set(DNNL_ARG_WEIGHTS, sc.get(DNNL_ARG_VALUES));
         vs.zero_points.set(DNNL_ARG_WEIGHTS, zp.get(DNNL_ARG_VALUES));
         benchdnn_dnnl_wrapper_t<dnnl_primitive_attr_t> kq_attr, vs_attr;
@@ -386,6 +389,18 @@ void setup_cmp(compare::compare_t &cmp, const base_prb_t *base_prb,
     // Subsumed by the magnitude check since mag >= |exp|.
     cmp.set_threshold(err_per_mag);
 
+    // Probabilities above the f8_e4m3 maximum saturate against a running
+    // maximum that depends on the key tiling, so only check for finite output.
+    const auto &probs_quant = prb->attr.scales.get(DNNL_ARG_DST_1);
+    if (!is_bwd && !probs_quant.is_def()
+            && probs_quant.scale * max_dt(dnnl_f8_e4m3) < 1.f) {
+        cmp.set_driver_check_function(
+                [](const compare::compare_t::driver_check_func_args_t &a) {
+            return std::isfinite(a.got);
+        });
+        return;
+    }
+
     // Cancellation can drive |exp| -> 0, so bound the error by the same
     // contraction over absolute values (see compute_ref).
     int mag_arg = SDPA_REF_ARG_OUT_ABSMAG;
@@ -592,6 +607,14 @@ int doit(const std::vector<benchdnn_dnnl_wrapper_t<dnnl_primitive_t>> &v_prim,
             WARN);
 
     mem_map.emplace(DNNL_ARG_SCALE, create_scale_mem(prb));
+
+    // init_memory_args only creates the scales of the primitive inputs.
+    for (int arg : {DNNL_ARG_DST_1, DNNL_ARG_SRC_3}) {
+        const auto e = prb->attr.scales.get(arg);
+        if (e.is_def()) continue;
+        mem_map.emplace(DNNL_ARG_ATTR_SCALES | arg,
+                dnn_mem_t(dnn_mem_t::init_host_scalar_md(e.dt)));
+    }
 
     TIME_FILL(SAFE(
             init_ref_memory_args(ref_mem_map, mem_map, v_prim[0], prb, res),

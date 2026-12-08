@@ -321,6 +321,17 @@ static void compute_fwd(const prb_t *prb, dnnl_engine_t eng, dnnl_stream_t strm,
     score2 = std::move(score);
     exec_softmax(eng, strm, score2, /* axis = */ 2);
 
+    // Probabilities quantized with s_q and dequantized with s_d come out
+    // scaled by s_d / s_q.
+    const auto &sc = prb->attr.scales;
+    if (!sc.is_def(DNNL_ARG_DST_1) && !sc.is_def(DNNL_ARG_SRC_3)) {
+        const float s
+                = sc.get(DNNL_ARG_SRC_3).scale / sc.get(DNNL_ARG_DST_1).scale;
+        float *sp = static_cast<float *>(score2);
+        for (int64_t i = 0; i < MB * SQ * SK; i++)
+            sp[i] *= s;
+    }
+
     // Step 4b: Dropout (optional). Dropped elements are zeroed and the rest
     // scaled by 1/(1-p); score2 keeps the clean probs for backward.
     if (!prb->attr.dropout.is_def()) {

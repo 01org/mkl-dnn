@@ -59,3 +59,25 @@
 --scale=mul
 --dt=f8_e4m3:f8_e4m3:f8_e4m3:bf16
 --batch=shapes_fp8
+
+# Per (batch, head) dequantization scales on Q, K and V: MHA, GQA and keys
+# spanning several tiles.
+--reset
+--dt=f8_e4m3:f8_e4m3:f8_e4m3:f16,f8_e4m3:f8_e4m3:f8_e4m3:bf16
+--attr-scales=queries:per_dim_01:f32+keys:per_dim_01:f32+values:per_dim_01:f32
+2x4x128x64:2x4x64x128:2x4x128x64
+--dt=f8_e4m3:f8_e4m3:f8_e4m3:bf16
+2x8x128x64:2x2x64x128:2x2x128x64
+2x4x128x64:2x4x64x512:2x4x512x64
+
+# Probability scales: P is quantized as the KQ destination and dequantized as
+# the VS source. The PyTorch scales (1/256), the e4m3 maximum (1/448), unequal
+# scales, and scales that saturate P, for which only finite output is checked.
+--attr-scales=queries:per_dim_01:f32+keys:per_dim_01:f32+values:per_dim_01:f32+kq_dst:host_scalar:0.00390625+vs_src:host_scalar:0.00390625
+2x4x128x64:2x4x64x128:2x4x128x64
+--attr-scales=queries:per_dim_01:f32+keys:per_dim_01:f32+values:per_dim_01:f32+kq_dst:host_scalar:0.002232142857+vs_src:host_scalar:0.002232142857
+2x4x128x64:2x4x64x512:2x4x512x64
+--attr-scales=queries:per_dim_01:f32+keys:per_dim_01:f32+values:per_dim_01:f32+kq_dst:host_scalar:0.00390625+vs_src:host_scalar:0.0078125
+2x4x128x64:2x4x64x512:2x4x512x64
+--attr-scales=queries:per_dim_01:f32+keys:per_dim_01:f32+values:per_dim_01:f32+kq_dst:host_scalar:0.0009765625+vs_src:host_scalar:0.0009765625
+2x4x128x64:2x4x64x512:2x4x512x64

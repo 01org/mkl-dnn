@@ -64,6 +64,15 @@ static dnn_mem_t create_scale_mem(const prb_t *prb) {
     return dnn_mem_t(md, get_test_engine(), /* prefill = */ true);
 }
 
+// The KQ and VS matmuls take their own attributes. A default one is passed as
+// nullptr.
+static dnnl_status_t create_stage_attr(
+        benchdnn_dnnl_wrapper_t<dnnl_primitive_attr_t> &dnnl_attr,
+        const attr_t &attr, int ndims) {
+    if (attr.is_def()) return dnnl_success;
+    return create_dnnl_attr(dnnl_attr, attr, attr_args_t(), ndims);
+}
+
 dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
     const prb_t *prb = prb_t::from(init_pd_args.base_prb);
     res_t *res = init_pd_args.res;
@@ -135,11 +144,17 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         auto prop = prb->dir & FLAG_INF ? dnnl_forward_inference
                                         : dnnl_forward_training;
 
+        attr_t kq, vs;
+        kq.insert(prb->kq_acc_mode);
+        vs.insert(prb->vs_acc_mode);
+        benchdnn_dnnl_wrapper_t<dnnl_primitive_attr_t> kq_attr, vs_attr;
+        DNN_SAFE_STATUS(create_stage_attr(kq_attr, kq, prb->ndims));
+        DNN_SAFE_STATUS(create_stage_attr(vs_attr, vs, prb->ndims));
+
         TIME_C_PD(DNN_SAFE_STATUS(sdpa_primitive_desc_create(&init_pd_args.pd,
                 init_pd_args.engine, q_d, k_d, v_d, dst_d, mask_ptr, scale_d,
                 invert, kv_hn, attn_mask_type_val, softmax_alg, prop, dnnl_attr,
-                /* kq_attr = */ nullptr,
-                /* vs_attr = */ nullptr)));
+                kq_attr, vs_attr)));
     } else {
         benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> diff_q_d;
         DNN_SAFE_STATUS(create_md(
@@ -296,6 +311,13 @@ void prb_t::skip_invalid(res_t *res) const {
         res->reason = reason_t::invalid;
         return;
     }
+
+    // The backward primitive has no KQ and VS attributes.
+    if ((prb->dir & FLAG_BWD) && prb->with_f16_acc()) {
+        res->state = SKIPPED;
+        res->reason = reason_t::invalid;
+        return;
+    }
 }
 
 // Intermediates (P, dS, O) are rounded to the dst type.
@@ -333,8 +355,10 @@ static float cmp_threshold(const prb_t *prb, data_kind_t kind) {
     };
     const bool fp8_probs = !is_bwd && is_fp8(prb->q_dt()) && is_fp8(prb->k_dt())
             && is_fp8(prb->v_dt());
-    const float eps
+    float eps
             = fp8_probs ? epsilon_dt(dnnl_f8_e4m3) : epsilon_dt(prb->dst_dt());
+    // f16 accumulation leaves about bf16 precision.
+    if (prb->with_f16_acc()) eps = MAX2(eps, epsilon_dt(dnnl_bf16));
     return n_eps * eps + 8.f * n_acc * epsilon_dt(dnnl_f32);
 }
 

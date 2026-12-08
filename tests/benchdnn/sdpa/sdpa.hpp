@@ -98,6 +98,10 @@ struct settings_t : public base_settings_t {
     std::vector<scale_type_t> scale_type {SCALE_LIBRARY};
     std::vector<dnnl_data_type_t> scale_dt {dnnl_f32};
     std::vector<scale_mem_t> scale_mem {SCALE_MEM_HOST};
+    std::vector<dnnl_accumulation_mode_t> kq_acc_mode {
+            dnnl_accumulation_mode_strict};
+    std::vector<dnnl_accumulation_mode_t> vs_acc_mode {
+            dnnl_accumulation_mode_strict};
 
     const char *perf_template_csv() const {
         static const std::string args = "%sdt%,%stag%,%dtag%";
@@ -111,7 +115,9 @@ struct settings_t : public base_settings_t {
                 && ktag.size() == 1 && vtag.size() == 1 && dtag.size() == 1
                 && mdt.size() == 1 && mask_type.size() == 1
                 && scale_type.size() == 1 && scale_dt.size() == 1
-                && scale_mem.size() == 1 && base_settings_t::has_single_setup();
+                && scale_mem.size() == 1 && kq_acc_mode.size() == 1
+                && vs_acc_mode.size() == 1
+                && base_settings_t::has_single_setup();
     }
 };
 
@@ -120,8 +126,9 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
     prb_t(const settings_t &s)
         : prb_t(s.prb_vdims, s.dir[0], s.dt[0], s.qtag[0], s.ktag[0], s.vtag[0],
                   s.dtag[0], s.mdt[0], s.mask_type[0], s.scale_type[0],
-                  s.scale_dt[0], s.scale_mem[0], s.attributes.front(),
-                  s.ctx_init[0], s.ctx_exe[0], s.impl_filter) {
+                  s.scale_dt[0], s.scale_mem[0], s.kq_acc_mode[0],
+                  s.vs_acc_mode[0], s.attributes.front(), s.ctx_init[0],
+                  s.ctx_exe[0], s.impl_filter) {
         SAFE_V(s.has_single_setup() ? OK : FAIL);
     }
 
@@ -131,8 +138,10 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
             const std::string &dtag, dnnl_data_type_t mdt,
             mask_type_t mask_type, scale_type_t scale_type,
             dnnl_data_type_t scale_dt, scale_mem_t scale_mem,
-            const attr_t &attr, const thr_ctx_t &ctx_init,
-            const thr_ctx_t &ctx_exe, const impl_filter_t &impl_filter)
+            dnnl_accumulation_mode_t kq_acc_mode,
+            dnnl_accumulation_mode_t vs_acc_mode, const attr_t &attr,
+            const thr_ctx_t &ctx_init, const thr_ctx_t &ctx_exe,
+            const impl_filter_t &impl_filter)
         : prb_vdims_t(prb_vdims)
         , base_prb_t(dir, false, attr, ctx_init, ctx_exe, impl_filter)
         , dt(dt)
@@ -144,7 +153,9 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         , mask_type(mask_type)
         , scale_type(scale_type)
         , scale_dt(scale_dt)
-        , scale_mem(scale_mem) {
+        , scale_mem(scale_mem)
+        , kq_acc_mode(kq_acc_mode)
+        , vs_acc_mode(vs_acc_mode) {
 
         // Broadcast data types if needed: Q,K,V,DST
         broadcast_vector(this->dt, dt[0], 4);
@@ -207,6 +218,7 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
     scale_type_t scale_type;
     dnnl_data_type_t scale_dt;
     scale_mem_t scale_mem;
+    dnnl_accumulation_mode_t kq_acc_mode, vs_acc_mode;
 
     double ops;
     dims_t dst_dims;
@@ -227,6 +239,10 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
     }
     bool with_scale() const { return scale_type != SCALE_LIBRARY; }
     bool invert_scale() const { return scale_type == SCALE_DIV; }
+    bool with_f16_acc() const {
+        return kq_acc_mode == dnnl_accumulation_mode_f16
+                || vs_acc_mode == dnnl_accumulation_mode_f16;
+    }
 
     dnnl_data_type_t q_dt() const { return dt[0]; }
     dnnl_data_type_t k_dt() const { return dt[1]; }

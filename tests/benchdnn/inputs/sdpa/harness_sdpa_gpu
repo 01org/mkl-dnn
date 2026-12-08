@@ -69,6 +69,26 @@
 1x2x1x512:1x2x512x1025:1x2x1025x512
 
 ########################################
+# Forward: f16 accumulation            #
+########################################
+
+# Implementations without systolic matmul support only.
+--reset
+--dt=f16
+--scale=div
+--scale-dt=f16
+--scale-mem=device
+--ktag=abdc
+--mask=none,buffer_2d,causal_top_left
+--mdt=f16
+--kq-acc-mode=f16
+--vs-acc-mode=f16,f32
+--batch=shapes_f16_acc
+--kq-acc-mode=f32
+--vs-acc-mode=f16
+--batch=shapes_f16_acc
+
+########################################
 # Attention scale data type and memory #
 ########################################
 

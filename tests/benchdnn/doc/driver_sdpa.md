@@ -52,6 +52,12 @@ where *sdpa-knobs* are:
  - `--scale-mem={host [default], device}` -- where the scale value is
             stored. `host` passes a host scalar, `device` passes a one-element
             device buffer.
+ - `--kq-acc-mode={strict [default], f32, f16, ...}` -- accumulation mode of
+            the `Q * K^T` matmul. `f16` accumulates in f16, and the driver
+            relaxes the tolerance to bf16 precision.
+ - `--vs-acc-mode={strict [default], f32, f16, ...}` -- accumulation mode of
+            the `probabilities * V` matmul, same values as `--kq-acc-mode`.
+            Both modes apply to forward only.
  - `--match=REGEX` -- skip problems not matching the regular expression in
             `REGEX`. By default no pattern is applied (run everything).
             Note: Windows may interpret only string arguments surrounded by

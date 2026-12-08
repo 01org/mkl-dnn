@@ -1,0 +1,12 @@
+# Shapes for f16 accumulation: MHA and GQA, head sizes 80 and 128, aligned
+# and unaligned sequence lengths.
+# Format: Q_dims:K_dims:V_dims (batch x heads x seq x head_size).
+
+1x16x1024x128:1x16x128x1024:1x16x1024x128
+1x16x407x128:1x16x128x407:1x16x407x128
+1x16x1024x80:1x16x80x1024:1x16x1024x80
+1x16x407x80:1x16x80x407:1x16x407x80
+1x12x1024x128:1x2x128x1024:1x2x1024x128
+1x12x407x128:1x2x128x407:1x2x407x128
+1x12x1024x80:1x2x80x1024:1x2x1024x80
+1x12x407x80:1x2x80x407:1x2x407x80

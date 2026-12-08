@@ -175,6 +175,10 @@ std::string prb_t::set_repro_line() {
         s << "--scale-dt=" << scale_dt << " ";
     if (canonical || scale_mem != def.scale_mem[0])
         s << "--scale-mem=" << scale_mem2str(scale_mem) << " ";
+    if (canonical || kq_acc_mode != def.kq_acc_mode[0])
+        s << "--kq-acc-mode=" << kq_acc_mode << " ";
+    if (canonical || vs_acc_mode != def.vs_acc_mode[0])
+        s << "--vs-acc-mode=" << vs_acc_mode << " ";
 
     s << attr;
     if (canonical || ctx_init != def.ctx_init[0])

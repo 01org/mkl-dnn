@@ -37,13 +37,15 @@ void check_correctness(const settings_t &s, task_executor_t &task_executor) {
     for_(const auto &i_scale_type : s.scale_type)
     for_(const auto &i_scale_dt : s.scale_dt)
     for_(const auto &i_scale_mem : s.scale_mem)
+    for_(const auto &i_kq_acc_mode : s.kq_acc_mode)
+    for_(const auto &i_vs_acc_mode : s.vs_acc_mode)
     for_(const auto &i_attr : s.attributes)
     for_(const auto &i_ctx_init : s.ctx_init)
     for (const auto &i_ctx_exe : s.ctx_exe) {
         auto prb = std::make_shared<prb_t>(s.prb_vdims, i_dir, i_dt, i_qtag,
                 i_ktag, i_vtag, i_dtag, i_mdt, i_mask_type, i_scale_type,
-                i_scale_dt, i_scale_mem, i_attr, i_ctx_init, i_ctx_exe,
-                s.impl_filter);
+                i_scale_dt, i_scale_mem, i_kq_acc_mode, i_vs_acc_mode, i_attr,
+                i_ctx_init, i_ctx_exe, s.impl_filter);
         if (s.pattern && !match_regex(prb->str(), s.pattern)) return;
 
         task_executor.submit(prb, s.perf_template, createit, checkit, doit);
@@ -94,6 +96,14 @@ static const char *help_scale_mem
           "scale is stored.\n    `host` - a host scalar, `device` - a "
           "one-element device buffer.\n";
 
+static const char *help_kq_acc_mode
+        = "MODE    (Default: `strict`)\n    Specifies the accumulation mode "
+          "of the Q*K^T product.\n    `f16` accumulates in f16.\n";
+
+static const char *help_vs_acc_mode
+        = "MODE    (Default: `strict`)\n    Specifies the accumulation mode "
+          "of the probabilities*V product.\n    `f16` accumulates in f16.\n";
+
 int bench(int argc, char **argv) {
     driver_name = "sdpa";
     using namespace parser;
@@ -117,6 +127,12 @@ int bench(int argc, char **argv) {
                 || parse_dt(s.scale_dt, def.scale_dt, argv[0], "scale-dt")
                 || parse_vector_option(s.scale_mem, def.scale_mem,
                         str2scale_mem, argv[0], "scale-mem", help_scale_mem)
+                || parse_vector_option(s.kq_acc_mode, def.kq_acc_mode,
+                        str2accumulation_mode, argv[0], "kq-acc-mode",
+                        help_kq_acc_mode)
+                || parse_vector_option(s.vs_acc_mode, def.vs_acc_mode,
+                        str2accumulation_mode, argv[0], "vs-acc-mode",
+                        help_vs_acc_mode)
                 || parse_driver_shared_settings(s, def, argv[0]);
         if (!parsed_options) {
             catch_unknown_options(argv[0]);

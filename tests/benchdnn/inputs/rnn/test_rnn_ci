@@ -12,6 +12,10 @@
 --trivial-strides=true,false
 --batch=shapes_small
 
+# Check the last reduction block when the input projection is split.
+--reset --alg=VANILLA_LSTM,LBR_GRU --cfg=f32 --prop=FWD_I
+l1t2mb8sic32slc4097dhc32dic32
+
 # test other VANILLA_RNN activations
 --reset
 --alg=VANILLA_RNN

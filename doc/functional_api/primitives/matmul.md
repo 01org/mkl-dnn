@@ -343,7 +343,8 @@ boundaries. The concatenated size of the variable dimension is denoted
   The contraction dimension varies per group, so source `{num_groups, M, *}`
   and weights `{num_groups, *, N}` are grouped with matching partitions,
   while the destination is represented as a regular dense 3D tensor
-  `[num_groups, M, N]`.
+  `[num_groups, M, N]`. An empty group (\f$K_g = 0\f$) still writes its
+  `[M, N]` block of the destination, which is all zeros.
 
 Grouped source, weights, and destination support only the default layout of
 the grouped memory format, with the variable dimension outermost.

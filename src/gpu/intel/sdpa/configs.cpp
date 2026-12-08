@@ -235,6 +235,7 @@ static std::vector<fwd_config_record_t> sorted_configs = []() {
         {{compute::gpu_arch_t::xe_hpg, 64},               {32, 16, 16, 16, 4, 8, 4, 8}},
         {{compute::gpu_arch_t::xe_hpg, 64, 128},          {16, 16, 16, 16, 4, 8, 4, 8}},
         {{compute::gpu_arch_t::xe_hpg, 64, 64},           {16, 16, 8, 8, 16, 4, 8, 8}},
+        {{compute::gpu_arch_t::xe_hpg, 64, 64, second_token},  {8, 16, 16, 8, 8, 1, 4, 2}},
         {{compute::gpu_arch_t::xe_hpg, 64, 128, second_token}, {16, 8, 8, 8, 8, 2, 8, 2}},
         {{compute::gpu_arch_t::xe_hpg, 64, second_token}, {32, 8, 8, 8, 8, 2, 8, 2}},
 

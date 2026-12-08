@@ -47,6 +47,10 @@ where \f$eps\_op\f$ can be max and sum.
  * The reduction primitive requires the source and destination tensors to have
    the same number of dimensions.
  * Reduction dimensions are of size 1 in a destination tensor.
+ * The destination tensor must have at least one dimension of size 1.
+ * Identical source and destination dimensions are allowed only when the
+   reduction is performed over unit dimensions. Otherwise, the primitive
+   creation fails with #dnnl_invalid_arguments.
  * The reduction primitive does not have a notion of forward or backward
    propagations.
  * For Lp-norm algorithms, the parameter \f$p\f$ must be a finite value

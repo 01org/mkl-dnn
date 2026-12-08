@@ -42,8 +42,6 @@ include_directories_with_host_compiler(${CMAKE_CURRENT_SOURCE_DIR}
 # TODO: enable me!
 file(GLOB PRIM_TEST_CASES_SRC
                               test_persistent_cache_api.cpp
-                              test_primitive_cache_mt.cpp
-                              test_iface_primitive_cache.cpp
                               test_iface_pd.cpp
                               test_iface_pd_iter.cpp
                               test_iface_attr.cpp

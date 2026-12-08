@@ -57,3 +57,13 @@ add_unit_test(common nibble
         test_nibble_layout.*
     SOURCES
         ${DIR}/test_nibble.cpp)
+add_unit_test(common primitive_cache ENGINE
+    FILTERS
+        primitive_cache_test.*
+    SOURCES
+        ${DIR}/test_primitive_cache.cpp)
+add_unit_test(common primitive_cache_mt ENGINE
+    FILTERS
+        primitive_cache_mt_test.*
+    SOURCES
+        ${DIR}/test_primitive_cache_mt.cpp)

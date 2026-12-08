@@ -258,7 +258,6 @@ run_balanced_ci_tests() {
         [test_iface_handle]=2
         [test_iface_pd]=1
         [test_iface_pd_iter]=2
-        [test_iface_primitive_cache]=2
         [test_iface_runtime_dims]=2
         [test_iface_sparse]=2
         [test_iface_weights_format]=2
@@ -274,7 +273,6 @@ run_balanced_ci_tests() {
         [test_pooling_backward]=1457
         [test_pooling_forward]=1537
         [test_prelu]=10
-        [test_primitive_cache_mt]=1
         [test_reduction]=3
         [test_regression_binary_stride]=2
         [test_reorder]=18
@@ -290,6 +288,8 @@ run_balanced_ci_tests() {
         [test_unit_common_env_vars_dnnl]=1
         [test_unit_common_env_vars_onednn]=1
         [test_unit_common_nibble]=1
+        [test_unit_common_primitive_cache_cpu]=2
+        [test_unit_common_primitive_cache_mt_cpu]=1
         [test_unit_common_unregistered]=1
     )
 

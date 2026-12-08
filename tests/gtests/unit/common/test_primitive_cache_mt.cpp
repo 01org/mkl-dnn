@@ -18,6 +18,7 @@
 #include "gtest/gtest.h"
 
 #include "dnnl.hpp"
+#include "src/common/primitive_cache.hpp"
 
 namespace dnnl {
 
@@ -42,7 +43,7 @@ TEST(primitive_cache_mt_test, TestGeneralCase) {
     });
 
     synchronize_threadpool(eng.get_kind());
-    ASSERT_EQ(get_primitive_cache_size(), n_primitives);
+    ASSERT_EQ(impl::primitive_cache().get_size(), n_primitives);
 }
 
 TEST(primitive_cache_mt_test, TestNestedCase) {
@@ -103,7 +104,7 @@ TEST(primitive_cache_mt_test, TestMTCacheHit) {
     });
 
     synchronize_threadpool(eng.get_kind());
-    ASSERT_EQ(get_primitive_cache_size(), n_primitives);
+    ASSERT_EQ(impl::primitive_cache().get_size(), n_primitives);
 }
 
 } // namespace dnnl

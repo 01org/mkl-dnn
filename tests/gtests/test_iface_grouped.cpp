@@ -580,8 +580,9 @@ TEST(iface_grouped_test_t, TestGroupedMatmulScales) {
     {
         primitive_attr attr;
         attr.set_scales_mask(DNNL_ARG_SRC, (1 << 1));
-        EXPECT_THROW(matmul::primitive_desc(eng, src_md, wei_md, dst_md, attr),
-                dnnl::error);
+        catch_expected_failures([&]() {
+            matmul::primitive_desc(eng, src_md, wei_md, dst_md, attr);
+        }, true, dnnl_invalid_arguments);
     }
 
     // Groups go with K-blocked masks only

@@ -244,13 +244,15 @@ status_t grouped_matmul_attr_check(
 
     // Masks are over src {G, M, K} and wei {G, K, N}: src per row or per
     // K-group, wei per column or per K-group. A mask covering the variable
-    // dim covers G too, groups go with the K-grouped masks only
+    // dim must cover G too, groups go with the K-grouped masks only
     const int src_rowwise = (1 << 0) | (1 << 1);
     const int src_k_grouped = src_rowwise | (1 << 2);
     const int wei_colwise = (1 << 0) | (1 << 2);
     const int wei_k_grouped = (1 << 0) | (1 << 1) | (1 << 2);
     if (!sc.has_default_values(DNNL_ARG_SRC)) {
         const int mask = sc.get_mask(DNNL_ARG_SRC);
+        VCHECK_MATMUL(IMPLICATION(mask & (1 << 1), mask & (1 << 0)),
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
         VCHECK_MATMUL_UNIMPL(utils::one_of(mask, src_rowwise, src_k_grouped)
                         && (mask == src_k_grouped
                                         ? src_gK > 1
@@ -283,6 +285,8 @@ status_t grouped_matmul_attr_check(
             VERBOSE_UNSUPPORTED_ZP_CFG);
     if (!zp.has_default_values(DNNL_ARG_SRC)) {
         const int mask = zp.get_mask(DNNL_ARG_SRC);
+        VCHECK_MATMUL(IMPLICATION(mask & (1 << 1), mask & (1 << 0)),
+                VERBOSE_UNSUPPORTED_ZP_CFG);
         VCHECK_MATMUL_UNIMPL(types::is_integral_dt(src_dt)
                         && utils::one_of(mask, src_rowwise, src_k_grouped)
                         && (mask == src_k_grouped

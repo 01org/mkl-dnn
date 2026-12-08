@@ -54,14 +54,16 @@ struct ref_convolution_fwd_t : public primitive_t {
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_CONV(platform::has_data_type_support(dst_type),
                     VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_CONV(
-                    utils::one_of(src_type, f32, bf16, f16, f8_e5m2, f8_e4m3),
+            VDISPATCH_CONV(utils::one_of(src_type, f32, bf16, f16, f8_e5m2,
+                                   f8_e4m3, f4_e2m1),
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_CONV(IMPLICATION(src_type != wei_type,
                                    utils::one_of(wei_type, f16, bf16)
                                            && src_type == f32),
                     VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_CONV(utils::one_of(dst_type, src_type, f32, s8, u8),
+            VDISPATCH_CONV(src_type == f4_e2m1
+                            ? utils::one_of(dst_type, bf16, f4_e2m1)
+                            : utils::one_of(dst_type, src_type, f32, s8, u8),
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_CONV(
                     utils::one_of(bia_type, data_type::undef, src_type, f32),

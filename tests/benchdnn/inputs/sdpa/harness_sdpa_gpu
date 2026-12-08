@@ -125,6 +125,18 @@
 --attr-dropout=0.1:12345:undef,0.1:12345:undef:777,0.5:99:undef:4294967298
 --batch=shapes_unaligned
 
+# Backward dropout on minimal shapes: key layouts, GQA, batch > 1, offset and
+# host scalars
+--reset
+--dir=BWD_D
+--dt=f16
+--scale=div
+--ktag=abcd,abdc
+--attr-dropout=0.5:12345678:undef,0.75:12345678:undef,0.25:843921:undef:1238976:true
+1x1x32x32:1x1x32x32:1x1x32x32
+--attr-dropout=0.5:4242:undef,0.75:4343:undef,0.25:4444:undef:123456:true
+2x4x128x64:2x2x64x128:2x2x128x64
+
 # Backward dropout on model shapes: causal masks, GQA, head sizes 32-128,
 # unaligned keys (386, 513) and host scalars
 --reset

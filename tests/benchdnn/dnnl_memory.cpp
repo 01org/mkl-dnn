@@ -39,13 +39,10 @@
 
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_OCL
 #include "oneapi/dnnl/dnnl_ocl.hpp"
-#include "src/xpu/ocl/usm_utils.hpp"
-#include "src/xpu/ocl/utils.hpp"
 #endif
 
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_ZE
 #include "oneapi/dnnl/dnnl_ze.hpp"
-#include "src/xpu/ze/usm_utils.hpp"
 #endif
 
 #include "dnn_types.hpp"
@@ -64,6 +61,26 @@ extern "C" dnnl_status_t dnnl_memory_desc_create_with_string_tag(
 
 extern "C" dnnl_status_t dnnl_memory_desc_set_data_type(
         dnnl_memory_desc_t memory_desc, dnnl_data_type_t data_type);
+
+#if DNNL_GPU_RUNTIME == DNNL_RUNTIME_OCL
+extern "C" void *dnnl_impl_xpu_ocl_usm_malloc_device(
+        dnnl_engine_t engine, size_t size);
+extern "C" void *dnnl_impl_xpu_ocl_usm_malloc_shared(
+        dnnl_engine_t engine, size_t size);
+extern "C" void dnnl_impl_xpu_ocl_usm_free(dnnl_engine_t engine, void *ptr);
+extern "C" dnnl_status_t dnnl_impl_xpu_ocl_usm_memset(
+        dnnl_stream_t stream, void *ptr, int value, size_t size);
+#endif
+
+#if DNNL_GPU_RUNTIME == DNNL_RUNTIME_ZE
+extern "C" void *dnnl_impl_xpu_ze_usm_malloc_device(
+        dnnl_engine_t engine, size_t size);
+extern "C" void *dnnl_impl_xpu_ze_usm_malloc_shared(
+        dnnl_engine_t engine, size_t size);
+extern "C" void dnnl_impl_xpu_ze_usm_free(dnnl_engine_t engine, void *ptr);
+extern "C" dnnl_status_t dnnl_impl_xpu_ze_usm_memset(
+        dnnl_stream_t stream, void *ptr, int value, size_t size);
+#endif
 
 dnn_mem_t::dnn_mem_t(const_dnnl_memory_desc_t md, const engine_t &engine,
         bool prefill, const handle_info_t &handle_info)
@@ -573,7 +590,7 @@ void dnn_mem_t::memset(int value, size_t size, int buffer_index) const {
             case memory_kind_ext_t::usm:
             case memory_kind_ext_t::usm_device:
             case memory_kind_ext_t::usm_shared: {
-                DNN_SAFE_V(dnnl::impl::xpu::ocl::usm::memset(
+                DNN_SAFE_V(dnnl_impl_xpu_ocl_usm_memset(
                         stream, mem_handle, value, size));
                 DNN_SAFE_V(dnnl_stream_wait(stream));
                 return;
@@ -618,7 +635,7 @@ void dnn_mem_t::memset(int value, size_t size, int buffer_index) const {
             case memory_kind_ext_t::usm:
             case memory_kind_ext_t::usm_device:
             case memory_kind_ext_t::usm_shared: {
-                DNN_SAFE_V(dnnl::impl::xpu::ze::memset(
+                DNN_SAFE_V(dnnl_impl_xpu_ze_usm_memset(
                         stream, mem_handle, value, size));
                 DNN_SAFE_V(dnnl_stream_wait(stream));
                 return;
@@ -790,6 +807,8 @@ dnnl_status_t dnn_mem_t::init_grouped_md(
 
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_OCL
 // From the Intel OpenCL driver private header.
+#define BENCHDNN_CL_MEM_FLAGS_INTEL 0x10001
+#define BENCHDNN_CL_MEM_ALLOW_UNRESTRICTED_SIZE_INTEL (1u << 23)
 #define BENCHDNN_CL_MEM_COMPRESSED_HINT_INTEL (1u << 21)
 #define BENCHDNN_CL_MEM_UNCOMPRESSED_HINT_INTEL (1u << 22)
 
@@ -816,8 +835,8 @@ static void *ocl_malloc_device_compression(const engine_t &engine, size_t sz) {
     cl_ulong flags = memory_compression == memory_compression_t::on
             ? BENCHDNN_CL_MEM_COMPRESSED_HINT_INTEL
             : BENCHDNN_CL_MEM_UNCOMPRESSED_HINT_INTEL;
-    if (sz > max_alloc) flags |= CL_MEM_ALLOW_UNRESTRICTED_SIZE_INTEL;
-    const cl_ulong props[] = {CL_MEM_FLAGS_INTEL, flags, 0};
+    if (sz > max_alloc) flags |= BENCHDNN_CL_MEM_ALLOW_UNRESTRICTED_SIZE_INTEL;
+    const cl_ulong props[] = {BENCHDNN_CL_MEM_FLAGS_INTEL, flags, 0};
     cl_int err = CL_SUCCESS;
     void *ptr = alloc(ctx, dev, props, sz, 0, &err);
     return err == CL_SUCCESS ? ptr : nullptr;
@@ -910,7 +929,7 @@ bool is_memory_compression_supported(const engine_t &engine) {
     // No extension string for the hints: probe an allocation.
     if (is_opencl_engine(engine)) {
         void *ptr = ocl_malloc_device_compression(engine, 64);
-        if (ptr) dnnl::impl::xpu::ocl::usm::free(engine, ptr);
+        if (ptr) dnnl_impl_xpu_ocl_usm_free(engine, ptr);
         return ptr != nullptr;
     }
 #endif
@@ -1071,16 +1090,16 @@ int dnn_mem_t::initialize_memory_create_opencl(
                 if (is_hint_alloc_) {
                     data_.push_back(malloc_device_compression(engine_, sz));
                 } else if (kind == memory_kind_ext_t::usm_device) {
-                    data_.push_back(dnnl::impl::xpu::ocl::usm::malloc_device(
-                            engine_, sz));
+                    data_.push_back(
+                            dnnl_impl_xpu_ocl_usm_malloc_device(engine_, sz));
                 } else {
-                    data_.push_back(dnnl::impl::xpu::ocl::usm::malloc_shared(
-                            engine_, sz));
+                    data_.push_back(
+                            dnnl_impl_xpu_ocl_usm_malloc_shared(engine_, sz));
                 }
 
                 if (sz > 0 && !data_[i]) {
                     for (void *p : data_)
-                        dnnl::impl::xpu::ocl::usm::free(engine_, p);
+                        dnnl_impl_xpu_ocl_usm_free(engine_, p);
                     DNN_SAFE(dnnl_out_of_memory, CRIT);
                 }
             }
@@ -1140,15 +1159,15 @@ int dnn_mem_t::initialize_memory_create_ze(const handle_info_t &handle_info) {
                     data_.push_back(malloc_device_compression(engine_, sz));
                 } else if (kind == memory_kind_ext_t::usm_device) {
                     data_.push_back(
-                            dnnl::impl::xpu::ze::malloc_device(engine_, sz));
+                            dnnl_impl_xpu_ze_usm_malloc_device(engine_, sz));
                 } else {
                     data_.push_back(
-                            dnnl::impl::xpu::ze::malloc_shared(engine_, sz));
+                            dnnl_impl_xpu_ze_usm_malloc_shared(engine_, sz));
                 }
 
                 if (sz > 0 && !data_[i]) {
                     for (void *p : data_)
-                        dnnl::impl::xpu::ze::free(engine_, p);
+                        dnnl_impl_xpu_ze_usm_free(engine_, p);
                     DNN_SAFE(dnnl_out_of_memory, CRIT);
                 }
             }
@@ -1316,7 +1335,7 @@ static int cleanup_opencl(
         const engine_t &engine, const std::vector<void *> &data) {
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_OCL
     for (void *p : data)
-        dnnl::impl::xpu::ocl::usm::free(engine, p);
+        dnnl_impl_xpu_ocl_usm_free(engine, p);
 #endif
     return OK;
 }
@@ -1324,7 +1343,7 @@ static int cleanup_opencl(
 static int cleanup_ze(const engine_t &engine, const std::vector<void *> &data) {
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_ZE
     for (void *p : data)
-        dnnl::impl::xpu::ze::free(engine, p);
+        dnnl_impl_xpu_ze_usm_free(engine, p);
 #endif
     return OK;
 }

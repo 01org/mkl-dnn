@@ -97,3 +97,26 @@ kind_t get_pointer_type(impl::engine_t *engine, const void *ptr) {
 } // namespace xpu
 } // namespace impl
 } // namespace dnnl
+
+// TODO: benchdnn is the only user of these exports. Allocating USM through the
+// native OpenCL API, as the gtests runtime API tests do, would let both share
+// the helpers and drop the exports.
+extern "C" void DNNL_API *dnnl_impl_xpu_ocl_usm_malloc_device(
+        dnnl_engine_t engine, size_t size) {
+    return dnnl::impl::xpu::ocl::usm::malloc_device(engine, size);
+}
+
+extern "C" void DNNL_API *dnnl_impl_xpu_ocl_usm_malloc_shared(
+        dnnl_engine_t engine, size_t size) {
+    return dnnl::impl::xpu::ocl::usm::malloc_shared(engine, size);
+}
+
+extern "C" void DNNL_API dnnl_impl_xpu_ocl_usm_free(
+        dnnl_engine_t engine, void *ptr) {
+    dnnl::impl::xpu::ocl::usm::free(engine, ptr);
+}
+
+extern "C" dnnl_status_t DNNL_API dnnl_impl_xpu_ocl_usm_memset(
+        dnnl_stream_t stream, void *ptr, int value, size_t size) {
+    return dnnl::impl::xpu::ocl::usm::memset(stream, ptr, value, size);
+}

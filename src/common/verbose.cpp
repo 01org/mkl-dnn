@@ -192,7 +192,8 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
         static std::string user_opt = getenv_string_user("VERBOSE");
         auto update_kind = [&](const std::string &s, int &k) {
             // Legacy: we accept values 0,1,2
-            // 0 and none erase previously set flags, including error
+            // 0 and none erase previously set flags, including error and
+            // severity levels
             if (s == "0" || s == "none") k = verbose_t::none;
             if (s == "1") k |= verbose_t::level1;
             if (s == "2") k |= verbose_t::level2;
@@ -214,6 +215,15 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
             if (s.rfind("debuginfo=", 0) == 0)
                 k |= verbose_t::make_debuginfo(
                         std::strtol(s.c_str() + 10, nullptr, 10));
+            // A severity level enables its own flags and those of all more
+            // severe levels. The flags are combined like named flags, so the
+            // most verbose of multiple levels applies. Unrecognized levels are
+            // ignored. Severity levels never set the debuginfo bits.
+            if (s.rfind("severity=", 0) == 0) {
+                const auto severity = severity_t::from_str(s.substr(9));
+                if (severity != severity_t::undef)
+                    k |= severity_t::to_verbose_flags(severity);
+            }
         };
 
         auto update_filter = [&](const std::string &s) -> int {

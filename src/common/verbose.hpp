@@ -220,6 +220,17 @@ struct verbose_t {
         //
         level1 = error | exec_profile | warn,
         level2 = error | exec_profile | warn | create_profile,
+        // Flags enabled by the `severity=<level>` option. Each level is
+        // cumulative and also enables the flags of all more severe levels.
+        severity_critical = error,
+        severity_error = severity_critical | create_check | exec_check,
+        severity_warning = severity_error | warn,
+        severity_info = severity_warning | create_profile,
+        severity_debug
+        = severity_info | exec_profile | profile_externals | create_dispatch,
+        // `debuginfo` output is developer-facing and is never enabled by a
+        // severity level.
+        severity_trace = severity_debug | create_trace | exec_trace,
 
         all = (uint32_t)-1,
     };
@@ -234,6 +245,72 @@ struct verbose_t {
     static uint64_t next_trace_id() {
         static std::atomic<uint64_t> trace_id_counter {1};
         return trace_id_counter.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+// Standard logging severity levels for verbose mode.
+//
+// `ONEDNN_VERBOSE=severity=<level>` enables every message kind at `<level>`
+// and at all more severe levels, e.g. `severity=warning` is the same as
+// `error,check,warn`. Severity levels are cumulative with the verbose flags:
+// the enabled kinds are the union of the kinds enabled by the level and by
+// the named flags, so a flag can add a more verbose kind on top of a level,
+// for example, `dispatch,severity=info`.
+// Each message kind is also assigned a severity level:
+//   critical: error
+//   error:    create_check, exec_check
+//   warning:  warn
+//   info:     create_profile, and messages without a specific kind, such as
+//             the verbose header
+//   debug:    exec_profile, profile_externals, create_dispatch, debuginfo
+//   trace:    create_trace, exec_trace
+// Severity levels never enable `debuginfo` output, which is developer-facing
+// and requires an explicit `debuginfo=<level>`.
+struct severity_t {
+    // Ordered from the least to the most verbose level.
+    enum kind_t : uint8_t {
+        off = 0,
+        critical,
+        error,
+        warning,
+        info,
+        debug,
+        trace,
+        undef,
+    };
+
+    static const char *to_str(kind_t kind) {
+        switch (kind) {
+            case off: return "off";
+            case critical: return "critical";
+            case error: return "error";
+            case warning: return "warning";
+            case info: return "info";
+            case debug: return "debug";
+            case trace: return "trace";
+            default: return "undef";
+        }
+    }
+
+    static kind_t from_str(const std::string &s) {
+        for (int k = off; k < undef; k++) {
+            const auto kind = static_cast<kind_t>(k);
+            if (s == to_str(kind)) return kind;
+        }
+        return undef;
+    }
+
+    // Returns the verbose flags enabled by a severity level.
+    static uint32_t to_verbose_flags(kind_t kind) {
+        switch (kind) {
+            case critical: return verbose_t::severity_critical;
+            case error: return verbose_t::severity_error;
+            case warning: return verbose_t::severity_warning;
+            case info: return verbose_t::severity_info;
+            case debug: return verbose_t::severity_debug;
+            case trace: return verbose_t::severity_trace;
+            default: return verbose_t::none;
+        }
     }
 };
 

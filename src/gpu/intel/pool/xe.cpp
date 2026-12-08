@@ -149,7 +149,14 @@ static status_t init_conf_common(conf_t &conf, offsets_t &off, const pd_t *pd,
             "%s," VERBOSE_IMPL_HEURISTIC_FAIL, pd->info(engine),
             "ocl ref_kernel is faster");
 
-    conf.dispatch.define_dim("C", 0, c_padded, conf.chunks_per_c_block);
+    // The kernel moves C values with sub-group block loads so a sub-group must
+    // hold a contiguous run of C values. Sub-groups span the fastest workgroup
+    // axis and dispatch_t::generate() enlarges the local work size of any axis
+    // whose global size exceeds UINT_MAX, so put C on the fastest axis to keep
+    // the sub-group aligned (gws_index 0).
+    // DNNL_MAX_NDIMS is above every md nesting level, so C sorts there.
+    conf.dispatch.define_dim_with_nesting_level(
+            "C", DNNL_MAX_NDIMS, c_padded, conf.chunks_per_c_block);
 
     if (conf.num_batches > 1) {
         conf.dispatch.define_dim("MB", 1,

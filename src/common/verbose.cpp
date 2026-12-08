@@ -102,6 +102,15 @@ filter_status_t &filter_status() {
     return filter_status;
 }
 
+// Severity levels provide standard logging levels as an alternative to the
+// verbose flags. The level is tracked from verbose initialization and reported
+// in the verbose header: it holds the most verbose recognized level, `off` when
+// no level is given and `undef` when only unrecognized levels are given.
+static severity_t::kind_t &severity_level() {
+    static severity_t::kind_t severity_level = severity_t::off;
+    return severity_level;
+}
+
 void print_header() noexcept {
     static std::atomic_flag version_printed = ATOMIC_FLAG_INIT;
     if (!version_printed.test_and_set()) {
@@ -175,6 +184,13 @@ void print_header() noexcept {
                     "common,error,filter format is ill-formed and is not "
                     "applied, error: %s\n",
                     filter_status().err_msg.c_str());
+        if (severity_level() == severity_t::undef)
+            verbose_printf(
+                    "common,error,severity level is not recognized and is not "
+                    "applied\n");
+        else if (severity_level() != severity_t::off)
+            verbose_printf("common,info,printing at severity level: %s\n",
+                    severity_t::to_str(severity_level()));
     }
 }
 
@@ -292,6 +308,19 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
             if (tok.rfind("filter=", 0) == 0) {
                 auto filter_str = tok.substr(7);
                 if (!filter_str.empty()) { flags = update_filter(filter_str); }
+            }
+            // update severity level
+            if (tok == "0" || tok == "none") severity_level() = severity_t::off;
+            if (tok.rfind("severity=", 0) == 0) {
+                // The most verbose recognized level is used. Unrecognized
+                // values are reported only if no level is recognized.
+                const auto kind = severity_t::from_str(tok.substr(9));
+                auto &level = severity_level();
+                if (kind == severity_t::undef) {
+                    if (level == severity_t::off) level = severity_t::undef;
+                } else if (level == severity_t::undef || kind > level) {
+                    level = kind;
+                }
             }
             if (pos_en == std::string::npos) break;
         }

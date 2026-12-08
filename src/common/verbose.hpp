@@ -312,6 +312,26 @@ struct severity_t {
             default: return verbose_t::none;
         }
     }
+
+    // Returns the severity level of a message of the given verbose kind.
+    // Messages without a specific kind, such as the verbose header, are
+    // informational.
+    static kind_t from_verbose_kind(uint32_t kind) {
+        switch (kind) {
+            case verbose_t::error: return critical;
+            case verbose_t::create_check:
+            case verbose_t::exec_check: return error;
+            case verbose_t::warn: return warning;
+            case verbose_t::create_profile: return info;
+            case verbose_t::exec_profile:
+            case verbose_t::profile_externals:
+            case verbose_t::create_dispatch:
+            case verbose_t::debuginfo: return debug;
+            case verbose_t::create_trace:
+            case verbose_t::exec_trace: return trace;
+            default: return info;
+        }
+    }
 };
 
 struct component_t {

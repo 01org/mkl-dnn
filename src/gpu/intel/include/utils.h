@@ -28,6 +28,7 @@
 #endif
 
 #ifdef cl_khr_fp16
+#pragma OPENCL EXTENSION cl_khr_fp16 : enable
 #define IF_HALF_SUPPORTED(x) x
 #else
 #define IF_HALF_SUPPORTED(x)

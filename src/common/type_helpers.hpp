@@ -39,6 +39,12 @@ namespace dnnl {
 namespace impl {
 
 // Global zero memory descriptor. Mostly used for queries to return
+//
+// TODO: internal symbols are exported for benchdnn validation only. This one is
+// exported because API gtests construct `memory_desc_wrapper`, whose inline
+// constructor references it. Drop `DNNL_API` once gtests are structured to
+// use only the public API or moved to unit tests linked against the static
+// archive.
 extern memory_desc_t DNNL_API glob_zero_md;
 
 template <typename base_type, typename derived_type>

@@ -37,6 +37,8 @@ namespace matmul {
 
 using dims_mask_t = std::bitset<DNNL_MAX_NDIMS>;
 
+int parse_desc(prb_vdims_t &prb_vdims, const std::string &desc);
+
 struct settings_t : public base_settings_t {
     using base_settings_t::base_settings_t;
 

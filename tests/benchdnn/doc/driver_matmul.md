@@ -96,14 +96,18 @@ where *matmul-knobs* are:
 
 and *matmul-desc* is a problem descriptor. The canonical form is:
 ```
-    d0xd1xd2x..xMxK:d0xd1xd2x..xKxN[:d0xd1xd2x..xMxN][nS]
+    d0xd1xd2x..xMxK:d0xd1xd2x..xKxN[nS]
 ```
 Here `x` is the delimiter for dimensions within a tensor and `:` is the
-delimiter for tensors in the order `src`, `weights`, and `dst`. The `dst` is
-optional, and each of its individual dimensions are computed as
-`max(src_dimension, weights_dimension)` by the driver if not provided by user.
+delimiter for tensors in the order `src` and `weights`.
 `d0`, `d1`, `d2` and so on are dimension values of the corresponding tensor,
 where `m`, `n`, and `k` are inner dimensions for matrix multiplication.
+For problems without broadcast dimensions, the following concise
+representation is equivalent to the above canonical `src:weights` form:
+```
+    d0xd1xd2x..xMxNxK[nS]
+```
+Note: the canonical `src:weights` form is printed in logged reproducers.
 
 ## Examples
 
@@ -118,6 +122,12 @@ using plain `ab` format for all inputs:
 ``` sh
     ./benchdnn --matmul --stag=ab --wtag=ab --dtag=ab \
                         --runtime_dims_masks=3:3 10x30:30x20
+```
+
+Or the same with the more concise `MxNxK` descriptor:
+``` sh
+    ./benchdnn --matmul --stag=ab --wtag=ab --dtag=ab \
+                        --runtime_dims_masks=3:3 10x20x30
 ```
 
 Run reduced precision (int8) matrix multiplication with asymmetric quantization

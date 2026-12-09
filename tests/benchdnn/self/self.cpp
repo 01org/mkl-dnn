@@ -40,6 +40,7 @@ int bench(int argc, char **argv) {
     norm();
     compare();
     timer();
+    matmul();
 
     return bs.tests == bs.passed ? OK : FAIL;
 }

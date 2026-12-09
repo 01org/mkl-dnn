@@ -121,6 +121,37 @@ void check_correctness(const settings_t &s, task_executor_t &task_executor) {
     }
 }
 
+int parse_desc(prb_vdims_t &prb_vdims, const std::string &desc) {
+    parser::parse_prb_vdims(prb_vdims, desc, /* min_inputs = */ 1);
+    if (prb_vdims.n_inputs() != 1) return OK;
+
+    const auto &dims = prb_vdims.vdims[0];
+    if (dims.size() > DNNL_MAX_NDIMS + 1) {
+        BENCHDNN_PRINTF(0,
+                "Invalid matmul dimensions: %s. Expected at most %d "
+                "dimensions.",
+                desc.c_str(), DNNL_MAX_NDIMS + 1);
+        return FAIL;
+    }
+    if (dims.size() < 3) {
+        BENCHDNN_PRINTF(0,
+                "Invalid matmul dimensions: %s. Expected "
+                "[d0x..x]MxNxK or [d0x..x]MxK:[d0x..x]KxN.",
+                desc.c_str());
+        return FAIL;
+    }
+
+    const auto m = dims[dims.size() - 3];
+    const auto n = dims[dims.size() - 2];
+    const auto k = dims.back();
+    dims_t src(dims.begin(), dims.end() - 3);
+    dims_t wei = src;
+    src.insert(src.end(), {m, k});
+    wei.insert(wei.end(), {k, n});
+    prb_vdims = prb_vdims_t({src, wei}, prb_vdims.name);
+    return OK;
+}
+
 int verify_input(const settings_t &s, const settings_t &def) {
     static constexpr int n_inputs = 3;
 
@@ -353,7 +384,7 @@ int bench(int argc, char **argv) {
         if (!parsed_options) {
             catch_unknown_options(argv[0]);
 
-            parse_prb_vdims(s.prb_vdims, argv[0]);
+            SAFE(parse_desc(s.prb_vdims, argv[0]), WARN);
 
             SAFE(verify_input(s, def), WARN);
             SAFE(verify_grouped_input(s), WARN);

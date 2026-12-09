@@ -1,5 +1,4 @@
 # Convolution
---reset --case=op/f32/conv_2d.json
 --reset --mb=4 --op-attrs=0:auto_pad:SAME_UPPER --case=op/f32/conv_2d.json
 --reset --in-shapes=0:2x28x28x32 --op-attrs=0:data_format:NXC --case=op/f32/conv_2d.json
 --reset --in-shapes=0:2x512x28x28+1:1024x128x1x1 --op-attrs=0:groups:4 --case=op/f32/conv_2d.json
@@ -13,14 +12,12 @@
 
 # MatMul
 --reset --in-shapes=0:32x384*ab+1:384x1024*ab --case=op/f32/matmul.json
---reset --case=op/f32/matmul.json
 
 # Eltwise ops
 --reset --op-kind=0:Abs,0:Exp,0:GELU,0:HardSwish,0:Log,0:Mish,0:Round,0:Sigmoid,0:Sqrt,0:Square,0:Tanh --case=op/f32/abs.json
 --reset --case=op/f32/clamp.json
 --reset --op-kind=0:Elu,0:LeakyReLU --case=op/f32/elu.json
 --reset --case=op/f32/elu_bwd.json
---reset --case=op/f32/relu.json
 --reset --op-kind=0:ReLUBackward,0:SigmoidBackward,0:SqrtBackward,0:TanhBackward --case=op/f32/relu_bwd.json
 --reset --op-attrs=0:alpha:2*beta:1 --case=op/f32/hardsigmoid_bwd.json
 
@@ -52,7 +49,6 @@
 --reset --op-attrs=0:auto_pad:VALID*kernel:2x2 --case=op/f32/maxpool_bwd.json
 
 # SoftMax
---reset --case=op/f32/softmax.json
 --reset --case=op/f32/softmax_w_stats.json
 --reset --case=op/f32/softmax_bwd.json
 --reset --case=op/f32/logsoftmax_bwd.json
@@ -65,7 +61,6 @@
 --reset --case=op/f32/reducesum.json
 
 # Conversion
---reset --case=op/f32/reorder.json
 --reset --case=op/f32/typecast.json
 --reset --case=op/f32/static_reshape.json
 --reset --case=op/f32/static_transpose.json

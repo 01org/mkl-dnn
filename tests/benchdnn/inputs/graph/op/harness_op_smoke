@@ -1,0 +1,5 @@
+--reset --case=op/f32/conv_2d.json
+--reset --case=op/f32/matmul.json
+--reset --case=op/f32/relu.json
+--reset --case=op/f32/softmax.json
+--reset --case=op/f32/reorder.json

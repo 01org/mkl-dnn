@@ -849,6 +849,18 @@ int partition_data_displacer_t::gen_quantize_filling(
     auto ref_prim = init_ref_prim_and_fill_data(op, res);
 
     auto &gen_mem = const_cast<dnn_mem_t &>(ref_prim->get_arg(arg));
+    if (dt == "u8" && main_op.kind_ == "MatMul" && (arg & DNNL_ARG_WEIGHTS)) {
+        // The library shifts u8 weights to s8 to optimize s8u8 and u8u8 cases.
+        // Center the data at 128 so shifted values stay small and don't
+        // saturate on non-VNNI ISAs.
+        dnn_mem_t u8_mem(gen_mem.md_, dnnl_u8, gen_mem.strides(),
+                gen_mem.engine(), false);
+        benchdnn_parallel_nd(gen_mem.nelems(), [&](int64_t idx) {
+            u8_mem.set_elem(idx, gen_mem.get_elem(idx) + 128.f);
+        });
+        mem = ::std::move(u8_mem);
+        return OK;
+    }
     mem = ::std::move(gen_mem);
     return OK;
 }

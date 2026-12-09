@@ -34,6 +34,15 @@ namespace cpu {
 
 DEFINE_PD_CREATE(simple_reorder_t::pd_t)
 
+// All kernel kinds share a single implementation name, so the kind prefix is
+// the only way to tell which `is_*` probe rejected a problem. Referencing the
+// enumerator rejects a misspelled kind at compile time.
+#define VDISPATCH_SIMPLE_REORDER(kind, cond, msg, ...) \
+    do { \
+        (void)kernel_kind_t::kind; \
+        VDISPATCH_REORDER(cond, #kind ": " msg, ##__VA_ARGS__); \
+    } while (0)
+
 namespace {
 // Everything past dim 0 is dense when the span of those dimensions equals the
 // number of elements they hold, leaving dim 0 as the only dimension allowed to
@@ -142,45 +151,50 @@ status_t simple_reorder_t::pd_t::init(const engine_t *engine,
 status_t simple_reorder_t::pd_t::is_direct_copy(const engine_t *engine,
         const memory_desc_wrapper &input_d, const memory_desc_wrapper &output_d,
         const primitive_attr_t *attr) {
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(direct_copy,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
     // Only per-tensor (mask 0), default data type and default groups scales,
     // plus an optional sum post-op, are supported; zero points are not. The
     // skip mask implicitly rejects non-default zero points.
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(
-                              skip_mask_t::scales | skip_mask_t::post_ops),
+    VDISPATCH_SIMPLE_REORDER(direct_copy,
+            attr->has_default_values(
+                    skip_mask_t::scales | skip_mask_t::post_ops),
             VERBOSE_UNSUPPORTED_ATTR);
 
     const auto &post_ops = attr->post_ops_;
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(direct_copy,
             IMPLICATION(post_ops.len() != 0,
                     post_ops.len() == 1 && post_ops.entry_[0].is_sum(false)),
             VERBOSE_UNSUPPORTED_POSTOP);
 
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(direct_copy,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(direct_copy,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
         if (!attr->scales_.has_default_values(arg))
-            VDISPATCH_REORDER(
+            VDISPATCH_SIMPLE_REORDER(direct_copy,
                     attr->scales_.get_mask(arg) == 0, VERBOSE_UNSUPPORTED_ATTR);
     }
 
     // `direct_copy` requires identical src/dst layouts for every dimension but
     // the outermost one, which may carry a stride gap (e.g. a padded dim 0).
     // The dim-0-contiguous case is naturally covered as a sub-case.
-    VDISPATCH_REORDER(is_dense_no_dim_0(input_d),
+    VDISPATCH_SIMPLE_REORDER(direct_copy, is_dense_no_dim_0(input_d),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
-    VDISPATCH_REORDER(is_dense_no_dim_0(output_d),
+    VDISPATCH_SIMPLE_REORDER(direct_copy, is_dense_no_dim_0(output_d),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
-    VDISPATCH_REORDER(input_d.similar_to(output_d, true, false, 1),
+    VDISPATCH_SIMPLE_REORDER(direct_copy,
+            input_d.similar_to(output_d, true, false, 1),
             VERBOSE_TENSOR_FORMAT_MISMATCH, "src", "dst");
 
     // Compensation buffers are handled by `plain_to_dense_comp` only.
-    VDISPATCH_REORDER(!output_d.is_additional_buffer(),
+    VDISPATCH_SIMPLE_REORDER(direct_copy, !output_d.is_additional_buffer(),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
 
     return status::success;
@@ -189,30 +203,34 @@ status_t simple_reorder_t::pd_t::is_direct_copy(const engine_t *engine,
 status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
         const memory_desc_wrapper &input_d, const memory_desc_wrapper &output_d,
         const primitive_attr_t *attr) {
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
     // Only per-tensor (mask 0), default data type and default groups scales,
     // plus an optional sum post-op, are supported; zero points are not. The
     // skip mask implicitly rejects non-default zero points.
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(
-                              skip_mask_t::scales | skip_mask_t::post_ops),
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+            attr->has_default_values(
+                    skip_mask_t::scales | skip_mask_t::post_ops),
             VERBOSE_UNSUPPORTED_ATTR);
 
     const auto &post_ops = attr->post_ops_;
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
             IMPLICATION(post_ops.len() != 0,
                     post_ops.len() == 1 && post_ops.entry_[0].is_sum(false)),
             VERBOSE_UNSUPPORTED_POSTOP);
 
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
         if (!attr->scales_.has_default_values(arg))
-            VDISPATCH_REORDER(
+            VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
                     attr->scales_.get_mask(arg) == 0, VERBOSE_UNSUPPORTED_ATTR);
     }
 
@@ -221,14 +239,14 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
     // blocked more than once, e.g. `8a16b2a`). Exactly one side must be plain.
     const bool src_plain = input_d.is_plain();
     const bool dst_plain = output_d.is_plain();
-    VDISPATCH_REORDER(src_plain != dst_plain, VERBOSE_TENSOR_FORMAT_MISMATCH,
-            "src", "dst");
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked, src_plain != dst_plain,
+            VERBOSE_TENSOR_FORMAT_MISMATCH, "src", "dst");
 
     const auto &blocked_d = src_plain ? output_d : input_d;
     const char *blocked_arg = src_plain ? "dst" : "src";
     const auto &blk = blocked_d.blocking_desc();
-    VDISPATCH_REORDER(blk.inner_nblks >= 1, VERBOSE_UNSUPPORTED_TENSOR_LAYOUT,
-            blocked_arg);
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked, blk.inner_nblks >= 1,
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
 
     // Collect the distinct blocked logical dims. One or two are supported;
     // three or more (`d1 == -2`) are not.
@@ -238,7 +256,8 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
         if (d == d0 || d == d1) continue;
         d1 = d1 == -1 ? d : -2;
     }
-    VDISPATCH_REORDER(d1 != -2, VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked, d1 != -2,
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
     if (d1 >= 0 && d0 > d1) nstl::swap(d0, d1);
 
     const int ndims = blocked_d.ndims();
@@ -247,9 +266,9 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
         // `ndims >= 3` guarantees the innermost logical dim is distinct from
         // the blocked one, which the kernel iterates as its contiguous inner
         // loop.
-        VDISPATCH_REORDER(utils::one_of(d0, 0, 1),
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked, utils::one_of(d0, 0, 1),
                 VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
-        VDISPATCH_REORDER(ndims >= 3 && ndims <= 6,
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked, ndims >= 3 && ndims <= 6,
                 VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
     } else {
         // Two blocked dims anchored at dims {0,1} (plain weights, e.g.
@@ -258,14 +277,15 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
         // `ndims >= d1 + 2` guarantees a trailing non-blocked innermost dim.
         const bool ab = d0 == 0 && d1 == 1;
         const bool bc = d0 == 1 && d1 == 2;
-        VDISPATCH_REORDER(
-                ab || bc, VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
-        VDISPATCH_REORDER(ndims >= d1 + 2 && ndims <= (ab ? 5 : 6),
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked, ab || bc,
+                VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+                ndims >= d1 + 2 && ndims <= (ab ? 5 : 6),
                 VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
     }
 
     // Compensation buffers are handled by `plain_to_dense_comp` only.
-    VDISPATCH_REORDER(!output_d.is_additional_buffer(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked, !output_d.is_additional_buffer(),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
 
     return status::success;
@@ -274,39 +294,44 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
 status_t simple_reorder_t::pd_t::is_plain_to_plain(const engine_t *engine,
         const memory_desc_wrapper &input_d, const memory_desc_wrapper &output_d,
         const primitive_attr_t *attr) {
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
-    VDISPATCH_REORDER(!output_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+            !output_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(
-                              skip_mask_t::scales | skip_mask_t::post_ops),
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+            attr->has_default_values(
+                    skip_mask_t::scales | skip_mask_t::post_ops),
             VERBOSE_UNSUPPORTED_ATTR);
 
     const auto &post_ops = attr->post_ops_;
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain,
             IMPLICATION(post_ops.len() != 0,
                     post_ops.len() == 1 && post_ops.entry_[0].is_sum(false)),
             VERBOSE_UNSUPPORTED_POSTOP);
 
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
         if (!attr->scales_.has_default_values(arg))
-            VDISPATCH_REORDER(
+            VDISPATCH_SIMPLE_REORDER(plain_to_plain,
                     attr->scales_.get_mask(arg) == 0, VERBOSE_UNSUPPORTED_ATTR);
     }
 
-    VDISPATCH_REORDER(
-            input_d.is_plain(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
-    VDISPATCH_REORDER(
-            output_d.is_plain(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain, input_d.is_plain(),
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain, output_d.is_plain(),
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
 
     // Compensation buffers are handled by `plain_to_dense_comp` only.
-    VDISPATCH_REORDER(!output_d.is_additional_buffer(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain, !output_d.is_additional_buffer(),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
 
     return status::success;
@@ -318,30 +343,34 @@ status_t simple_reorder_t::pd_t::is_plain_to_plain(const engine_t *engine,
 status_t simple_reorder_t::pd_t::is_blocked_to_blocked(const engine_t *engine,
         const memory_desc_wrapper &input_d, const memory_desc_wrapper &output_d,
         const primitive_attr_t *attr) {
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
     // Only per-tensor (mask 0), default data type and default groups scales,
     // plus an optional sum post-op, are supported; zero points are not. The
     // skip mask implicitly rejects non-default zero points.
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(
-                              skip_mask_t::scales | skip_mask_t::post_ops),
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            attr->has_default_values(
+                    skip_mask_t::scales | skip_mask_t::post_ops),
             VERBOSE_UNSUPPORTED_ATTR);
 
     const auto &post_ops = attr->post_ops_;
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
             IMPLICATION(post_ops.len() != 0,
                     post_ops.len() == 1 && post_ops.entry_[0].is_sum(false)),
             VERBOSE_UNSUPPORTED_POSTOP);
 
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
         if (!attr->scales_.has_default_values(arg))
-            VDISPATCH_REORDER(
+            VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
                     attr->scales_.get_mask(arg) == 0, VERBOSE_UNSUPPORTED_ATTR);
     }
 
@@ -350,29 +379,36 @@ status_t simple_reorder_t::pd_t::is_blocked_to_blocked(const engine_t *engine,
     // size (e.g. nChw8c <-> nChw16c). Both sides must be blocked exactly once,
     // over the same single logical dim, with different block sizes. Equal block
     // sizes would make the layouts identical and are served by `direct_copy`.
-    VDISPATCH_REORDER(!input_d.is_plain() && !output_d.is_plain(),
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            !input_d.is_plain() && !output_d.is_plain(),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
 
     const auto &iblk = input_d.blocking_desc();
     const auto &oblk = output_d.blocking_desc();
-    VDISPATCH_REORDER(iblk.inner_nblks == 1 && oblk.inner_nblks == 1,
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            iblk.inner_nblks == 1 && oblk.inner_nblks == 1,
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
 
     // The channel dim is dim 1 for every blocked activation layout (nCw/nChw/
     // nCdhw). Anchoring on it keeps this kernel scoped to activations.
-    VDISPATCH_REORDER(iblk.inner_idxs[0] == 1 && oblk.inner_idxs[0] == 1,
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            iblk.inner_idxs[0] == 1 && oblk.inner_idxs[0] == 1,
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
-    VDISPATCH_REORDER(iblk.inner_blks[0] != oblk.inner_blks[0],
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            iblk.inner_blks[0] != oblk.inner_blks[0],
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
 
-    VDISPATCH_REORDER(input_d.ndims() == output_d.ndims(),
-            VERBOSE_INCONSISTENT_NDIMS, "src", "dst");
-    VDISPATCH_REORDER(input_d.ndims() >= 3 && input_d.ndims() <= 5,
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            input_d.ndims() == output_d.ndims(), VERBOSE_INCONSISTENT_NDIMS,
+            "src", "dst");
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            input_d.ndims() >= 3 && input_d.ndims() <= 5,
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
 
     // Compensation buffers are handled by `plain_to_dense_comp` only.
-    VDISPATCH_REORDER(!output_d.is_additional_buffer(),
-            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            !output_d.is_additional_buffer(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT,
+            "dst");
 
     return status::success;
 }
@@ -383,7 +419,8 @@ status_t simple_reorder_t::pd_t::is_plain_to_dense_comp(const engine_t *engine,
     using namespace data_type;
     using namespace memory_extra_flags;
 
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
     // This kernel owns the s8 convolution-weights reorders that must fill an
@@ -396,33 +433,37 @@ status_t simple_reorder_t::pd_t::is_plain_to_dense_comp(const engine_t *engine,
     const auto &extra = output_d.extra();
     const bool req_s8s8 = extra.flags & compensation_conv_s8s8;
     const bool req_asymm = extra.flags & compensation_conv_asymmetric_src;
-    VDISPATCH_REORDER(
-            req_s8s8 || req_asymm, VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, req_s8s8 || req_asymm,
+            VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
     const uint64_t supported = compensation_conv_s8s8
             | compensation_conv_asymmetric_src | scale_adjust;
-    VDISPATCH_REORDER(
-            !(extra.flags & ~supported), VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, !(extra.flags & ~supported),
+            VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
     // When both compensations are present they must share the same mask so a
     // single comp index space addresses both buffers.
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
             IMPLICATION(req_s8s8 && req_asymm,
                     extra.compensation_mask == extra.asymm_compensation_mask),
             VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
 
-    VDISPATCH_REORDER(
-            input_d.is_plain(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, input_d.is_plain(),
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
     // The dst may be plain (e.g. `wigo`) or blocked (e.g. `OIhw4i16o4i`); both
     // reduce to the same dense `off_v` addressing. Only the data type is pinned.
-    VDISPATCH_REORDER(output_d.data_type() == s8, VERBOSE_UNSUPPORTED_DT);
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, output_d.data_type() == s8,
+            VERBOSE_UNSUPPORTED_DT);
 
     // Only scales are supported (any mask); no post-ops / zero points.
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(skip_mask_t::scales),
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+            attr->has_default_values(skip_mask_t::scales),
             VERBOSE_UNSUPPORTED_ATTR);
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
     }
 
@@ -440,7 +481,8 @@ status_t simple_reorder_t::pd_t::is_plain_to_dense_comp(const engine_t *engine,
         int nblk = 0;
         for (int i = 0; i < blk.inner_nblks; ++i)
             if (blk.inner_idxs[i] == d) ++nblk;
-        VDISPATCH_REORDER(nblk <= 1, VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
+        VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, nblk <= 1,
+                VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
     }
 
     return status::success;

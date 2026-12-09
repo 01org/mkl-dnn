@@ -51,7 +51,7 @@ struct simple_reorder_t : public primitive_t {
             // helpers and dispatch wiring, once blocked activation layouts are
             // dropped from the library.
             blocked_to_blocked,
-            // Copies a plain layout into a dense (plain or blocked), s8
+            // Copies a plain layout into a dense (plain or blocked), int8
             // convolution-weights layout and fills the appended convolution
             // compensation buffer(s) (s8s8 and/or asymmetric-src zero-point).
             // The data movement is a plain->dense copy; the compensation is

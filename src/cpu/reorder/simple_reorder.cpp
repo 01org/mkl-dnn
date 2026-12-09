@@ -423,7 +423,7 @@ status_t simple_reorder_t::pd_t::is_plain_to_dense_comp(const engine_t *engine,
             !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
-    // This kernel owns the s8 convolution-weights reorders that must fill an
+    // This kernel owns the int8 convolution-weights reorders that must fill an
     // appended compensation buffer: s8s8 and/or asymmetric-src (zero-point).
     // An optional scale adjustment may accompany them; any other extra flag is
     // out of scope.
@@ -450,7 +450,8 @@ status_t simple_reorder_t::pd_t::is_plain_to_dense_comp(const engine_t *engine,
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
     // The dst may be plain (e.g. `wigo`) or blocked (e.g. `OIhw4i16o4i`); both
     // reduce to the same dense `off_v` addressing. Only the data type is pinned.
-    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, output_d.data_type() == s8,
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+            utils::one_of(output_d.data_type(), s8, u8),
             VERBOSE_UNSUPPORTED_DT);
 
     // Only scales are supported (any mask); no post-ops / zero points.
@@ -1280,17 +1281,18 @@ inline void advance_reduction(const plain_to_dense_comp_ctx_t &c, dims_t &pos,
 // irrelevant: `acc` is a sum and each dst element is written exactly once.
 // (When the stride-1 src dim is itself compensated, the cache-blocked sibling
 // kernel below is used instead.)
-template <data_type_t src_dt>
+template <data_type_t src_dt, data_type_t dst_dt>
 void run_plain_to_dense_comp(const plain_to_dense_comp_ctx_t &c,
         const memory_desc_wrapper &src_mdw,
         const memory_desc_wrapper &dst_mdw) {
+    using dst_t = typename prec_traits_t<dst_dt>::type;
     const int ndims = dst_mdw.ndims();
     const dims_t &dims = dst_mdw.dims(); // real (non-padded) dims
     const data_type_t src_dt_rt = src_mdw.data_type();
     parallel(0, [=](const int ithr, const int nthr) {
         dim_t start {0}, end {0};
         balance211(c.comp_work, nthr, ithr, start, end);
-        int8_t *const out8 = reinterpret_cast<int8_t *>(c.output);
+        dst_t *const out8 = reinterpret_cast<dst_t *>(c.output);
         dims_t pos = {0};
         for (dim_t comp_idx = start; comp_idx < end; ++comp_idx) {
             // Decode the masked coordinates (padded) from the comp index.
@@ -1339,10 +1341,10 @@ void run_plain_to_dense_comp(const plain_to_dense_comp_ctx_t &c,
                         : scale_factor(c, ndims, dims, pos);
                 const float v = alpha
                         * load_src_val<src_dt>(c, src_dt_rt, in_comp + in_red);
-                // `dst_dt` is pinned to s8 (see `is_plain_to_dense_comp`), so
+                // `dst_dt` is pinned to int8 (see `is_plain_to_dense_comp`), so
                 // quantize once in-register, store the byte, and accumulate the
                 // same value instead of storing and reloading it from memory.
-                const int8_t q = q10n::saturate_and_round<int8_t>(v);
+                const dst_t q = q10n::saturate_and_round<dst_t>(v);
                 out8[out_comp + out_red] = q;
                 acc += q;
 
@@ -1368,10 +1370,11 @@ void run_plain_to_dense_comp(const plain_to_dense_comp_ctx_t &c,
 // constant without capturing it.
 constexpr dim_t block_columns = 64;
 
-template <data_type_t src_dt>
+template <data_type_t src_dt, data_type_t dst_dt>
 void run_plain_to_dense_comp_tiled(const plain_to_dense_comp_ctx_t &c,
         const memory_desc_wrapper &src_mdw,
         const memory_desc_wrapper &dst_mdw) {
+    using dst_t = typename prec_traits_t<dst_dt>::type;
     const int ndims = dst_mdw.ndims();
     const dims_t &dims = dst_mdw.dims(); // real (non-padded) dims
     const data_type_t src_dt_rt = src_mdw.data_type();
@@ -1396,7 +1399,7 @@ void run_plain_to_dense_comp_tiled(const plain_to_dense_comp_ctx_t &c,
     parallel(0, [=](const int ithr, const int nthr) {
         dim_t start {0}, end {0};
         balance211(work, nthr, ithr, start, end);
-        int8_t *const out8 = reinterpret_cast<int8_t *>(c.output);
+        dst_t *const out8 = reinterpret_cast<dst_t *>(c.output);
         dims_t pos = {0};
         float alpha_tile[block_columns];
         int32_t acc[block_columns];
@@ -1460,7 +1463,7 @@ void run_plain_to_dense_comp_tiled(const plain_to_dense_comp_ctx_t &c,
                     const float v = alpha
                             * load_src_val<src_dt>(
                                     c, src_dt_rt, in_r + c.in_tab[icd][col]);
-                    const int8_t q = q10n::saturate_and_round<int8_t>(v);
+                    const dst_t q = q10n::saturate_and_round<dst_t>(v);
                     out8[out_r + c.out_tab[icd][col]] = q;
                     acc[j] += q;
                 }
@@ -1692,12 +1695,19 @@ status_t simple_reorder_t::execute_plain_to_dense_comp(
     c.inner_comp_dim = inner_comp_dim;
 
     using namespace data_type;
-#define DISPATCH_COMP(dt) \
+#define DISPATCH_COMP_DST(sdt, ddt) \
     do { \
         if (inner_comp_dim >= 0) \
-            run_plain_to_dense_comp_tiled<dt>(c, input_d, output_d); \
+            run_plain_to_dense_comp_tiled<sdt, ddt>(c, input_d, output_d); \
         else \
-            run_plain_to_dense_comp<dt>(c, input_d, output_d); \
+            run_plain_to_dense_comp<sdt, ddt>(c, input_d, output_d); \
+    } while (0)
+#define DISPATCH_COMP(dt) \
+    do { \
+        if (output_d.data_type() == u8) \
+            DISPATCH_COMP_DST(dt, u8); \
+        else \
+            DISPATCH_COMP_DST(dt, s8); \
     } while (0)
     switch (src_dt) {
         case f32: DISPATCH_COMP(f32); break;
@@ -1711,6 +1721,7 @@ status_t simple_reorder_t::execute_plain_to_dense_comp(
         default: DISPATCH_COMP(undef); break;
     }
 #undef DISPATCH_COMP
+#undef DISPATCH_COMP_DST
     return status::success;
 }
 

@@ -318,7 +318,7 @@ void Generator<hw>::gemm(GEMMProblem &problem, GEMMStrategy &strategy, GEMMState
         if (problem.cqGroupM != 32 || problem.cqGroupN != 1) stub("Unexpected MX C scale groups");
         if (strategy.unroll[LoopM] % problem.cqGroupM) stub();
         int n_scales = (strategy.unroll[LoopM] / problem.cqGroupM) * strategy.unroll[LoopN];
-        state.tmpCScales = state.ra.alloc_range(GRF::bytesToGRFs(hw, n_scales * 4));
+        state.tmpCScales = state.ra.alloc_range(std::max(GRF::bytesToGRFs(hw, n_scales * 4), strategy.unroll[LoopM] / problem.cqGroupM));
     }
 
     ngen::Subregister ldbStrided, ldcStrided;

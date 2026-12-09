@@ -98,6 +98,20 @@ status_t reorder_desc_init(reorder_desc_t *reorder_desc,
     VCHECK_REORDER(s_mdw.consistent_with(d_mdw), VERBOSE_INCONSISTENT_MDS,
             "src", "dst");
 
+    // s8s8 compensation offsets the `+128` shift of s8 weights only, while zp
+    // compensation is a weights reduction meaningful for any int8 weights.
+    const auto extra_flags = d_mdw.extra().flags;
+    VCHECK_REORDER(IMPLICATION(extra_flags
+                                   & memory_extra_flags::compensation_conv_s8s8,
+                           d_mdw.data_type() == data_type::s8),
+            VERBOSE_UNSUPPORTED_MD_FLAG, "dst");
+    VCHECK_REORDER(IMPLICATION(extra_flags
+                                   & memory_extra_flags::
+                                           compensation_conv_asymmetric_src,
+                           utils::one_of(d_mdw.data_type(), data_type::s8,
+                                   data_type::u8)),
+            VERBOSE_UNSUPPORTED_MD_FLAG, "dst");
+
     // Zero points are only allowed for integral data types
     const auto &zero_points = attr->zero_points_;
     VCHECK_REORDER(IMPLICATION(!types::is_integral_dt(src_md->data_type),

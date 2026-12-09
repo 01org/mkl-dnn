@@ -30,6 +30,68 @@ namespace dnnl {
 namespace impl {
 namespace primitive_hashing {
 
+static bool unit_strides_equal(
+        const memory_desc_t &lhs, const memory_desc_t &rhs) {
+    if (lhs.format_kind != format_kind::blocked) return true;
+    for (int d = 0; d < lhs.ndims; ++d) {
+        if (lhs.dims[d] == 1 && lhs.padded_dims[d] == 1
+                && lhs.format_desc.blocking.strides[d]
+                        != rhs.format_desc.blocking.strides[d])
+            return false;
+    }
+    return true;
+}
+
+static bool conv_unit_strides_equal(
+        const convolution_desc_t &lhs, const convolution_desc_t &rhs) {
+    return unit_strides_equal(lhs.src_desc, rhs.src_desc)
+            && unit_strides_equal(lhs.diff_src_desc, rhs.diff_src_desc)
+            && unit_strides_equal(lhs.weights_desc, rhs.weights_desc)
+            && unit_strides_equal(lhs.diff_weights_desc, rhs.diff_weights_desc)
+            && unit_strides_equal(lhs.bias_desc, rhs.bias_desc)
+            && unit_strides_equal(lhs.diff_bias_desc, rhs.diff_bias_desc)
+            && unit_strides_equal(lhs.dst_desc, rhs.dst_desc)
+            && unit_strides_equal(lhs.diff_dst_desc, rhs.diff_dst_desc);
+}
+
+static size_t hash_unit_strides(size_t seed, const memory_desc_t &md) {
+    if (md.format_kind != format_kind::blocked) return seed;
+    for (int d = 0; d < md.ndims; ++d) {
+        if (md.dims[d] == 1 && md.padded_dims[d] == 1)
+            seed = hash_combine(seed, md.format_desc.blocking.strides[d]);
+    }
+    return seed;
+}
+
+static bool conv_attr_unit_strides_equal(
+        const primitive_attr_t &lhs, const primitive_attr_t &rhs) {
+    for (int i = 0; i < lhs.post_ops_.len(); ++i) {
+        const auto &lhs_entry = lhs.post_ops_.entry_[i];
+        const auto &rhs_entry = rhs.post_ops_.entry_[i];
+        if (lhs_entry.kind != primitive_kind::binary) continue;
+        if (!unit_strides_equal(lhs_entry.binary.user_src1_desc,
+                    rhs_entry.binary.user_src1_desc))
+            return false;
+        if (lhs_entry.is_binary_with_ternary_op()
+                && !unit_strides_equal(lhs_entry.binary.user_src2_desc,
+                        rhs_entry.binary.user_src2_desc))
+            return false;
+    }
+    return true;
+}
+
+size_t get_conv_attr_unit_strides_hash(const primitive_attr_t &attr) {
+    size_t seed = 0;
+    for (int i = 0; i < attr.post_ops_.len(); ++i) {
+        const auto &entry = attr.post_ops_.entry_[i];
+        if (entry.kind != primitive_kind::binary) continue;
+        seed = hash_unit_strides(seed, entry.binary.user_src1_desc);
+        if (entry.is_binary_with_ternary_op())
+            seed = hash_unit_strides(seed, entry.binary.user_src2_desc);
+    }
+    return seed;
+}
+
 key_t::key_t(const engine_t *engine, const op_desc_t *op_desc,
         const primitive_attr_t *attr, int pd_iterator_offset,
         const std::vector<memory_desc_t> &hint_mds, int skip_idx)
@@ -90,7 +152,10 @@ bool key_t::operator==(const key_t &rhs) const {
             // Use a custom comparison function that ignores alg_kind.
             case primitive_kind::convolution:
                 ret = compare_conv_opdesc(*op_desc_t::to_desc<convolution_desc_t>(op_desc_),
-                *op_desc_t::to_desc<convolution_desc_t>(rhs.op_desc_));
+                *op_desc_t::to_desc<convolution_desc_t>(rhs.op_desc_))
+                && conv_unit_strides_equal(*op_desc_t::to_desc<convolution_desc_t>(op_desc_),
+                *op_desc_t::to_desc<convolution_desc_t>(rhs.op_desc_))
+                && conv_attr_unit_strides_equal(*attr_, *rhs.attr_);
             break;
             CASE(deconvolution)
             CASE(eltwise)
@@ -426,6 +491,16 @@ size_t get_desc_hash(const convolution_desc_t &desc) {
     seed = hash_combine(seed, get_md_hash(desc.diff_bias_desc));
     seed = hash_combine(seed, get_md_hash(desc.dst_desc));
     seed = hash_combine(seed, get_md_hash(desc.diff_dst_desc));
+    if (desc.primitive_kind == primitive_kind::convolution) {
+        seed = hash_unit_strides(seed, desc.src_desc);
+        seed = hash_unit_strides(seed, desc.diff_src_desc);
+        seed = hash_unit_strides(seed, desc.weights_desc);
+        seed = hash_unit_strides(seed, desc.diff_weights_desc);
+        seed = hash_unit_strides(seed, desc.bias_desc);
+        seed = hash_unit_strides(seed, desc.diff_bias_desc);
+        seed = hash_unit_strides(seed, desc.dst_desc);
+        seed = hash_unit_strides(seed, desc.diff_dst_desc);
+    }
     // Strides, dilates, padding
     seed = get_array_hash(seed, desc.strides, DNNL_MAX_NDIMS);
     seed = get_array_hash(seed, desc.dilates, DNNL_MAX_NDIMS);

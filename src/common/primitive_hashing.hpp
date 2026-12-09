@@ -68,6 +68,7 @@ private:
 
 size_t get_md_hash(const memory_desc_t &md);
 size_t get_attr_hash(const primitive_attr_t &attr);
+size_t get_conv_attr_unit_strides_hash(const primitive_attr_t &attr);
 size_t get_desc_hash(const concat_desc_t &desc);
 size_t get_desc_hash(const batch_normalization_desc_t &desc);
 size_t get_desc_hash(const binary_desc_t &desc);
@@ -142,6 +143,9 @@ struct hash<dnnl::impl::primitive_hashing::key_t> {
         seed = hash_combine(seed,
                 hash_combine(0, static_cast<size_t>(key.primitive_kind_)));
         seed = hash_combine(seed, get_attr_hash(*key.attr_));
+        if (key.primitive_kind_ == primitive_kind::convolution)
+            seed = hash_combine(
+                    seed, get_conv_attr_unit_strides_hash(*key.attr_));
         seed = hash_combine(seed, hash_combine(0, key.pd_iterator_offset_));
         seed = hash_combine(seed, hash_combine(0, key.impl_nthr_));
         seed = hash_combine(seed, hash_combine(0, key.skip_idx_));

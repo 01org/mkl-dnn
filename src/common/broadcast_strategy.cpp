@@ -270,12 +270,12 @@ broadcasting_strategy_t get_rhs_arg_broadcasting_strategy(
     } else if (is_per_w_bcast(mask, dst_d)
             && is_enabled(broadcasting_strategy_t::per_w))
         bcast = broadcasting_strategy_t::per_w;
-    else if (is_channel_bcast(mask, dst_d)
-            && is_enabled(broadcasting_strategy_t::per_mb_spatial))
-        bcast = broadcasting_strategy_t::per_mb_spatial;
     else if (is_per_mb_bcast(mask, dst_d)
             && is_enabled(broadcasting_strategy_t::per_mb))
         bcast = broadcasting_strategy_t::per_mb;
+    else if (is_channel_bcast(mask, dst_d)
+            && is_enabled(broadcasting_strategy_t::per_mb_spatial))
+        bcast = broadcasting_strategy_t::per_mb_spatial;
     else if (is_batch_bcast(mask, dst_d, output_dims)
             && is_enabled(broadcasting_strategy_t::batch))
         bcast = broadcasting_strategy_t::batch;

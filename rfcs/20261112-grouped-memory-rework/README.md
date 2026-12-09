@@ -11,7 +11,8 @@ covers only part of this functionality, so this RFC proposes a rework of the des
 
 With this proposal, existing users keep every feature they have today, but will need to update the
 descriptors and, if they use them, the scale and zero-point masks and the shapes of the bias and
-binary post-op tensors of grouped matmul.
+binary post-op tensors of grouped matmul. Per-row and per-element binary post-op tensors can no
+longer be dense and must use a grouped descriptor, however the data layout does not change.
 This is allowed because grouped memory is an experimental feature.
 
 In addition to the proposed API changes, the appendix maps the `_scaled_grouped_mm` recipes onto the updated API.
@@ -43,9 +44,9 @@ What PyTorch offers across its backends:
 | Variants | 2D x 3D (var-M), 2D x 2D (var-K) | same |
 | Layouts (*) | various combinations of row- and column-major for grouped data | `mat_a` row-major, `mat_b` column-major |
 | Offsets | int32 `[G]`, cumulative end offsets on the device | same |
-| Data types for `mat_{a,b}` | bf16, f16, f32 | f8_e4m3, f4_e2m1 |
-| Output data type | same type as the inputs | bf16 |
-| Scales | not supported | FP8 row-wise, MXFP8, MXFP4, NVFP4 (**) |
+| Data types for `mat_{a,b}` | bf16, f16, f32 | f8_e4m3, f8_e5m2 (paired with f8_e4m3), f4_e2m1 |
+| Output data type | same type as the inputs | bf16; also f16, f32 for tensor-wise and blockwise |
+| Scales | not supported | FP8 tensor-wise, row-wise and blockwise, MXFP8, MXFP4, NVFP4 (**) |
 | Bias | not supported | same |
 
 (*) In PyTorch, each grouped operand is one concatenated tensor over all groups, e.g. for var-K
@@ -107,25 +108,28 @@ offsets_dt = s32
 ```
 
 - `*` is a new placeholder constant, `DNNL_VARIABLE_DIM_VAL` (e.g., equal to `INT64_MIN + 1`;
-  see [Open Questions](#open-questions) for the name). It only marks which dim varies and is never
-  replaced by a number. It replaces `variable_dim_idx`.
+  see [Open Questions](#open-questions-and-alternatives-considered) for the name and the
+  alternative considered). It only marks which dim varies and is never replaced by a number.
+  It replaces `variable_dim_idx`.
 - `G = dims[0]` is added explicitly to `dims` and replaces the separate `group_count`.
 - `strides` (in elements) are added explicitly and follow these rules:
   - Strides are host values, available at creation.
-  - `strides[0]` (`G` dim) is `0` (see also [Open Questions](#open-questions)). The distance between
-    groups changes from group to group, so no single number can describe it. The device offsets
-    buffer gives the kernel this information.
+  - `strides[0]` (`G` dim) is `0` (see also
+    [Open Questions](#open-questions-and-alternatives-considered)). The distance between groups
+    changes from group to group, so no single number can describe it. The device offsets buffer
+    gives the kernel this information.
   - One matrix dim has stride 1, so the tensor is row-major or column-major. The other stride is
     at least the size of the dim with stride 1 (`total` if that is the variable dim). A larger
     value is padded leading dim as usual.
     - For example, the var-K src `{G, M, *}`, the `[M, total_K]` example in
       [Required Configurations](#required-configurations), has strides `{0, total_K, 1}` in
       row-major and `{0, 1, M}` in column-major.
-- `total` is the size of the variable dim summed over all groups, i.e. `offsets[G-1]` (see also
-  [Open Questions](#open-questions)). It cannot be derived from the strides, so the descriptor
-  keeps it (it appears in a stride only when the variable dim has stride 1). For example, the var-M
-  row-major src `{G, *, K}` has strides `{0, K, 1}`, and the var-K column-major src `{G, M, *}`
-  has `{0, 1, M}`.
+- `total` is the size of the variable dim summed over all groups, i.e. `offsets[G-1]`, the same
+  value as the variable dim in today's descriptor (see also
+  [Open Questions](#open-questions-and-alternatives-considered)). It cannot be derived from the
+  strides, so the descriptor keeps it (it appears in a stride only when the variable dim has
+  stride 1). For example, the var-M row-major src `{G, *, K}` has strides `{0, K, 1}`, and the
+  var-K column-major src `{G, M, *}` has `{0, 1, M}`.
 - Queries: `get_dims()` returns `DNNL_VARIABLE_DIM_VAL` at the variable dim, and `get_strides()`
   returns the strides. There is no query for `total`, but it equals `get_nnz()` divided by the
   fixed dim.
@@ -150,6 +154,9 @@ static desc grouped(const dims &adims, data_type adata_type, dim total, const di
 
 With the new descriptor, src and weights have 3D view, with `G` as dim 0, so masks should follow these 3D shapes
 (e.g., src is `{G, M_g, K}` in var-M case and wei is `{G, K_g, N}` in var-K case).
+A mask that includes the variable dim (`M_g` or `K_g`) must also include `G`, because the size of
+the variable dim changes from group to group. Otherwise, primitive descriptor creation returns
+`invalid_arguments`.
 
 For today's users, only the var-M src masks change, since the src goes from 2D `[total_M, K]` to
 3D `{G, M_g, K}`. The var-M weights were already 3D, and var-K takes no scales or zero points today.
@@ -187,12 +194,17 @@ becomes 3D (includes `G` dim).
 | Per tensor, e.g. one NVFP4 global scale for all groups | not supported | dense `[1, 1, 1]` |
 | Bias | dense `[G, N]` | dense `[G, 1, N]` |
 
+Dense tensors stay only for values that do not vary along `*` (`[G, 1, 1]`, `[1, 1, 1]`). Only the
+offsets map rows to groups, so per-row and per-element tensors must be grouped, with the `total`
+and offsets of `dst`. A dense `[total_M, N]` buffer has the same layout as a grouped `{G, *, N}`
+one, so only the descriptor changes.
+
 ### Examples
 
 var-M with FP8 row-wise scales, as in `_scaled_grouped_mm` 2D x 3D
 
 ```cpp
-const memory::dim total_M = num_tokens * top_k; // known before routing
+const memory::dim total_M = num_tokens * top_k; // known before routing when no tokens are dropped
 
 auto src_md = memory::desc::grouped({G, DNNL_VARIABLE_DIM_VAL, K}, dt::f8_e4m3, total_M);
 // mat_b [G, K, N], column-major: K contiguous
@@ -233,7 +245,40 @@ auto pd = matmul::primitive_desc(eng, src_md, wei_md, dst_md, attr);
 // Memory objects and execution as above
 ```
 
+### Verbose
+
+What is changing:
+
+- Grouped mds print their strides in place of the variable dim index and group count (`0:4`).
+  For matmul, a grouped dst means var-M, and grouped weights mean var-K.
+- The problem description adds `G` as dim 0 and shows `total` in place of `*`.
+- Masks follow the 3D shapes, with `G` as dim 0.
+- Dense src, weights and dst mds and `hint_max_group_size` stay the same.
+
+Examples:
+
+| What | Today | Proposed |
+|---|---|---|
+| **var-M** src `{4, *, 64}`, `total_M = 32` | `src:f32::sparse:grouped:0:4::f0` | `src:f32::sparse:grouped:0x64x1:f0` |
+| FP8 row-wise scales | `attr-scales:src0:1:f32+wei:5:f32` | `attr-scales:src0:3:f32+wei:5:f32` |
+| Binary post-op, per group | `attr-post-ops:binary_mul:f32:0:any` | `attr-post-ops:binary_mul:f32:1:any` |
+| Binary post-op, per row | `attr-post-ops:binary_mul:f32:1:grouped` | `attr-post-ops:binary_mul:f32:3:grouped` |
+| Problem description | `32x64:4x64x16` | `4x32x64:4x64x16` |
+| **var-K** src `{4, 24, *}`, `total_K = 128` | `src:f32::sparse:grouped:1:4::f0` | `src:f32::sparse:grouped:0x1x24:f0` |
+| Problem description | `24x128:128x40` | `4x24x128:4x128x40` |
+
 ## Open Questions and Alternatives Considered
+
+Alternative considered:
+
+- Keep `total` in `dims` with `variable_dim_idx` instead of the placeholder,
+  e.g. `{G, total_M, K}` with `variable_dim_idx = 1`.
+  It changes today's API less (no new constant, `variable_dim_idx` stays, no separate `total`).
+  However, it was rejected as more confusing:
+  - dims look like a regular dense tensor but do not describe one
+  - scale masks for the same recipe (e.g. per-row for SRC) would differ between var-M and var-K variants.
+
+Open Questions:
 
 - Naming for `DNNL_VARIABLE_DIM_VAL` constant.
 - How should `strides[0]` (the `G` dim) be expressed since no single number fits it?
@@ -242,16 +287,18 @@ auto pd = matmul::primitive_desc(eng, src_md, wei_md, dst_md, attr);
   - No `G` stride at all, so we pass strides only for the two matrix dims
 - Should `total` stay the exact size of the variable dim (`offsets[G-1] == total`) or become a
   capacity, i.e. the size of a preallocated buffer (`offsets[G-1] <= total`)? PyTorch uses a
-  capacity and it only checks `offsets[G-1] <= total` on the device and ignores the elements past it
+  capacity and it only checks `offsets[G-1] <= total` on the device and ignores the elements past
+  it. With a capacity, oneDNN would not read data past `offsets[G-1]` and would not write var-M
+  dst rows past it (as in PyTorch), and `offsets[G-1] > total` would be undefined behavior.
   - Pros:
     - The md depends only on the buffer size, so the same md and primitive work when the real total
       changes.
+    - Almost all implementations already ignore data past `offsets[G-1]`.
   - Cons:
     - The GPU microkernel sizes its grid by `total`, so a large unused tail wastes resources. The
       max group size hint (`DNNL_ARG_HINT_MAX_GROUP_SIZE`, see its
       [RFC](https://github.com/uxlfoundation/oneDNN/tree/rfcs/rfcs/20260331-grouped-matmul-max-variable-dim))
       could partially help with that in some cases.
-    - In var-M, dst rows past `offsets[G-1]` need a defined result (PyTorch leaves them unwritten).
 - Should oneDNN require groups to start at aligned addresses when the variable dim is contiguous?
   - When the variable dim is contiguous, group starts depend on the offsets. For example, in the
     row-major var-K src `[M, total_K]`, group `g` starts at element `offsets[g-1]` of each row,
@@ -280,12 +327,11 @@ auto pd = matmul::primitive_desc(eng, src_md, wei_md, dst_md, attr);
 
 | Recipe | src, weights -> dst | src scales: mask, blocks, type | weights scales: mask, blocks, type | post-op |
 |---|---|---|---|---|
-| Tensor-wise FP8, one value per tensor (*) | f8 -> bf16, f16, f32 | 0, -, f32 | 0, -, f32 | - |
-| Tensor-wise FP8, one value per group (*) | as above | 1, -, f32 | 1, -, f32 | - |
+| Tensor-wise FP8, one value per tensor | f8 -> bf16, f16, f32 | 0, -, f32 | 0, -, f32 | - |
+| Tensor-wise FP8, one value per group | as above | 1, -, f32 | 1, -, f32 | - |
 | FP8 row-wise | f8 -> bf16 | 3, -, f32 | 5, -, f32 | - |
-| Blockwise FP8: `1x128` src, `128x128` weights (*) | f8 -> bf16, f16, f32 | 7, `1x128`, f32 | 7, `128x128`, f32 | - |
-| Blockwise FP8: `1x128` on both (*) | as above | 7, `1x128`, f32 | 7, `128x1`, f32 | - |
-| Blockwise FP8: `128x128` src, `1x128` weights (*) | as above | 7, `128x128`, f32 | 7, `128x1`, f32 | - |
+| Blockwise FP8: `1x128` src, `128x128` weights | f8 -> bf16, f16, f32 | 7, `1x128`, f32 | 7, `128x128`, f32 | - |
+| Blockwise FP8: `1x128` on both | as above | 7, `1x128`, f32 | 7, `128x1`, f32 | - |
 | MXFP8 | f8 -> bf16 | 7, `1x32`, e8m0 | 7, `32x1`, e8m0 | - |
 | MXFP4 | f4 -> bf16 | 7, `1x32`, e8m0 | 7, `32x1`, e8m0 | - |
 | NVFP4, block scales only (*) | f4 -> bf16, f16, f32 | 7, `1x16`, f8_e4m3 | 7, `16x1`, f8_e4m3 | - |

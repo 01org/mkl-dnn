@@ -52,6 +52,15 @@
 --flags=,CH
 --batch=shapes_ci
 
+# FP8 destination requires a unit-stride normalization axis
+--tag=abx
+--dt=f32:f8_e5m2,f32:f8_e4m3,bf16:f8_e5m2,bf16:f8_e4m3,f16:f8_e4m3
+--dir=FWD_I
+--attr-scales=,dst:common:0.5
+--flags=,CH
+--batch=shapes_ci
+--tag=abx,axb
+
 --dt=s8:f32,u8:f32,s8:bf16,u8:bf16
 --dir=FWD_I
 --attr-scales=,src:common:64+dst:common:0.5

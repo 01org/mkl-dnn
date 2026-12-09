@@ -164,7 +164,8 @@ jit_avx512_core_amx_convolution_fwd_t::execute_forward_reduced_lowering(
         const size_t wei_oc_step = (size_t)jcp_ptr->kh * jcp_ptr->kw
                 * jcp_ptr->ic_block_int_np * jcp_ptr->nb_oc_blocking
                 * jcp_ptr->oc_block;
-        const size_t sp_stride = mem_blk_off(dst_d, 0, 0, 0, 0, 1);
+        const dim_t sp_stride = static_cast<dim_t>(jcp_ptr->ngroups)
+                * jcp_ptr->oc_without_padding;
         const dim_t dilate_h = jcp_ptr->dilate_h + 1;
         const dim_t gen_kh = (jcp_ptr->kh - 1) * dilate_h + 1;
         const dim_t oh_work = jcp_ptr->oh_pad;
@@ -241,7 +242,8 @@ jit_avx512_core_amx_convolution_fwd_t::execute_forward_reduced_lowering(
         }
 
         const dim_t oh_work = jcp.oh_pad;
-        const size_t sp_stride = mem_blk_off(dst_d, 0, 0, 0, 0, 1);
+        const dim_t sp_stride
+                = static_cast<dim_t>(jcp.ngroups) * jcp.oc_without_padding;
         const dim_t dilate_h = jcp.dilate_h + 1;
         const dim_t gen_kh = (jcp.kh - 1) * dilate_h + 1;
         const size_t wei_oc_step = (size_t)jcp.kh * jcp.kw * jcp.ic_block_int_np
@@ -539,7 +541,8 @@ status_t jit_avx512_core_amx_convolution_fwd_t::execute_forward(
     const bool zp_pbuff_parallel_block
             = req_zero_point_buffer && !zp_pbuff_outer_compute;
     if (req_zero_point_buffer && zp_pbuff_outer_compute) {
-        const size_t sp_stride = mem_blk_off(dst_d, 0, 0, 0, 0, 1);
+        const dim_t sp_stride = static_cast<dim_t>(jcp_ptr->ngroups)
+                * jcp_ptr->oc_without_padding;
         const dim_t dilate_d = jcp_ptr->dilate_d + 1;
         const dim_t gen_kd = (jcp_ptr->kd - 1) * dilate_d + 1;
         const dim_t dilate_h = jcp_ptr->dilate_h + 1;
@@ -634,7 +637,8 @@ status_t jit_avx512_core_amx_convolution_fwd_t::execute_forward(
         }
 
         const dim_t oh_work = jcp.oh_pad;
-        const size_t sp_stride = mem_blk_off(dst_d, 0, 0, 0, 0, 1);
+        const dim_t sp_stride
+                = static_cast<dim_t>(jcp.ngroups) * jcp.oc_without_padding;
         const dim_t dilate_d = jcp.dilate_d + 1;
         const dim_t dilate_h = jcp.dilate_h + 1;
         const dim_t gen_kh = (jcp.kh - 1) * dilate_h + 1;

@@ -1344,6 +1344,7 @@ inline bool memory_desc_matches_tag(const memory_desc_t &md, format_tag_t tag,
     const auto &blk = md.format_desc.blocking;
     const auto &blk_gold = md_gold.format_desc.blocking;
     for (int d = 0; d < md.ndims; ++d) {
+        if (md.dims[d] == 1 && md.padded_dims[d] == 1) continue;
         dim_t stride = strides[d];
         if (stride == -1) continue;
         if (stride == 0) stride = blk_gold.strides[d];

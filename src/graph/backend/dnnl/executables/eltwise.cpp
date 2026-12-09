@@ -238,7 +238,7 @@ binary_executable_t::desc_t binary_executable_t::create_desc(
     const auto &dims = tmp_dst.get_dims();
     const auto &dtype = tmp_dst.get_data_type();
     dnnl_memory_desc_t dst_c;
-    dnnl_memory_desc_create_with_string_tag(&dst_c,
+    dnnl_impl_memory_desc_create_with_string_tag(&dst_c,
             static_cast<int>(dims.size()), dims.data(),
             static_cast<dnnl_data_type_t>(dtype), format_tag.data());
     dnnl::memory::desc dst;

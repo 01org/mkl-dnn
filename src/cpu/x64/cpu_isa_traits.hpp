@@ -102,6 +102,13 @@ enum cpu_isa_bit_t : unsigned {
     avx10_2_bit = (2 << avx10_version_bit_start) | avx10_bit | vex_vnni_2_bit,
 };
 
+// TODO: internal symbols are exported for benchdnn validation only. This one,
+// `get_max_cpu_isa_mask()`, `amx::is_available()`, and `ace::is_available()`
+// are exported because API gtests call `dnnl::mayiuse()` from
+// `tests/test_isa_common.hpp`, which wraps the inline `mayiuse()` below that
+// references them. Drop `DNNL_API` once gtests are structured to use only the
+// public API (e.g., `is_superset(get_effective_cpu_isa(), isa)`) or moved to
+// unit tests linked against the static archive.
 dnnl_cpu_isa_hints_t DNNL_API get_cpu_isa_hints(bool soft = false);
 status_t set_cpu_isa_hints(dnnl_cpu_isa_hints_t isa_hints);
 
@@ -185,6 +192,7 @@ enum class cpu_isa_cmp_t {
 const char *get_isa_info();
 
 cpu_isa_t get_max_cpu_isa();
+// TODO: see the `get_cpu_isa_hints()` note on why this is exported.
 cpu_isa_t DNNL_API get_max_cpu_isa_mask(bool soft = false);
 status_t set_max_cpu_isa(dnnl_cpu_isa_t isa);
 dnnl_cpu_isa_t get_effective_cpu_isa();
@@ -397,6 +405,7 @@ int get_target_palette();
 int get_max_tiles(int palette);
 int get_max_column_bytes(int palette);
 int get_max_rows(int palette);
+// TODO: see the `get_cpu_isa_hints()` note on why this is exported.
 bool DNNL_API is_available();
 
 // Helper function to get the maximum safe palette size for bounds checking
@@ -413,6 +422,8 @@ namespace ace {
 // ACE adds the SCALEDATA (Block Scale Register) XSAVE state component on top
 // of the AMX TILECFG/TILEDATA components. ACE instructions require
 // XCR0[20,18:17] == 0b111, so AMX state alone is not sufficient.
+//
+// TODO: see the `get_cpu_isa_hints()` note on why this is exported.
 bool DNNL_API is_available();
 
 } // namespace ace

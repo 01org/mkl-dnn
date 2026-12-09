@@ -29,6 +29,10 @@ namespace cpu {
 bool pack_sgemm_supported();
 bool pack_gemm_bf16bf16f32_supported();
 
+// TODO: internal symbols are exported for benchdnn validation only. The
+// `DNNL_API` functions below are exported because API gtests call them from
+// `tests/gtests/test_gemm_common.hpp`. Drop `DNNL_API` once packed gemm gtests
+// are moved to unit tests linked against the static archive.
 dnnl_status_t DNNL_API sgemm_pack_get_size(const char *identifier,
         const char *transa, const char *transb, const dim_t *M, const dim_t *N,
         const dim_t *K, const dim_t *lda, const dim_t *ldb, size_t *size,

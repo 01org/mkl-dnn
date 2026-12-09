@@ -83,7 +83,7 @@ struct indices_t {
     size_t value_;
 };
 
-extern "C" dnnl_status_t dnnl_memory_desc_create_with_string_tag(
+extern "C" dnnl_status_t dnnl_impl_memory_desc_create_with_string_tag(
         dnnl_memory_desc_t *, int, const dnnl_dims_t, dnnl_data_type_t,
         const char *);
 

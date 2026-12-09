@@ -141,6 +141,10 @@ dnnl_status_t dnnl_gemm_s8s8s32(char transa, char transb, char offsetc, dim_t M,
 #endif
 }
 
+// TODO: internal symbols are exported for benchdnn validation only. This one
+// isn't declared in public headers and is exported because API gtests declare
+// and call it from `tests/gtests/test_gemm_common.hpp`. Drop `DNNL_API` once
+// bf16 gemm gtests are moved to unit tests linked against the static archive.
 extern "C" dnnl_status_t DNNL_API dnnl_gemm_bf16bf16f32(char transa,
         char transb, dim_t M, dim_t N, dim_t K, float alpha,
         const bfloat16_t *A, dim_t lda, const bfloat16_t *B, dim_t ldb,
@@ -205,6 +209,9 @@ dnnl_status_t dnnl_threadpool_interop_gemm_s8s8s32(char transa, char transb,
     return status;
 }
 
+// TODO: internal symbols are exported for benchdnn validation only. This one
+// isn't declared in public headers and has no users in the repository. Drop
+// `DNNL_API` unless an external user justifies the export.
 extern "C" dnnl_status_t DNNL_API dnnl_threadpool_interop_gemm_bf16bf16f32(
         char transa, char transb, dim_t M, dim_t N, dim_t K, float alpha,
         const bfloat16_t *A, dim_t lda, const bfloat16_t *B, dim_t ldb,

@@ -20,10 +20,11 @@
 #include "oneapi/dnnl/dnnl.h"
 
 // Undocumented API for testing.
-dnnl_status_t DNNL_API dnnl_test_get_primitive_cache_size(int *size);
-int DNNL_API dnnl_test_is_primitive_in_cache(const_dnnl_primitive_t p_iface);
-int DNNL_API dnnl_test_is_pd_in_cache(const_dnnl_primitive_desc_t pd_iface);
-size_t DNNL_API dnnl_test_set_primitive_cache_capacity_without_clearing(
+int DNNL_API dnnl_impl_primitive_cache_is_primitive_in_cache(
+        const_dnnl_primitive_t p_iface);
+int DNNL_API dnnl_impl_primitive_cache_is_pd_in_cache(
+        const_dnnl_primitive_desc_t pd_iface);
+size_t DNNL_API dnnl_impl_primitive_cache_set_capacity_without_clearing(
         size_t capacity);
 
 #endif

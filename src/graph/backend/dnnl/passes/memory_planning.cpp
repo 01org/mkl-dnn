@@ -122,7 +122,7 @@ std::vector<op_inplace_pair_t> get_op_inplace_pairs(op_t &op) {
                 auto format_tag = md2fmt_tag_str(post_sum_input_desc.get());
                 const auto &dims = post_sum_input_desc.get_dims();
                 dnnl_memory_desc_t temp_md;
-                dnnl_memory_desc_create_with_string_tag(&temp_md,
+                dnnl_impl_memory_desc_create_with_string_tag(&temp_md,
                         static_cast<int>(dims.size()), dims.data(),
                         static_cast<dnnl_data_type_t>(output_lt.data_type),
                         format_tag.data());

@@ -1175,7 +1175,7 @@ status_t dnnl_memory_desc_create_with_blob(
 }
 
 // This is an internal API that is used only for testing in benchdnn.
-extern "C" status_t DNNL_API dnnl_memory_desc_create_with_string_tag(
+extern "C" status_t DNNL_API dnnl_impl_memory_desc_create_with_string_tag(
         memory_desc_t **memory_desc, int ndims, const dims_t dims,
         data_type_t data_type, const char *tag) {
     if (any_null(memory_desc)) return invalid_arguments;
@@ -1187,7 +1187,7 @@ extern "C" status_t DNNL_API dnnl_memory_desc_create_with_string_tag(
     return success;
 }
 
-extern "C" status_t DNNL_API dnnl_memory_desc_set_data_type(
+extern "C" status_t DNNL_API dnnl_impl_memory_desc_set_data_type(
         memory_desc_t *memory_desc, data_type_t data_type) {
     if (any_null(memory_desc)) return invalid_arguments;
     memory_desc->data_type = data_type;

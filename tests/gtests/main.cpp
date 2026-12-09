@@ -19,6 +19,8 @@
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <string>
 
 #include "dnnl_test_common.hpp"
@@ -104,8 +106,15 @@ int main(int argc, char *argv[]) {
 }
 
 inline dnnl::engine::kind to_engine_kind(const std::string &str) {
-    if (str.empty() || str == "cpu") return dnnl::engine::kind::cpu;
+    if (str.empty()) {
+#if DNNL_CPU_RUNTIME == DNNL_RUNTIME_NONE
+        return dnnl::engine::kind::gpu;
+#else
+        return dnnl::engine::kind::cpu;
+#endif
+    }
 
+    if (str == "cpu") return dnnl::engine::kind::cpu;
     if (str == "gpu") return dnnl::engine::kind::gpu;
 
     reject_cmd_option("--engine=" + str);
@@ -116,20 +125,26 @@ inline dnnl::engine::kind to_engine_kind(const std::string &str) {
 #ifdef DNNL_TEST_WITH_ENGINE_PARAM
 static dnnl::engine::kind test_engine_kind;
 static std::unique_ptr<dnnl::engine> test_engine;
+static std::mutex test_engine_mutex;
 
 dnnl::engine::kind get_test_engine_kind() {
     return test_engine_kind;
 }
 
+// Engine creation may initialize library settings read only once, e.g., the
+// verbose mode on aarch64. Creating the engine on first use keeps such
+// settings intact for tests that don't use the engine but set them.
 dnnl::engine get_test_engine() {
+    std::lock_guard<std::mutex> lock(test_engine_mutex);
+    if (!test_engine)
+        test_engine.reset(new dnnl::engine(get_test_engine_kind(), 0));
     return *test_engine;
 }
 
-void dnnl_environment_t::SetUp() {
-    test_engine.reset(new dnnl::engine(get_test_engine_kind(), 0));
-}
+void dnnl_environment_t::SetUp() {}
 
 void dnnl_environment_t::TearDown() {
+    std::lock_guard<std::mutex> lock(test_engine_mutex);
     test_engine.reset();
 }
 #else

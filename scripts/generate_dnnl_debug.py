@@ -275,17 +275,15 @@ if (v == dnnl::impl::alg_kind::softmax_accurate_inf_as_zero)
     return f"{signature} {{\n{body}\n}}\n"
 
 
-def str_to_func_decl(enum, is_header=False, is_dnnl=True):
-    attr = "DNNL_API " if is_header and is_dnnl else ""
-    prefix = "dnnl_" if is_dnnl else ""
+def str_to_func_decl(enum):
     abbrev = enum_abbrev(enum)
-    return f"{enum} {attr}{prefix}str2{abbrev}(const char *str)"
+    return f"{enum} str2{abbrev}(const char *str)"
 
 
-def str_to_func(enum, values, is_dnnl=True):
+def str_to_func(enum, values):
     abbrev = enum_abbrev(enum)
     func_blocks = []
-    signature = str_to_func_decl(enum, is_dnnl=is_dnnl)
+    signature = str_to_func_decl(enum)
     func_blocks.append("""
 #define CASE(_case) do { \\
     if (!strcmp(STRINGIFY(_case), str) \\
@@ -362,10 +360,8 @@ def generate(ifile, banners):
             "dnnl_data_type_t",
             "dnnl_sparse_encoding_t",
         ]:
-            h_benchdnn_body += (
-                str_to_func_decl(enum, is_header=True, is_dnnl=False) + ";\n"
-            )
-            s_benchdnn_body += str_to_func(enum, values, is_dnnl=False) + "\n"
+            h_benchdnn_body += str_to_func_decl(enum) + ";\n"
+            s_benchdnn_body += str_to_func(enum, values) + "\n"
 
     bodies = [
         header(h_body),

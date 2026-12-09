@@ -43,8 +43,9 @@
 #endif
 
 // Using hidden attr API for testing RNN
-dnnl_status_t dnnl_primitive_attr_set_rnn_tparams(dnnl_primitive_attr_t attr,
-        bool mode, dnnl_dim_t ngates, const float *scales, float cscale);
+dnnl_status_t dnnl_impl_primitive_attr_set_rnn_tparams(
+        dnnl_primitive_attr_t attr, bool mode, dnnl_dim_t ngates,
+        const float *scales, float cscale);
 
 namespace {
 
@@ -100,7 +101,7 @@ dnnl_primitive_attr_t create_dnnl_rnn_attr(const prb_t *prb) {
     DNN_SAFE_V(dnnl_primitive_attr_create(&dnnl_attr));
 
     if (prb->skip_nonlinear)
-        DNN_SAFE_V(dnnl_primitive_attr_set_rnn_tparams(dnnl_attr, true,
+        DNN_SAFE_V(dnnl_impl_primitive_attr_set_rnn_tparams(dnnl_attr, true,
                 prb->n_gates(), prb->linear_scales, prb->linear_cscale));
 
     DNN_SAFE_V(dnnl_primitive_attr_set_rnn_weights_qparams(dnnl_attr,

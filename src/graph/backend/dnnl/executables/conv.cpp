@@ -40,7 +40,7 @@ void conv_fwd_executable_t::execute(const stream &stream,
                 const auto &dims = to_desc.get_dims();
                 const auto &dtype = psrc_mem.get_desc().get_data_type();
                 dnnl_memory_desc_t new_to_desc_c;
-                dnnl_memory_desc_create_with_string_tag(&new_to_desc_c,
+                dnnl_impl_memory_desc_create_with_string_tag(&new_to_desc_c,
                         static_cast<int>(dims.size()), dims.data(),
                         static_cast<dnnl_data_type_t>(dtype),
                         format_tag.data());
@@ -84,7 +84,7 @@ std::optional<::sycl::event> conv_fwd_executable_t::execute_sycl(
                 const auto &dims = to_desc.get_dims();
                 const auto &dtype = psrc_mem.get_desc().get_data_type();
                 dnnl_memory_desc_t new_to_desc_c;
-                dnnl_memory_desc_create_with_string_tag(&new_to_desc_c,
+                dnnl_impl_memory_desc_create_with_string_tag(&new_to_desc_c,
                         static_cast<int>(dims.size()), dims.data(),
                         static_cast<dnnl_data_type_t>(dtype),
                         format_tag.data());
@@ -139,7 +139,7 @@ ocl_event_t conv_fwd_executable_t::execute_ocl(const stream &stream,
                 const auto &dims = to_desc.get_dims();
                 const auto &dtype = psrc_mem.get_desc().get_data_type();
                 dnnl_memory_desc_t new_to_desc_c;
-                dnnl_memory_desc_create_with_string_tag(&new_to_desc_c,
+                dnnl_impl_memory_desc_create_with_string_tag(&new_to_desc_c,
                         static_cast<int>(dims.size()), dims.data(),
                         static_cast<dnnl_data_type_t>(dtype),
                         format_tag.data());

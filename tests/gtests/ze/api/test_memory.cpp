@@ -14,8 +14,6 @@
 * limitations under the License.
 *******************************************************************************/
 
-#include "src/xpu/ze/usm_utils.hpp"
-
 #include "dnnl_test_common.hpp"
 #include "gtest/gtest.h"
 
@@ -24,11 +22,40 @@
 #include <cstdint>
 #include <vector>
 
-using namespace dnnl::impl::xpu;
-
 namespace dnnl {
 
 namespace {
+void *usm_malloc_device(const engine &eng, size_t size) {
+    ze_device_mem_alloc_desc_t device_desc = {};
+    device_desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
+
+    void *ptr = nullptr;
+    TEST_ZE_CHECK(zeMemAllocDevice(ze_interop::get_context(eng), &device_desc,
+            size, 0, ze_interop::get_device(eng), &ptr));
+    return ptr;
+}
+
+void *usm_malloc_shared(const engine &eng, size_t size) {
+    ze_device_mem_alloc_desc_t device_desc = {};
+    device_desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
+    ze_host_mem_alloc_desc_t host_desc = {};
+    host_desc.stype = ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC;
+
+    void *ptr = nullptr;
+    TEST_ZE_CHECK(zeMemAllocShared(ze_interop::get_context(eng), &device_desc,
+            &host_desc, size, 0, ze_interop::get_device(eng), &ptr));
+    return ptr;
+}
+
+void usm_free(const engine &eng, void *ptr) {
+    TEST_ZE_CHECK(zeMemFree(ze_interop::get_context(eng), ptr));
+}
+
+void usm_memcpy(const stream &strm, void *dst, const void *src, size_t size) {
+    TEST_ZE_CHECK(zeCommandListAppendMemoryCopy(
+            ze_interop::get_list(strm), dst, src, size, nullptr, 0, nullptr));
+}
+
 void fill_data(void *usm_ptr, memory::dim n, const engine &eng) {
     ze_memory_allocation_properties_t memory_allocation_properties = {};
     memory_allocation_properties.stype
@@ -47,22 +74,22 @@ void fill_data(void *usm_ptr, memory::dim n, const engine &eng) {
             host_ptr[i] = float(i);
 
         auto s = stream(eng);
-        ze::memcpy(s.get(), usm_ptr, host_ptr.data(), n * sizeof(float));
+        usm_memcpy(s, usm_ptr, host_ptr.data(), n * sizeof(float));
         s.wait();
     }
 }
 
 using usm_unique_ptr_t = std::unique_ptr<void, std::function<void(void *)>>;
 usm_unique_ptr_t allocate_usm(size_t size, const engine &eng) {
-    return usm_unique_ptr_t(ze::malloc_shared(eng.get(), size),
-            [&](void *ptr) { ze::free(eng.get(), ptr); });
+    return usm_unique_ptr_t(usm_malloc_shared(eng, size),
+            [&](void *ptr) { usm_free(eng, ptr); });
 }
 
 } // namespace
 
 class ze_memory_test_t : public ::testing::Test {};
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, Constructor) {
+TEST(ze_memory_test_t, Constructor) {
     SKIP_IF(engine::get_count(engine::kind::gpu) == 0, "Engine not found.");
 
     engine eng(engine::kind::gpu, 0);
@@ -86,7 +113,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, Constructor) {
     }
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, ConstructorNone) {
+TEST(ze_memory_test_t, ConstructorNone) {
     SKIP_IF(engine::get_count(engine::kind::gpu) == 0, "Engine not found.");
 
     engine eng(engine::kind::gpu, 0);
@@ -97,7 +124,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, ConstructorNone) {
     ASSERT_EQ(nullptr, mem.get_data_handle());
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, ConstructorAllocate) {
+TEST(ze_memory_test_t, ConstructorAllocate) {
     SKIP_IF(engine::get_count(engine::kind::gpu) == 0, "Engine not found.");
 
     engine eng(engine::kind::gpu, 0);
@@ -118,7 +145,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, ConstructorAllocate) {
     mem.unmap_data(mapped_ptr);
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, DefaultConstructor) {
+TEST(ze_memory_test_t, DefaultConstructor) {
     SKIP_IF(engine::get_count(engine::kind::gpu) == 0, "Engine not found.");
 
     engine eng(engine::kind::gpu, 0);
@@ -139,7 +166,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, DefaultConstructor) {
     mem.unmap_data(mapped_ptr);
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, HostScalarConstructor) {
+TEST(ze_memory_test_t, HostScalarConstructor) {
     SKIP_IF(engine::get_count(engine::kind::gpu) == 0, "Engine not found.");
 
     engine eng(engine::kind::gpu, 0);
@@ -159,7 +186,7 @@ void test_usm_map_unmap(
     memory::dim n = 100;
     memory::desc mem_d({n}, memory::data_type::f32, memory::format_tag::x);
 
-    auto *ptr = alloc_func(eng.get(), mem_d.get_size());
+    auto *ptr = alloc_func(eng, mem_d.get_size());
     ASSERT_NE(ptr, nullptr);
 
     auto mem = ze_interop::make_memory(mem_d, eng, ptr);
@@ -179,7 +206,7 @@ void test_usm_map_unmap(
         }
         mem.unmap_data(mapped_ptr);
     }
-    free_func(eng.get(), ptr);
+    free_func(eng, ptr);
 }
 
 /// This test checks if passing system allocated memory(e.g. using malloc)
@@ -220,15 +247,15 @@ TEST(ze_memory_usm_test, ErrorMakeMemoryUsingSystemMemory) {
     if (ze_ctx) { zeContextDestroy(ze_ctx); }
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, DeviceMapUnmap) {
-    test_usm_map_unmap(ze::malloc_device, ze::free);
+TEST(ze_memory_test_t, DeviceMapUnmap) {
+    test_usm_map_unmap(usm_malloc_device, usm_free);
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, SharedMapUnmap) {
-    test_usm_map_unmap(ze::malloc_shared, ze::free);
+TEST(ze_memory_test_t, SharedMapUnmap) {
+    test_usm_map_unmap(usm_malloc_shared, usm_free);
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, TestSparseMemoryCreation) {
+TEST(ze_memory_test_t, TestSparseMemoryCreation) {
     engine eng(engine::kind::gpu, 0);
     const int nnz = 12;
     memory::desc md;
@@ -264,7 +291,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, TestSparseMemoryCreation) {
     ASSERT_EQ(mem.get_data_handle(2), nullptr);
 }
 
-HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, TestSparseMemoryMapUnmap) {
+TEST(ze_memory_test_t, TestSparseMemoryMapUnmap) {
     engine eng(engine::kind::gpu, 0);
 
     const int nnz = 2;
@@ -290,11 +317,9 @@ HANDLE_EXCEPTIONS_FOR_TEST(ze_memory_test_t, TestSparseMemoryMapUnmap) {
     ASSERT_NE(ze_col_indices, nullptr);
 
     auto s = stream(eng);
-    ze::memcpy(s.get(), ze_values.get(), coo_values.data(), md.get_size(0));
-    ze::memcpy(
-            s.get(), ze_row_indices.get(), row_indices.data(), md.get_size(1));
-    ze::memcpy(
-            s.get(), ze_col_indices.get(), col_indices.data(), md.get_size(2));
+    usm_memcpy(s, ze_values.get(), coo_values.data(), md.get_size(0));
+    usm_memcpy(s, ze_row_indices.get(), row_indices.data(), md.get_size(1));
+    usm_memcpy(s, ze_col_indices.get(), col_indices.data(), md.get_size(2));
     s.wait();
 
     memory coo_mem;

@@ -444,7 +444,7 @@ int &get_threadlocal_max_concurrency() {
     return max_concurrency;
 }
 
-int DNNL_API get_max_concurrency() {
+int get_max_concurrency() {
     return get_threadlocal_max_concurrency();
 }
 

@@ -150,27 +150,20 @@ dnnl::impl::status_t dnnl_set_primitive_cache_capacity(int capacity) {
 using namespace dnnl;
 using namespace dnnl::impl;
 
-status_t dnnl_test_get_primitive_cache_size(int *size) {
-    if (size == nullptr) return impl::status::invalid_arguments;
-    *size = 0;
-#ifndef DNNL_DISABLE_PRIMITIVE_CACHE
-    *size = global_primitive_cache().get_size();
-#endif
-    return impl::status::success;
-}
-
-int dnnl_test_is_pd_in_cache(const primitive_desc_iface_t *pd_iface) {
+int dnnl_impl_primitive_cache_is_pd_in_cache(
+        const primitive_desc_iface_t *pd_iface) {
     const auto *pd = pd_iface->impl().get();
     const auto *engine = pd_iface->engine();
     primitive_hashing::key_t key(pd, engine);
     return int(bool(global_primitive_cache().get_pd(key)));
 }
 
-int dnnl_test_is_primitive_in_cache(const primitive_iface_t *p_iface) {
-    return dnnl_test_is_pd_in_cache(p_iface->pd());
+int dnnl_impl_primitive_cache_is_primitive_in_cache(
+        const primitive_iface_t *p_iface) {
+    return dnnl_impl_primitive_cache_is_pd_in_cache(p_iface->pd());
 }
 
-size_t dnnl_test_set_primitive_cache_capacity_without_clearing(
+size_t dnnl_impl_primitive_cache_set_capacity_without_clearing(
         size_t capacity) {
 #ifndef DNNL_DISABLE_PRIMITIVE_CACHE
     return set_primitive_cache_capacity_without_clearing(capacity);

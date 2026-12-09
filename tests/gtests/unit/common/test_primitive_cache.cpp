@@ -61,7 +61,7 @@ TEST(primitive_cache_test, TestDefaultCapacity) {
 #ifndef DNNL_DISABLE_PRIMITIVE_CACHE
 
 TEST(primitive_cache_test, TestInitState) {
-    ASSERT_EQ(get_primitive_cache_size(), 0);
+    ASSERT_EQ(impl::primitive_cache().get_size(), 0);
 }
 
 TEST(primitive_cache_test, TestSetCapacity) {
@@ -72,17 +72,17 @@ TEST(primitive_cache_test, TestSetCapacity) {
 TEST(primitive_cache_test, TestClearCache) {
     set_primitive_cache_capacity(8);
     fill_primitive_cache(8);
-    ASSERT_EQ(get_primitive_cache_size(), 8);
+    ASSERT_EQ(impl::primitive_cache().get_size(), 8);
 
     set_primitive_cache_capacity(0);
-    ASSERT_EQ(get_primitive_cache_size(), 0);
+    ASSERT_EQ(impl::primitive_cache().get_size(), 0);
 }
 
 TEST(primitive_cache_test, TestEviction) {
     set_primitive_cache_capacity(0);
     set_primitive_cache_capacity(22);
     fill_primitive_cache(30);
-    ASSERT_EQ(get_primitive_cache_size(), 22);
+    ASSERT_EQ(impl::primitive_cache().get_size(), 22);
 }
 
 TEST(primitive_cache_test, TestSizeLessCapacity) {
@@ -90,7 +90,7 @@ TEST(primitive_cache_test, TestSizeLessCapacity) {
     set_primitive_cache_capacity(15);
     fill_primitive_cache(12);
     set_primitive_cache_capacity(13);
-    ASSERT_EQ(get_primitive_cache_size(), 12);
+    ASSERT_EQ(impl::primitive_cache().get_size(), 12);
 }
 
 TEST(primitive_cache_test, TestSizeGreaterCapacity) {
@@ -98,7 +98,7 @@ TEST(primitive_cache_test, TestSizeGreaterCapacity) {
     set_primitive_cache_capacity(15);
     fill_primitive_cache(12);
     set_primitive_cache_capacity(10);
-    ASSERT_EQ(get_primitive_cache_size(), 10);
+    ASSERT_EQ(impl::primitive_cache().get_size(), 10);
 }
 
 TEST(primitive_cache_test, TestCacheHit) {
@@ -121,11 +121,11 @@ TEST(primitive_cache_test, TestCacheHit) {
 #if DNNL_CPU_RUNTIME != DNNL_RUNTIME_SYCL
     if (get_test_engine_kind() == engine::kind::cpu) {
         // Regular CPU engines are always considered equal.
-        ASSERT_EQ(get_primitive_cache_size(), 1);
+        ASSERT_EQ(impl::primitive_cache().get_size(), 1);
         return;
     }
 #endif
-    ASSERT_EQ(get_primitive_cache_size(), 2);
+    ASSERT_EQ(impl::primitive_cache().get_size(), 2);
 }
 #endif
 

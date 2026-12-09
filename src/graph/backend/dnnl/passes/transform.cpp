@@ -2682,7 +2682,7 @@ status_t binary_broadcast_swap(std::shared_ptr<subgraph_t> &sg) {
     return status::success;
 }
 
-extern "C" dnnl_status_t dnnl_memory_desc_create_with_string_tag(
+extern "C" dnnl_status_t dnnl_impl_memory_desc_create_with_string_tag(
         dnnl_memory_desc_t *, int, const dnnl_dims_t, dnnl_data_type_t,
         const char *);
 
@@ -2748,7 +2748,7 @@ status_t fuse_adjacent_reorders(std::shared_ptr<subgraph_t> &sg) {
             const auto &dims = fused_out_md.get_dims();
             const auto &dtype = fused_out_md.get_data_type();
             dnnl_memory_desc_t temp_md;
-            dnnl_memory_desc_create_with_string_tag(&temp_md,
+            dnnl_impl_memory_desc_create_with_string_tag(&temp_md,
                     static_cast<int>(dims.size()), dims.data(),
                     static_cast<dnnl_data_type_t>(dtype), format_tag.data());
             if (!dnnl_memory_desc_equal(fused_out_md.get(), temp_md)) {

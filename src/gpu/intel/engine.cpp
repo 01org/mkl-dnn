@@ -119,20 +119,3 @@ status_t engine_t::serialize_device(serialization_stream_t &sstream) const {
 } // namespace gpu
 } // namespace impl
 } // namespace dnnl
-
-bool dnnl_impl_gpu_intel_mayiuse_ngen_kernels(dnnl::impl::engine_t *engine) {
-    using namespace dnnl::impl;
-    using namespace dnnl::impl::gpu;
-
-    auto *intel_engine = utils::downcast<intel::engine_t *>(engine);
-    return intel_engine->mayiuse_ngen_kernels();
-}
-
-const char *dnnl_impl_gpu_intel_get_isa_name(dnnl::impl::engine_t *engine) {
-    using namespace dnnl::impl;
-    using namespace dnnl::impl::gpu;
-
-    auto *intel_engine = utils::downcast<intel::engine_t *>(engine);
-    auto *device_info = intel_engine->device_info();
-    return intel::compute::to_string(device_info->gpu_arch());
-}

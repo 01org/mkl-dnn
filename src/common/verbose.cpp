@@ -16,7 +16,6 @@
 *******************************************************************************/
 
 #include <atomic>
-#include <map>
 #include <regex>
 #include <sstream>
 #include <type_traits>
@@ -110,6 +109,32 @@ static severity_t::kind_t &severity_level() {
     static severity_t::kind_t severity_level = severity_t::off;
     return severity_level;
 }
+
+#ifdef DNNL_EXPERIMENTAL_LOGGING
+// Converts a severity level to the logging level with the same name. Both
+// follow the standard spdlog levels, so the mapping is one-to-one.
+static log_manager_t::log_level_t severity2log_level(
+        severity_t::kind_t severity) {
+    switch (severity) {
+        case severity_t::critical: return log_manager_t::critical;
+        case severity_t::error: return log_manager_t::error;
+        case severity_t::warning: return log_manager_t::warn;
+        case severity_t::info: return log_manager_t::info;
+        case severity_t::debug: return log_manager_t::debug;
+        case severity_t::trace: return log_manager_t::trace;
+        default: return log_manager_t::off;
+    }
+}
+
+// Sets the logger to the most verbose level among the enabled verbose flags,
+// so that every enabled message passes the logger threshold.
+static void set_log_level(uint32_t verbose_flags) {
+    const log_manager_t &log_manager = log_manager_t::get_log_manager();
+    if (log_manager.is_logger_enabled())
+        log_manager.set_log_level(severity2log_level(
+                severity_t::from_verbose_flags(verbose_flags)));
+}
+#endif
 
 void print_header() noexcept {
     static std::atomic_flag version_printed = ATOMIC_FLAG_INIT;
@@ -329,9 +354,7 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
         verbose.set(val);
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
-        const log_manager_t &log_manager = log_manager_t::get_log_manager();
-        if (log_manager.is_logger_enabled())
-            log_manager.set_log_level(user_opt);
+        set_log_level(verbose.get());
 #endif
     }
 
@@ -1852,26 +1875,8 @@ void verbose_printf_impl(const char *raw_fmt_str, verbose_t::flag_kind kind) {
     const log_manager_t &log_manager = log_manager_t::get_log_manager();
 
     if (log_manager.is_logger_enabled()) {
-        static const std::map<verbose_t::flag_kind, log_manager_t::log_level_t>
-                verbose_to_log_map {
-                        {verbose_t::all, log_manager_t::trace},
-                        {verbose_t::debuginfo, log_manager_t::debug},
-                        {verbose_t::level1, log_manager_t::info},
-                        {verbose_t::level2, log_manager_t::info},
-                        {verbose_t::create_dispatch, log_manager_t::info},
-                        {verbose_t::create_check, log_manager_t::info},
-                        {verbose_t::create_profile, log_manager_t::info},
-                        {verbose_t::profile_externals, log_manager_t::info},
-                        {verbose_t::exec_profile, log_manager_t::info},
-                        {verbose_t::create_trace, log_manager_t::trace},
-                        {verbose_t::exec_trace, log_manager_t::trace},
-                        {verbose_t::exec_check, log_manager_t::error},
-                        {verbose_t::error, log_manager_t::critical},
-                        {verbose_t::warn, log_manager_t::warn},
-                        {verbose_t::none, log_manager_t::info},
-                };
-
-        log_manager.log(fmt_str.c_str(), verbose_to_log_map.at(kind));
+        log_manager.log(fmt_str.c_str(),
+                severity2log_level(severity_t::from_verbose_kind(kind)));
     }
     if (log_manager.is_console_enabled()) {
         printf("%s", fmt_str.c_str());
@@ -1985,9 +1990,7 @@ dnnl_status_t dnnl_set_verbose(int level) {
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
     // if logging is enabled, this also updates the logging level for the outputs
-    const log_manager_t &log_manager = log_manager_t::get_log_manager();
-    if (log_manager.is_logger_enabled())
-        log_manager.set_log_level(std::to_string(level));
+    set_log_level(verbose_level);
 #endif
 
     return success;

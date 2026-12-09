@@ -313,6 +313,24 @@ struct severity_t {
         }
     }
 
+    // Returns the most verbose severity level among the enabled verbose
+    // flags.
+    static kind_t from_verbose_flags(uint32_t flags) {
+        if (flags & (verbose_t::create_trace | verbose_t::exec_trace))
+            return trace;
+        if (flags
+                & (verbose_t::exec_profile | verbose_t::profile_externals
+                        | verbose_t::create_dispatch))
+            return debug;
+        if (verbose_t::get_debuginfo(flags) > 0) return debug;
+        if (flags & verbose_t::create_profile) return info;
+        if (flags & verbose_t::warn) return warning;
+        if (flags & (verbose_t::create_check | verbose_t::exec_check))
+            return error;
+        if (flags & verbose_t::error) return critical;
+        return off;
+    }
+
     // Returns the severity level of a message of the given verbose kind.
     // Messages without a specific kind, such as the verbose header, are
     // informational.

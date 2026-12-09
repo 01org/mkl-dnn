@@ -151,6 +151,17 @@
 --match=HeadSize-D.*-Decode386
 --batch=shapes_basic
 
+# Unmasked decode so the s4 values in the key remainder reach the output
+--reset
+--scale=div
+--scale-dt=f16
+--scale-mem=device
+--ktag=abdc
+--dt=f16:f16:s4:f16
+--attr-scales=values:7:f16
+--attr-zero-points=,values:7:s8
+1x2x1x512:1x2x512x46:1x2x46x512
+
 ########################################
 # Per (batch, head) scales             #
 ########################################

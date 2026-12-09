@@ -2240,9 +2240,9 @@ RegisterLayout RegisterLayout::tryCreateFromSlice(vector<RegisterRange> &subaddr
 }
 
 // Trailing sub-blocks of a 2D block array (simdSize == 0) are filled by the
-//  first block's load, which writes them back-to-back (no padding). If
-//  slicing shrank the blocks, their register offsets must be rebuilt from
-//  the new sizes.
+//  first block's load, which writes them back-to-back, each starting on a
+//  GRF boundary. If slicing shrank the blocks, their register offsets must
+//  be rebuilt from the new sizes.
 // Only do this if the original layout followed the same back-to-back rule.
 void RegisterLayout::repackSlicedBlock2D(RegisterLayout &sublayout, bool column, int x1, int x2) const
 {
@@ -2261,8 +2261,8 @@ void RegisterLayout::repackSlicedBlock2D(RegisterLayout &sublayout, bool column,
     }
     if (origIndex.size() != sublayout.list.size()) return;
 
-    auto packedAfter = [](const RegisterBlock &prev) {
-        return prev.offsetBytes + prev.bytes;
+    auto packedAfter = [&](const RegisterBlock &prev) {
+        return ngen::utils::alignup_pow2(prev.offsetBytes + prev.bytes, GRF::bytes(hw));
     };
     for (size_t i = 1; i < sublayout.list.size(); i++) {
         int ob = origIndex[i];

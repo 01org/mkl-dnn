@@ -39,6 +39,15 @@
 --grouped=1:4:balanced
 4x24x512:4x512x40
 
+# Blockwise FP8: f32 scales per 1x128 src and 128x128 wei blocks
+--reset
+--dt=f8_e4m3:f8_e4m3:bf16,f8_e4m3:f8_e4m3:f16,f8_e5m2:f8_e4m3:f32
+--attr-scales=src:7:f32:1x128+wei:7:f32:128x128
+--grouped=1:3:128+0+256
+3x24x384:3x384x256
+--grouped=1:4:balanced
+4x24x512:4x512x256
+
 # Scale data types (f32, e8m0, f8_e4m3) on src and wei, one-sided scales,
 # K and N grouped wei scales
 --reset

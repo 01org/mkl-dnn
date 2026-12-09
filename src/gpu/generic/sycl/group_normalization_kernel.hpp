@@ -240,9 +240,16 @@ struct group_norm_bwd_t {
         , local_memory(local_memory) {}
 
     void operator()(::sycl::nd_item<1> it) const {
-        auto channel_num = it.get_group(0);
-        auto group_num = channel_num / conf_.num_channels_per_group;
-        // each group handles a channel
+        // Each work-group handles a group of channels. Statistics are
+        // collected over the whole group (all its channels and spatial), while
+        // scale and shift are applied per channel. Thus, gradients w.r.t.
+        // scale and shift are per channel, and the gradient w.r.t. source
+        // requires sums over the group with the scale of each channel taken
+        // into account.
+        const dim_t group_num = it.get_group(0);
+        const dim_t channels_per_group = conf_.num_channels_per_group;
+        const dim_t channel_start = group_num * channels_per_group;
+        const dim_t channel_end = channel_start + channels_per_group;
 
         dim_t num_spatial_elements = 1;
         auto num_dims = conf_.src_desc.ndims();
@@ -251,94 +258,144 @@ struct group_norm_bwd_t {
         for (int i = 2; i < num_dims; i++) {
             num_spatial_elements *= dims[i];
         }
+        const float num_group_elements
+                = static_cast<float>(num_spatial_elements * channels_per_group);
 
         dims_t logical_index;
-        logical_index[1] = channel_num;
-        float gamma = conf_.scale_diff_required
-                ? load_float_value(
-                          data_type::f32, scales.get_pointer(), channel_num)
-                : 1.0f;
-        float diff_gamma = 0;
-        float diff_beta = 0;
-        for (dim_t batch = 0; batch < dims[0]; batch++) {
-            logical_index[0] = batch;
-            float mean_val = load_float_value(data_type::f32,
-                    mean.get_pointer(), batch * conf_.num_groups + group_num);
-            float variance_val
-                    = load_float_value(data_type::f32, variance.get_pointer(),
-                            batch * conf_.num_groups + group_num);
-            float std = ::sycl::sqrt(variance_val + conf_.eta);
-            for (dim_t spatial_index = it.get_local_id(0);
-                    spatial_index < num_spatial_elements;
-                    spatial_index += it.get_local_range(0)) {
-                get_spatial_logical_index(
-                        dims, logical_index, spatial_index, num_dims);
-                float src_val = load_float_value(conf_.src_desc.data_type(),
-                        src.get_pointer(), conf_.src_desc.off_v(logical_index));
-                float diff_dst_val = load_float_value(
-                        conf_.diff_dst_desc.data_type(), diff_dst.get_pointer(),
-                        conf_.diff_dst_desc.off_v(logical_index));
-                // mean and variance will always have memory format dnnl::format::ab
-                float normalized_value = (src_val - mean_val) / std;
-                // dL / dY = \sigma_{i = 0}^{C} dL/dy_{i} * \hat{x_{i}}
-                diff_gamma += diff_dst_val * normalized_value;
-                diff_beta += diff_dst_val;
+
+        // Calculate dL/dgamma and dL/dbeta, per channel.
+        const bool need_wei
+                = conf_.scale_diff_required || conf_.bias_diff_required;
+        for (dim_t channel = channel_start; need_wei && channel < channel_end;
+                channel++) {
+            logical_index[1] = channel;
+            float diff_gamma = 0;
+            float diff_beta = 0;
+            for (dim_t batch = 0; batch < dims[0]; batch++) {
+                logical_index[0] = batch;
+                const dim_t stat_off = batch * conf_.num_groups + group_num;
+                float mean_val = load_float_value(
+                        data_type::f32, mean.get_pointer(), stat_off);
+                float variance_val = load_float_value(
+                        data_type::f32, variance.get_pointer(), stat_off);
+                float std = ::sycl::sqrt(variance_val + conf_.eta);
+                for (dim_t spatial_index = it.get_local_id(0);
+                        spatial_index < num_spatial_elements;
+                        spatial_index += it.get_local_range(0)) {
+                    get_spatial_logical_index(
+                            dims, logical_index, spatial_index, num_dims);
+                    float src_val = load_float_value(conf_.src_desc.data_type(),
+                            src.get_pointer(),
+                            conf_.src_desc.off_v(logical_index));
+                    float diff_dst_val
+                            = load_float_value(conf_.diff_dst_desc.data_type(),
+                                    diff_dst.get_pointer(),
+                                    conf_.diff_dst_desc.off_v(logical_index));
+                    float normalized_value = (src_val - mean_val) / std;
+                    diff_gamma += diff_dst_val * normalized_value;
+                    diff_beta += diff_dst_val;
+                }
+            }
+
+            float sum_gamma, sum_beta;
+            workgroup_reduce_pair(
+                    it, diff_gamma, diff_beta, sum_gamma, sum_beta);
+            if (it.get_local_linear_id() == 0) {
+                // work-group leader writes back to global memory
+                if (conf_.scale_diff_required)
+                    store_float_value(data_type::f32, sum_gamma,
+                            diff_scales.get_pointer(), channel);
+                if (conf_.bias_diff_required)
+                    store_float_value(data_type::f32, sum_beta,
+                            diff_bias.get_pointer(), channel);
             }
         }
 
-        workgroup_reduce(it, diff_gamma);
-        if (it.get_local_linear_id() == 0 && conf_.scale_diff_required) {
-            // group leader writes back to global memory
-            store_float_value(data_type::f32, local_memory[0],
-                    diff_scales.get_pointer(), channel_num);
-        }
-        // update all threads with the final value of diff_gamma
-        diff_gamma = local_memory[0];
-        ::sycl::group_barrier(it.get_group());
-        workgroup_reduce(it, diff_beta);
-        if (it.get_local_linear_id() == 0 && conf_.bias_diff_required) {
-            // group leader writes back to global memory
-            store_float_value(data_type::f32, local_memory[0],
-                    diff_bias.get_pointer(), channel_num);
-        }
-        // update all threads with the final value of diff_beta
-        diff_beta = local_memory[0];
-
-        // Calculate dL/dX
+        // Calculate dL/dX, per (batch, group).
         for (dim_t batch = 0; batch < dims[0]; batch++) {
             logical_index[0] = batch;
-            float mean_val = load_float_value(data_type::f32,
-                    mean.get_pointer(), batch * conf_.num_groups + group_num);
-            float variance_val
-                    = load_float_value(data_type::f32, variance.get_pointer(),
-                            batch * conf_.num_groups + group_num);
+            const dim_t stat_off = batch * conf_.num_groups + group_num;
+            float mean_val = load_float_value(
+                    data_type::f32, mean.get_pointer(), stat_off);
+            float variance_val = load_float_value(
+                    data_type::f32, variance.get_pointer(), stat_off);
             float std = ::sycl::sqrt(variance_val + conf_.eta);
-            for (dim_t spatial_index = it.get_local_id(0);
-                    spatial_index < num_spatial_elements;
-                    spatial_index += it.get_local_range(0)) {
-                get_spatial_logical_index(
-                        dims, logical_index, spatial_index, num_dims);
-                float diff_src_value = load_float_value(
-                        conf_.diff_dst_desc.data_type(), diff_dst.get_pointer(),
-                        conf_.diff_dst_desc.off_v(logical_index));
-                if (not conf_.used_global_stats) {
-                    float x = load_float_value(conf_.src_desc.data_type(),
-                            src.get_pointer(),
-                            conf_.src_desc.off_v(logical_index));
-                    float x_hat = (x - mean_val) * diff_gamma;
-                    diff_src_value -= (diff_beta + (x_hat / std))
-                            / (num_spatial_elements
-                                    * conf_.num_channels_per_group);
+
+            // Means of `diff_dst * gamma` and `diff_dst * gamma * x_hat` over
+            // the group.
+            float mean_dd_scaled = 0;
+            float mean_dd_scaled_x_hat = 0;
+            if (!conf_.used_global_stats) {
+                float sum_dd_scaled = 0;
+                float sum_dd_scaled_x_hat = 0;
+                for (dim_t channel = channel_start; channel < channel_end;
+                        channel++) {
+                    logical_index[1] = channel;
+                    const float gamma = get_gamma(channel);
+                    for (dim_t spatial_index = it.get_local_id(0);
+                            spatial_index < num_spatial_elements;
+                            spatial_index += it.get_local_range(0)) {
+                        get_spatial_logical_index(
+                                dims, logical_index, spatial_index, num_dims);
+                        float src_val = load_float_value(
+                                conf_.src_desc.data_type(), src.get_pointer(),
+                                conf_.src_desc.off_v(logical_index));
+                        float dd_scaled = gamma
+                                * load_float_value(
+                                        conf_.diff_dst_desc.data_type(),
+                                        diff_dst.get_pointer(),
+                                        conf_.diff_dst_desc.off_v(
+                                                logical_index));
+                        sum_dd_scaled += dd_scaled;
+                        sum_dd_scaled_x_hat
+                                += dd_scaled * ((src_val - mean_val) / std);
+                    }
                 }
-                diff_src_value = gamma * (diff_src_value / std);
-                store_float_value(conf_.diff_src_desc.data_type(),
-                        diff_src_value, diff_src.get_pointer(),
-                        conf_.diff_src_desc.off_v(logical_index));
+                workgroup_reduce_pair(it, sum_dd_scaled, sum_dd_scaled_x_hat,
+                        mean_dd_scaled, mean_dd_scaled_x_hat);
+                mean_dd_scaled /= num_group_elements;
+                mean_dd_scaled_x_hat /= num_group_elements;
+            }
+
+            for (dim_t channel = channel_start; channel < channel_end;
+                    channel++) {
+                logical_index[1] = channel;
+                const float gamma = get_gamma(channel);
+                for (dim_t spatial_index = it.get_local_id(0);
+                        spatial_index < num_spatial_elements;
+                        spatial_index += it.get_local_range(0)) {
+                    get_spatial_logical_index(
+                            dims, logical_index, spatial_index, num_dims);
+                    float dd_scaled = gamma
+                            * load_float_value(conf_.diff_dst_desc.data_type(),
+                                    diff_dst.get_pointer(),
+                                    conf_.diff_dst_desc.off_v(logical_index));
+                    float diff_src_value = dd_scaled;
+                    if (!conf_.used_global_stats) {
+                        float src_val = load_float_value(
+                                conf_.src_desc.data_type(), src.get_pointer(),
+                                conf_.src_desc.off_v(logical_index));
+                        float x_hat = (src_val - mean_val) / std;
+                        diff_src_value = dd_scaled - mean_dd_scaled
+                                - x_hat * mean_dd_scaled_x_hat;
+                    }
+                    diff_src_value /= std;
+                    store_float_value(conf_.diff_src_desc.data_type(),
+                            diff_src_value, diff_src.get_pointer(),
+                            conf_.diff_src_desc.off_v(logical_index));
+                }
             }
         }
     }
 
 private:
+    inline float get_gamma(dim_t channel) const {
+        return conf_.scale_diff_required
+                ? load_float_value(
+                          data_type::f32, scales.get_pointer(), channel)
+                : 1.0f;
+    }
+
     inline void get_spatial_logical_index(const sycl_dims_t &dims,
             dims_t &logical_index, dim_t flattened_index,
             dim_t num_dims) const {
@@ -348,18 +405,28 @@ private:
         }
     }
 
-    inline void workgroup_reduce(
-            ::sycl::nd_item<1> &it, float wi_accum_value) const {
-        local_memory[it.get_local_id(0)] = wi_accum_value;
+    // Reduces two values at once (local_memory holds 2 * local_range floats).
+    // Every work-item receives both totals; trailing barrier makes
+    // `local_memory` safe to reuse.
+    inline void workgroup_reduce_pair(::sycl::nd_item<1> &it, float a, float b,
+            float &sum_a, float &sum_b) const {
+        const std::size_t R = it.get_local_range(0);
+        local_memory[it.get_local_id(0)] = a;
+        local_memory[R + it.get_local_id(0)] = b;
         ::sycl::group_barrier(it.get_group());
-        //group leader accumulates
         if (it.get_local_id(0) == 0) {
-            float accum_value = 0;
-            for (std::size_t i = 0; i < it.get_local_range(0); i++) {
-                accum_value += local_memory[i];
+            float acc_a = 0, acc_b = 0;
+            for (std::size_t i = 0; i < R; i++) {
+                acc_a += local_memory[i];
+                acc_b += local_memory[R + i];
             }
-            local_memory[0] = accum_value;
+            local_memory[0] = acc_a;
+            local_memory[R] = acc_b;
         }
+        ::sycl::group_barrier(it.get_group());
+        sum_a = local_memory[0];
+        sum_b = local_memory[R];
+        // all reads done before next reuse
         ::sycl::group_barrier(it.get_group());
     }
 

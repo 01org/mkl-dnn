@@ -1,0 +1,9 @@
+# Shapes with more than INT_MAX elements per image. The AMX brgemm input copy
+# kernel used to overflow a 32-bit immediate at kernel generation, which failed
+# primitive creation after the primitive descriptor had already been selected.
+# See pytorch/pytorch#208199.
+--reset --stag=axb --dtag=axb
+
+--dir=FWD_I --dt=f16 g2mb1ic2ih32800oc2oh32800kh3ph1
+--dir=FWD_I --dt=bf16 g2mb1ic4ih23200oc4oh23200kh3ph1
+--dir=BWD_D --dt=bf16 mb1ic4ih8200oc64oh4100kh3sh2ph1

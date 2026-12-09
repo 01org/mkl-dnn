@@ -189,7 +189,7 @@ void jit_avx512_core_brgemm_conv_trans_kernel_t::generate() {
         vpbroadcastb(zmm_s8s8_shift, reg_tmp.cvt8());
     }
 
-    auto icb_loop_body = [&](bool is_ic_tail) {
+    auto icb_loop_body = [&](int icb, bool is_ic_tail) {
         Xbyak::Label kh_label, no_kh_label;
         Xbyak::Label finish_label;
 
@@ -258,12 +258,16 @@ void jit_avx512_core_brgemm_conv_trans_kernel_t::generate() {
 
         L(finish_label);
 
-        // End IC Loop
-        auto inp_cb_offset = ic_block_offset;
-        auto dst_cb_offset = jcp.ihp * dst_h_offset;
+        // Advance to the next ic block. Skipped after the last one: the
+        // offsets scale with the whole padded image and may not fit in the
+        // 32-bit immediate (see pytorch/pytorch#208199).
+        if (icb + 1 < jcp.nb_ic_blocking) {
+            auto inp_cb_offset = ic_block_offset;
+            auto dst_cb_offset = jcp.ihp * dst_h_offset;
 
-        add(inp_ptr, inp_cb_offset);
-        add(dst_ptr, dst_cb_offset);
+            add(inp_ptr, inp_cb_offset);
+            add(dst_ptr, dst_cb_offset);
+        }
     };
 
     for (int icb = 0; icb < jcp.nb_ic_blocking; icb++) {
@@ -272,11 +276,11 @@ void jit_avx512_core_brgemm_conv_trans_kernel_t::generate() {
         cmp(reg_ic, jcp.ic);
         jg(ic_tail_label, T_NEAR);
 
-        icb_loop_body(false);
+        icb_loop_body(icb, false);
         jmp(icb_continue_label, T_NEAR);
 
         L(ic_tail_label);
-        icb_loop_body(true);
+        icb_loop_body(icb, true);
 
         L(icb_continue_label);
     }

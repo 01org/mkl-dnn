@@ -918,8 +918,8 @@ status_t jit_avx512_common_conv_fwd_kernel_t::init_conf(jit_conv_conf_t &jcp,
     if (src_md.format_kind == format_kind::any)
         CHECK(memory_desc_init_by_tag(src_md, src_tag));
     else
-        VDISPATCH_CONV_IC(
-                curr_src_tag == src_tag, VERBOSE_UNSUPPORTED_TAG_S, "src");
+        VDISPATCH_CONV_IC(src_d.mb_stride_relaxed_match(src_tag) == src_tag,
+                VERBOSE_UNSUPPORTED_TAG_S, "src");
     jcp.src_tag = src_tag;
 
     if (dst_md.format_kind == format_kind::any)

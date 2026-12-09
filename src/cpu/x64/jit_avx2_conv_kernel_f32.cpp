@@ -664,6 +664,9 @@ status_t jit_avx2_conv_fwd_kernel_f32_t::init_conf(jit_conv_conf_t &jcp,
 
     bool is_data_layout_nxc
             = everyone_is(dat_tag_nxc, jcp.src_tag, jcp.dst_tag);
+    if (!is_data_layout_nxc && jcp.src_tag == dat_tag_nxc
+            && src_d.mb_stride_relaxed_match(dat_tag_ncx) == dat_tag_ncx)
+        jcp.src_tag = dat_tag_ncx;
 
     // Disable this kernel on high width 1d object as gemm performs better until
     // optimizations can be made to fix it.

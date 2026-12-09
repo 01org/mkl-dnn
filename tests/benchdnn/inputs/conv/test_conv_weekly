@@ -1,0 +1,4 @@
+#### Harnesses below are too heavy for the Nightly coverage: each problem
+#### allocates tens of GB of memory.
+
+--batch=harness_conv_regression_large

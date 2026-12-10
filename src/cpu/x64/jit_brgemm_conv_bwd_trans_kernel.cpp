@@ -207,7 +207,7 @@ void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::generate() {
         kmovq(kblock_tail_mask, reg_tmp);
     }
 
-    auto ocb_loop_body = [&](int ocb, bool is_oc_tail) {
+    auto ocb_body = [&](bool is_oc_tail) {
         Xbyak::Label kh_label, no_kh_label;
         Xbyak::Label kh_tover_label, kh_bover_label;
         Xbyak::Label no_kh_tover_label, no_kh_bover_label;
@@ -266,33 +266,21 @@ void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::generate() {
             jnz(kh_bover_label, T_NEAR);
         }
         L(no_kh_bover_label);
-
-        // Advance to the next oc block. Skipped after the last one: the
-        // offsets scale with the whole padded image and may not fit in the
-        // 32-bit immediate.
-        if (ocb + 1 < jcp.nb_oc_blocking) {
-            auto inp_cb_offset = oc_block_sz;
-            auto dst_cb_offset = jcp.ohp * dst_h_offset;
-
-            add(inp_ptr, inp_cb_offset);
-            add(dst_ptr, dst_cb_offset);
-        }
     };
 
-    for (int ocb = 0; ocb < jcp.nb_oc_blocking; ocb++) {
-        Xbyak::Label oc_tail_label, ocb_continue_label;
-        add(reg_oc, jcp.oc_block);
-        cmp(reg_oc, jcp.oc);
-        jg(oc_tail_label, T_NEAR);
+    assert(jcp.nb_oc_blocking == 1);
+    Xbyak::Label oc_tail_label, done_label;
+    add(reg_oc, jcp.oc_block);
+    cmp(reg_oc, jcp.oc);
+    jg(oc_tail_label, T_NEAR);
 
-        ocb_loop_body(ocb, false);
-        jmp(ocb_continue_label, T_NEAR);
+    ocb_body(false);
+    jmp(done_label, T_NEAR);
 
-        L(oc_tail_label);
-        ocb_loop_body(ocb, true);
+    L(oc_tail_label);
+    ocb_body(true);
 
-        L(ocb_continue_label);
-    }
+    L(done_label);
 
     postamble();
 }

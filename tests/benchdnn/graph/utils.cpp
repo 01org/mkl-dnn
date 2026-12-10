@@ -663,6 +663,10 @@ dnnl::graph::logical_tensor::dims memory_tag2strides(
         const std::string &tag) {
     std::string template_tag = "abcdefghijk";
     const size_t ndims = shape.size();
+    // Strides of a tensor with an unknown dimension can't be derived.
+    if (std::any_of(shape.begin(), shape.end(),
+                [](int64_t d) { return d == DNNL_GRAPH_UNKNOWN_DIM; }))
+        return dnnl::graph::logical_tensor::dims(ndims, DNNL_GRAPH_UNKNOWN_DIM);
     // use plain tag as default if the tensor shape rank changed
     std::string real_tag
             = ndims == tag.length() ? tag : template_tag.substr(0, ndims);

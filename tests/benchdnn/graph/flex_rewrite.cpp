@@ -14,8 +14,10 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <iterator>
 #include <sstream>
+#include <initializer_list>
 
 #include "oneapi/dnnl/dnnl_graph.hpp"
 #include "utils/fill.hpp"
@@ -82,7 +84,7 @@ void dt_rewrite_norm(deserialized_op_t &norm, const std::string &dt) {
     }
 }
 
-void split_ncx(const std::string &data_format, dims_t &in, int64_t &n,
+void split_ncx(const std::string &data_format, const dims_t &in, int64_t &n,
         int64_t &c, dims_t &x) {
     x.clear();
     n = in[0];
@@ -116,8 +118,8 @@ void merge_ncx(const std::string &data_format, dims_t &out, int64_t n,
     }
 }
 
-void split_oix(
-        const std::string &data_format, dims_t &in, dims_t &oi, dims_t &x) {
+void split_oix(const std::string &data_format, const dims_t &in, dims_t &oi,
+        dims_t &x) {
     x.clear();
     if (data_format == "OIX" || data_format == "IOX") {
         for (size_t i = 2; i < in.size(); i++) {
@@ -141,61 +143,143 @@ void split_oix(
     }
 }
 
-int broadcast(const dims_t &x, const dims_t &y, dims_t &z,
-        const std::string &x_str = "", const std::string &y_str = "") {
+bool is_unknown(int64_t dim) {
+    return dim == DNNL_GRAPH_UNKNOWN_DIM;
+}
+
+bool has_unknown(std::initializer_list<int64_t> dims) {
+    return std::any_of(dims.begin(), dims.end(), is_unknown);
+}
+
+// Conflicting dimensions are left unknown instead of being reported: the
+// library owns graph validation and rejects such a graph with its own
+// diagnostics, while the unknown dimension marks where the conflict is.
+void broadcast(const dims_t &x, const dims_t &y, dims_t &z) {
     const size_t x_rank = x.size();
     const size_t y_rank = y.size();
     const size_t max_rank = std::max(x_rank, y_rank);
-    z.resize(max_rank);
     const size_t bx = max_rank - x_rank;
     const size_t by = max_rank - y_rank;
+    // `z` may alias `x` or `y`.
+    dims_t res(max_rank);
     for (size_t i = 0; i < max_rank; ++i) {
         int64_t l = 1, r = 1;
         if (i >= bx) l = x[i - bx];
         if (i >= by) r = y[i - by];
-        if (l != r) {
-            if (l != 1 && r != 1) {
-                BENCHDNN_PRINT(0,
-                        "Error: batched dimensions \'%lld\' from \'%s\' and "
-                        "\'%lld\' from \'%s\' are not consistent. They should "
-                        "be equal to each other or one of them should be equal "
-                        "to 1.\n",
-                        (long long)l, x_str.c_str(), (long long)r,
-                        y_str.c_str());
-                SAFE(FAIL, WARN);
-            }
-            z[i] = (l == 1 ? r : l);
+        if (l == r || r == 1) {
+            res[i] = l;
+        } else if (l == 1) {
+            res[i] = r;
         } else {
-            // Batch sizes are equal, use it as a final value.
-            z[i] = l;
+            res[i] = DNNL_GRAPH_UNKNOWN_DIM;
         }
     }
-
-    return OK;
+    z = std::move(res);
 }
 
-// Returns `pad_begin` and `pad_end` for each dimension.
-int cal_pads(dims_t &pads_begin, dims_t &pads_end, const deserialized_op_t &aop,
-        const dims_t &spatial_dims, const dims_t &strides, const dims_t &kernel,
-        bool deconv) {
-    pads_begin.clear();
-    pads_end.clear();
+// Unlike `broadcast`, `src` may only stretch its unit dims to `dst` and never
+// changes `dst`'s shape, so a mismatch can only mark `dst` dims unknown.
+void one_way_broadcast(const dims_t &src, dims_t &dst) {
+    if (src.size() > dst.size()) {
+        std::fill(dst.begin(), dst.end(), DNNL_GRAPH_UNKNOWN_DIM);
+        return;
+    }
+    const size_t offset = dst.size() - src.size();
+    for (size_t i = 0; i < src.size(); ++i) {
+        if (src[i] != dst[offset + i] && src[i] != 1)
+            dst[offset + i] = DNNL_GRAPH_UNKNOWN_DIM;
+    }
+}
 
-    pads_begin = aop.attrs_.at("pads_begin").s64_vector_;
-    pads_end = aop.attrs_.at("pads_end").s64_vector_;
-    if (pads_begin.empty()) { pads_begin.assign(spatial_dims.size(), 0); }
-    if (pads_end.empty()) { pads_end.assign(spatial_dims.size(), 0); }
+// Only graph inputs are rewritable with `--in-shapes`; intermediate tensors are
+// marked as inferred to point a user to the upstream op that produced them.
+void print_infer_error(const deserialized_op_t &aop,
+        const std::map<size_t, logical_tensor::dims> &gi,
+        const std::vector<size_t> &input_ports, const std::string &reason) {
+    std::string inputs;
+    for (const auto &lt : aop.in_lts_) {
+        const auto it = gi.find(lt.id_);
+        const dims_t dims = it != gi.end() ? it->second : dims_t();
+        const bool is_graph_input
+                = std::find(input_ports.begin(), input_ports.end(), lt.id_)
+                != input_ports.end();
+        if (!inputs.empty()) inputs.append(", ");
+        inputs.append("tensor ")
+                .append(std::to_string(lt.id_))
+                .append(" ")
+                .append(dims.empty() ? "[]" : stdvec2string(dims))
+                .append(is_graph_input ? " (graph input)" : " (inferred)");
+    }
+    BENCHDNN_PRINT(0,
+            "Error: could not infer shapes for op id=\'%zu\' name=\'%s\' "
+            "kind=\'%s\': %s. Inputs: %s.\n",
+            aop.id_, aop.name_.c_str(), aop.kind_.c_str(), reason.c_str(),
+            inputs.c_str());
+}
+
+std::string rank_reason(size_t rank, size_t min_rank) {
+    return "input rank " + std::to_string(rank) + " is less than "
+            + std::to_string(min_rank);
+}
+
+// Returns a non-empty reason if `axis` doesn't index a tensor of `rank`.
+std::string normalize_axis(int64_t &axis, size_t rank) {
+    const int64_t r = static_cast<int64_t>(rank);
+    const int64_t norm = axis < 0 ? axis + r : axis;
+    if (norm < 0 || norm >= r)
+        return "axis " + std::to_string(axis) + " is out of range for rank "
+                + std::to_string(rank);
+    axis = norm;
+    return {};
+}
+
+// Output formulas index spatial attributes per spatial dimension.
+std::string attr_size_reason(
+        const std::string &name, const dims_t &attr, size_t n_spatial) {
+    if (attr.size() >= n_spatial) return {};
+    return "attribute \'" + name + "\' has " + std::to_string(attr.size())
+            + " values, expected " + std::to_string(n_spatial);
+}
+
+// Returns `pad_begin` and `pad_end` for each dimension, or a non-empty reason
+// when the attributes can't be applied to `spatial_dims`.
+std::string calculate_paddings(dims_t &pads_begin, dims_t &pads_end,
+        const deserialized_op_t &aop, const dims_t &spatial_dims,
+        const dims_t &strides, const dims_t &kernel, bool deconv) {
+    const size_t n_spatial = spatial_dims.size();
+    const auto get_attr = [&](const std::string &name) {
+        const auto it = aop.attrs_.find(name);
+        return it != aop.attrs_.end() ? it->second.s64_vector_ : dims_t();
+    };
+    pads_begin = get_attr("pads_begin");
+    pads_end = get_attr("pads_end");
+    if (pads_begin.empty()) { pads_begin.assign(n_spatial, 0); }
+    if (pads_end.empty()) { pads_end.assign(n_spatial, 0); }
+
+    for (const auto &reason : {attr_size_reason("strides", strides, n_spatial),
+                 attr_size_reason("kernel", kernel, n_spatial),
+                 attr_size_reason("pads_begin", pads_begin, n_spatial),
+                 attr_size_reason("pads_end", pads_end, n_spatial)}) {
+        if (!reason.empty()) return reason;
+    }
+    for (size_t i = 0; i < n_spatial; i++) {
+        if (strides[i] == 0) return "attribute \'strides\' has a zero value";
+    }
+
     if (aop.attrs_.find("auto_pad") != aop.attrs_.end()
             && aop.attrs_.at("auto_pad").str_value_ != "None") {
         const std::string &auto_pad = aop.attrs_.at("auto_pad").str_value_;
         if (auto_pad == "VALID") {
-            for (size_t i = 0; i < spatial_dims.size(); i++) {
+            for (size_t i = 0; i < n_spatial; i++) {
                 pads_begin[i] = 0;
                 pads_end[i] = 0;
             }
         } else if (auto_pad == "SAME_UPPER" || auto_pad == "SAME_LOWER") {
             // total padding is the same for both conditions
-            for (size_t i = 0; i < spatial_dims.size(); i++) {
+            for (size_t i = 0; i < n_spatial; i++) {
+                // Pads can't be unknown, and any value is fine: the output
+                // dimension is unknown anyway.
+                if (has_unknown({spatial_dims[i], kernel[i]})) continue;
                 auto legacy = (spatial_dims[i] + strides[i] - 1) / strides[i];
                 auto pad_needed = deconv ? kernel[i] - strides[i]
                                          : (legacy - 1) * strides[i] + kernel[i]
@@ -208,12 +292,12 @@ int cal_pads(dims_t &pads_begin, dims_t &pads_end, const deserialized_op_t &aop,
                 }
             }
         } else {
-            fprintf(stderr, "graph: invalid arguments for `auto_pad`!\n");
-            SAFE(FAIL, WARN);
+            return "attribute \'auto_pad\' has an invalid value \'" + auto_pad
+                    + "\'";
         }
     }
 
-    return OK;
+    return {};
 }
 
 } // namespace
@@ -439,6 +523,26 @@ int flex_rewrite_t::linked_shape_and_attr_rewrite(
     return OK;
 }
 
+// Propagates shapes from graph inputs through every op in topological order
+// and overwrites intermediate and output tensor shapes.
+//
+// The function only computes shapes; it doesn't validate the graph. Graph
+// validation belongs to the library, because the library is what users get
+// and benchdnn must not mask or duplicate its checks. Therefore:
+// * When shapes can't be computed at all (an input rank too low to index, an
+//   axis or a transpose order out of range, a spatial attribute shorter than
+//   the number of spatial dims, a zero stride, an invalid `auto_pad` or
+//   `weights_format`), the function prints the op id, name, kind and its
+//   input tensors and returns FAIL. Continuing would read out of bounds or
+//   produce numbers with no meaning.
+// * When inputs are computable but conflict with each other (non-broadcastable
+//   dims, a MatMul K mismatch, a reshape volume mismatch, a Select `cond` not
+//   broadcastable to the output), the affected output dims are set to
+//   DNNL_GRAPH_UNKNOWN_DIM and inference continues. The library rejects such a
+//   graph, and the unknown dims point at the conflicting op. A library
+//   accepting the conflicting inputs is a library bug.
+// * Unknown input dims propagate as unknown output dims, so a single conflict
+//   doesn't turn into a cascade of benchdnn failures downstream.
 int flex_rewrite_t::infer_output_shape(
         deserialized_graph_t &dgraph, bool change_stride) {
     auto &gi = dgraph.graph_tensors_;
@@ -451,6 +555,9 @@ int flex_rewrite_t::infer_output_shape(
         dims_t adims, x, y, oi;
         std::string data_format, weights_format, auto_broadcast;
         bool floor, special_zero;
+        // A non-empty reason means the shapes can't be computed at all, as
+        // opposed to conflicting values, which are left for the library.
+        std::string err;
         // set default value for some attributes
         if (aop.attrs_.find("data_format") != aop.attrs_.end()
                 && aop.attrs_["data_format"].str_value_ == "NCX") {
@@ -478,6 +585,29 @@ int flex_rewrite_t::infer_output_shape(
         } else {
             groups = 1;
         }
+        // Splits `src` and `wei` and computes pads shared by convolution-like
+        // ops. Returns a non-empty reason if shapes can't be computed.
+        const auto conv_prologue = [&](const dims_t &src, const dims_t &wei,
+                                           bool deconv) -> std::string {
+            if (src.size() < 2) return rank_reason(src.size(), 2);
+            if (wei.size() < 2)
+                return "weights rank " + std::to_string(wei.size())
+                        + " is less than 2";
+            split_ncx(data_format, src, n, c, spatial_dims);
+            oi.clear();
+            split_oix(weights_format, wei, oi, kernel);
+            if (oi.empty())
+                return "attribute \'weights_format\' has an invalid value \'"
+                        + weights_format + "\'";
+            strides = aop.attrs_["strides"].s64_vector_;
+            dilations = aop.attrs_["dilations"].s64_vector_;
+            std::string reason = calculate_paddings(pads_begin, pads_end, aop,
+                    spatial_dims, strides, kernel, deconv);
+            if (!reason.empty()) return reason;
+            aop.attrs_["pads_begin"].s64_vector_ = pads_begin;
+            aop.attrs_["pads_end"].s64_vector_ = pads_end;
+            return {};
+        };
         switch (kind) {
             // infer_identity_output_shape
             case dnnl::graph::op::kind::Abs:
@@ -538,11 +668,16 @@ int flex_rewrite_t::infer_output_shape(
                 in0 = aop.in_lts_[0].id_;
                 out0 = aop.out_lts_[0].id_;
                 gi[out0] = gi[in0];
+                if (gi[in0].size() < 2) {
+                    err = rank_reason(gi[in0].size(), 2);
+                    break;
+                }
                 split_ncx(data_format, gi[in0], n, c, spatial_dims);
                 strides = aop.attrs_["strides"].s64_vector_;
                 kernel = aop.attrs_["kernel"].s64_vector_;
-                cal_pads(pads_begin, pads_end, aop, spatial_dims, strides,
-                        kernel, false);
+                err = calculate_paddings(pads_begin, pads_end, aop,
+                        spatial_dims, strides, kernel, false);
+                if (!err.empty()) break;
                 aop.attrs_["pads_begin"].s64_vector_ = pads_begin;
                 aop.attrs_["pads_end"].s64_vector_ = pads_end;
                 break;
@@ -570,6 +705,10 @@ int flex_rewrite_t::infer_output_shape(
                 in0 = aop.in_lts_[0].id_;
                 out0 = aop.out_lts_[0].id_;
                 gi[out0].clear();
+                if (gi[in0].size() < 2) {
+                    err = rank_reason(gi[in0].size(), 2);
+                    break;
+                }
                 split_ncx(data_format, gi[in0], n, c, spatial_dims);
 
                 floor = true;
@@ -587,12 +726,20 @@ int flex_rewrite_t::infer_output_shape(
                         dilations[i] = 1;
                     }
                 }
-                cal_pads(pads_begin, pads_end, aop, spatial_dims, strides,
-                        kernel, false);
+                err = calculate_paddings(pads_begin, pads_end, aop,
+                        spatial_dims, strides, kernel, false);
+                if (err.empty())
+                    err = attr_size_reason(
+                            "dilations", dilations, spatial_dims.size());
+                if (!err.empty()) break;
                 aop.attrs_["pads_begin"].s64_vector_ = pads_begin;
                 aop.attrs_["pads_end"].s64_vector_ = pads_end;
                 x.clear();
                 for (size_t i = 0; i < spatial_dims.size(); i++) {
+                    if (has_unknown({spatial_dims[i], kernel[i]})) {
+                        x.push_back(DNNL_GRAPH_UNKNOWN_DIM);
+                        continue;
+                    }
                     auto padded = spatial_dims[i] + pads_begin[i] + pads_end[i];
                     auto dilated = dilations[i] * (kernel[i] - 1) + 1;
                     if (floor) {
@@ -607,11 +754,18 @@ int flex_rewrite_t::infer_output_shape(
             case dnnl::graph::op::kind::AvgPoolBackward:
                 out0 = aop.out_lts_[0].id_;
                 gi[out0] = aop.attrs_["src_shape"].s64_vector_;
+                if (gi[out0].size() < 2) {
+                    err = "attribute \'src_shape\' rank "
+                            + std::to_string(gi[out0].size())
+                            + " is less than 2";
+                    break;
+                }
                 split_ncx(data_format, gi[out0], n, c, spatial_dims);
                 strides = aop.attrs_["strides"].s64_vector_;
                 kernel = aop.attrs_["kernel"].s64_vector_;
-                cal_pads(pads_begin, pads_end, aop, spatial_dims, strides,
-                        kernel, false);
+                err = calculate_paddings(pads_begin, pads_end, aop,
+                        spatial_dims, strides, kernel, false);
+                if (!err.empty()) break;
                 aop.attrs_["pads_begin"].s64_vector_ = pads_begin;
                 aop.attrs_["pads_end"].s64_vector_ = pads_end;
                 break;
@@ -622,6 +776,10 @@ int flex_rewrite_t::infer_output_shape(
                 in0 = aop.in_lts_[0].id_;
                 out0 = aop.out_lts_[0].id_;
                 gi[out0] = gi[in0];
+                if (gi[in0].size() < 2) {
+                    err = rank_reason(gi[in0].size(), 2);
+                    break;
+                }
                 split_ncx(data_format, gi[in0], n, c, x);
                 for (size_t i = 1; i < aop.out_lts_.size(); i++) {
                     gi[aop.out_lts_[i].id_] = {c};
@@ -631,6 +789,10 @@ int flex_rewrite_t::infer_output_shape(
             case dnnl::graph::op::kind::BiasAddBackward:
                 in0 = aop.in_lts_[0].id_;
                 out0 = aop.out_lts_[0].id_;
+                if (gi[in0].size() < 2) {
+                    err = rank_reason(gi[in0].size(), 2);
+                    break;
+                }
                 split_ncx(data_format, gi[in0], n, c, x);
                 gi[out0] = {c};
                 break;
@@ -640,33 +802,37 @@ int flex_rewrite_t::infer_output_shape(
                 out0 = aop.out_lts_[0].id_;
                 sum = 0;
                 axis = aop.attrs_["axis"].s64_value_;
-                if (axis < 0) { axis += gi[in0].size(); }
-                for (size_t i = 0; i < aop.in_lts_.size(); i++) {
-                    sum += gi[aop.in_lts_[i].id_][axis];
+                err = normalize_axis(axis, gi[in0].size());
+                for (size_t i = 0; i < aop.in_lts_.size() && err.empty(); i++) {
+                    const auto &in_dims = gi[aop.in_lts_[i].id_];
+                    if (in_dims.size() <= static_cast<size_t>(axis)
+                            || is_unknown(sum) || is_unknown(in_dims[axis]))
+                        sum = DNNL_GRAPH_UNKNOWN_DIM;
+                    else
+                        sum += in_dims[axis];
                 }
+                if (!err.empty()) break;
 
-                gi[out0].clear();
-                for (size_t i = 0; i < gi[in0].size(); i++) {
-                    gi[out0].push_back(gi[in0][i]);
-                }
+                gi[out0] = gi[in0];
                 gi[out0][axis] = sum;
                 break;
             // infer_convtranspose_bwd_data_output_shape
             case dnnl::graph::op::kind::ConvTransposeBackwardData: use_oi = 1;
             // infer_conv_output_shape
             case dnnl::graph::op::kind::Convolution:
-                split_ncx(data_format, gi[aop.in_lts_[0].id_], n, c,
-                        spatial_dims);
-                split_oix(weights_format, gi[aop.in_lts_[1].id_], oi, kernel);
-                strides = aop.attrs_["strides"].s64_vector_;
-                dilations = aop.attrs_["dilations"].s64_vector_;
-                cal_pads(pads_begin, pads_end, aop, spatial_dims, strides,
-                        kernel, false);
-                aop.attrs_["pads_begin"].s64_vector_ = pads_begin;
-                aop.attrs_["pads_end"].s64_vector_ = pads_end;
+                err = conv_prologue(
+                        gi[aop.in_lts_[0].id_], gi[aop.in_lts_[1].id_], false);
+                if (err.empty())
+                    err = attr_size_reason(
+                            "dilations", dilations, spatial_dims.size());
+                if (!err.empty()) break;
 
                 x.clear();
                 for (size_t i = 0; i < spatial_dims.size(); i++) {
+                    if (has_unknown({spatial_dims[i], kernel[i]})) {
+                        x.push_back(DNNL_GRAPH_UNKNOWN_DIM);
+                        continue;
+                    }
                     auto padded = spatial_dims[i] + pads_begin[i] + pads_end[i];
                     auto dialated = dilations[i] * (kernel[i] - 1) + 1;
                     x.push_back((padded - dialated) / strides[i] + 1);
@@ -680,27 +846,17 @@ int flex_rewrite_t::infer_output_shape(
                     gi[aop.out_lts_[0].id_]
                             = aop.attrs_["dst_shape"].s64_vector_;
                 }
-                split_ncx(data_format, gi[aop.in_lts_[0].id_], n, c,
-                        spatial_dims);
-                split_oix(weights_format, gi[aop.in_lts_[1].id_], oi, kernel);
-                strides = aop.attrs_["strides"].s64_vector_;
-                dilations = aop.attrs_["dilations"].s64_vector_;
-                cal_pads(pads_begin, pads_end, aop, spatial_dims, strides,
-                        kernel, false);
-                aop.attrs_["pads_begin"].s64_vector_ = pads_begin;
-                aop.attrs_["pads_end"].s64_vector_ = pads_end;
+                err = conv_prologue(
+                        gi[aop.in_lts_[0].id_], gi[aop.in_lts_[1].id_], false);
                 break;
             // infer_convtranspose_output_shape
             case dnnl::graph::op::kind::ConvTranspose:
-                split_ncx(data_format, gi[aop.in_lts_[0].id_], n, c,
-                        spatial_dims);
-                split_oix(weights_format, gi[aop.in_lts_[1].id_], oi, kernel);
-                strides = aop.attrs_["strides"].s64_vector_;
-                dilations = aop.attrs_["dilations"].s64_vector_;
-                cal_pads(pads_begin, pads_end, aop, spatial_dims, strides,
-                        kernel, true);
-                aop.attrs_["pads_begin"].s64_vector_ = pads_begin;
-                aop.attrs_["pads_end"].s64_vector_ = pads_end;
+                err = conv_prologue(
+                        gi[aop.in_lts_[0].id_], gi[aop.in_lts_[1].id_], true);
+                if (err.empty())
+                    err = attr_size_reason(
+                            "dilations", dilations, spatial_dims.size());
+                if (!err.empty()) break;
 
                 if (aop.attrs_.find("output_padding") != aop.attrs_.end()) {
                     output_padding = aop.attrs_["output_padding"].s64_vector_;
@@ -710,9 +866,16 @@ int flex_rewrite_t::infer_output_shape(
                         output_padding.push_back(0);
                     }
                 }
+                err = attr_size_reason(
+                        "output_padding", output_padding, spatial_dims.size());
+                if (!err.empty()) break;
 
                 x.clear();
                 for (size_t i = 0; i < spatial_dims.size(); i++) {
+                    if (has_unknown({spatial_dims[i], kernel[i]})) {
+                        x.push_back(DNNL_GRAPH_UNKNOWN_DIM);
+                        continue;
+                    }
                     auto padded
                             = output_padding[i] - pads_begin[i] - pads_end[i];
                     auto dialated = dilations[i] * (kernel[i] - 1) + 1;
@@ -720,7 +883,9 @@ int flex_rewrite_t::infer_output_shape(
                             + padded);
                 }
                 merge_ncx(data_format, gi[aop.out_lts_[0].id_], n,
-                        oi[use_oi] * groups, x);
+                        is_unknown(oi[use_oi]) ? DNNL_GRAPH_UNKNOWN_DIM
+                                               : oi[use_oi] * groups,
+                        x);
                 break;
             // infer_conv_bwd_weights_output_shape
             case dnnl::graph::op::kind::ConvolutionBackwardWeights:
@@ -730,15 +895,8 @@ int flex_rewrite_t::infer_output_shape(
                     gi[aop.out_lts_[0].id_]
                             = aop.attrs_["weights_shape"].s64_vector_;
                 }
-                split_ncx(data_format, gi[aop.in_lts_[0].id_], n, c,
-                        spatial_dims);
-                split_oix(weights_format, gi[aop.out_lts_[0].id_], oi, kernel);
-                strides = aop.attrs_["strides"].s64_vector_;
-                dilations = aop.attrs_["dilations"].s64_vector_;
-                cal_pads(pads_begin, pads_end, aop, spatial_dims, strides,
-                        kernel, false);
-                aop.attrs_["pads_begin"].s64_vector_ = pads_begin;
-                aop.attrs_["pads_end"].s64_vector_ = pads_end;
+                err = conv_prologue(
+                        gi[aop.in_lts_[0].id_], gi[aop.out_lts_[0].id_], false);
                 break;
             // infer_interpolate_output_shape
             case dnnl::graph::op::kind::Interpolate:
@@ -750,14 +908,30 @@ int flex_rewrite_t::infer_output_shape(
                 } else {
                     data_format = "NXC";
                 }
+                if (gi[in0].size() < 2) {
+                    err = rank_reason(gi[in0].size(), 2);
+                    break;
+                }
                 split_ncx(data_format, gi[in0], n, c, x);
                 if (aop.attrs_.find("scales") != aop.attrs_.end()) {
+                    const auto &scales = aop.attrs_["scales"].f32_vector_;
+                    if (scales.size() < x.size()) {
+                        err = "attribute \'scales\' has "
+                                + std::to_string(scales.size())
+                                + " values, expected "
+                                + std::to_string(x.size());
+                        break;
+                    }
                     for (size_t i = 0; i < x.size(); i++) {
-                        x[i] = x[i] * aop.attrs_["scales"].f32_vector_[i];
+                        if (is_unknown(x[i])) continue;
+                        x[i] = x[i] * scales[i];
                     }
                 } else if (aop.attrs_.find("sizes") != aop.attrs_.end()) {
+                    const auto &sizes = aop.attrs_["sizes"].s64_vector_;
+                    err = attr_size_reason("sizes", sizes, x.size());
+                    if (!err.empty()) break;
                     for (size_t i = 0; i < x.size(); i++) {
-                        x[i] = aop.attrs_["sizes"].s64_vector_[i];
+                        x[i] = sizes[i];
                     }
                 }
                 merge_ncx(data_format, gi[out0], n, c, x);
@@ -787,6 +961,10 @@ int flex_rewrite_t::infer_output_shape(
                         size_t out2 = aop.out_lts_[2].id_;
                         gi[out1].clear();
                         gi[out2].clear();
+                        if (gi[in0].empty()) {
+                            err = rank_reason(0, 1);
+                            break;
+                        }
                         // mean/var shape is N,C
                         std::vector<int64_t> mv_shape = {gi[in0][0], groups};
                         gi[out1] = mv_shape;
@@ -811,7 +989,8 @@ int flex_rewrite_t::infer_output_shape(
                             != aop.attrs_.end()) {
                         axis = aop.attrs_["begin_norm_axis"].s64_value_;
                     }
-                    axis = axis >= 0 ? axis : gi[in0].size() + axis;
+                    err = normalize_axis(axis, gi[in0].size());
+                    if (!err.empty()) break;
                     if (aop.out_lts_.size() == 3) {
                         size_t out1 = aop.out_lts_[1].id_,
                                out2 = aop.out_lts_[2].id_;
@@ -859,37 +1038,28 @@ int flex_rewrite_t::infer_output_shape(
                     y[y.size() - 1] = y[y.size() - 2];
                     y[y.size() - 2] = tmp;
                 }
+                if (x.empty() || y.empty()) {
+                    err = rank_reason(std::min(x.size(), y.size()), 1);
+                    break;
+                }
+                // A reduction dimension mismatch doesn't affect the output
+                // shape and is left for the library to report.
                 if (x.size() == 1 && y.size() == 1) {
                     gi[out0] = {};
                 } else if (x.size() == 1) {
-                    assert(x[0] == y[y.size() - 2]);
                     n = y[y.size() - 1];
                     y.pop_back();
                     y[y.size() - 1] = n;
                     gi[out0] = y;
                 } else if (y.size() == 1) {
-                    assert(x[x.size() - 1] == y[0]);
                     x.pop_back();
                     gi[out0] = x;
                 } else {
-                    // Check that K is consistent in updated inputs.
-                    if (x[x.size() - 1] != y[y.size() - 2]) {
-                        BENCHDNN_PRINT(0,
-                                "Error: updated shapes are not consistent. "
-                                "Expected element \'%lld\' from \'%s\' to be "
-                                "equal to element \'%lld\' from \'%s\'.\n",
-                                (long long)(x[x.size() - 1]),
-                                stdvec2string(x).c_str(),
-                                (long long)(y[y.size() - 2]),
-                                stdvec2string(y).c_str());
-                        SAFE(FAIL, WARN);
-                    }
-                    size_t M = x[x.size() - 2];
-                    size_t N = y[y.size() - 1];
+                    const int64_t M = x[x.size() - 2];
+                    const int64_t N = y[y.size() - 1];
                     dims_t x_batch(x.begin(), x.end() - 2);
                     dims_t y_batch(y.begin(), y.end() - 2);
-                    broadcast(x_batch, y_batch, gi[out0], stdvec2string(x),
-                            stdvec2string(y));
+                    broadcast(x_batch, y_batch, gi[out0]);
                     gi[out0].push_back(M);
                     gi[out0].push_back(N);
                 }
@@ -911,21 +1081,27 @@ int flex_rewrite_t::infer_output_shape(
                 out0 = aop.out_lts_[0].id_;
 
                 if (aop.attrs_.find("axes") != aop.attrs_.end()) {
-                    gi[out0] = gi[in0];
+                    const auto &in_dims = gi[in0];
                     auto axes = aop.attrs_["axes"].s64_vector_;
                     auto keep_dims = false;
                     if (aop.attrs_.find("keep_dims") != aop.attrs_.end()) {
                         keep_dims = aop.attrs_["keep_dims"].bool_value_;
                     }
-                    for (size_t i = 0; i < axes.size(); i++) {
-                        gi[out0][(gi[in0].size() + axes[i]) % gi[in0].size()]
-                                = keep_dims ? 1 : 0;
+                    std::vector<bool> reduced(in_dims.size(), false);
+                    for (auto a : axes) {
+                        err = normalize_axis(a, in_dims.size());
+                        if (!err.empty()) break;
+                        reduced[a] = true;
                     }
-                    if (!keep_dims) {
-                        gi[out0].erase(std::remove(gi[out0].begin(),
-                                               gi[out0].end(), 0),
-                                gi[out0].end());
+                    if (!err.empty()) break;
+                    dims_t out_dims;
+                    for (size_t i = 0; i < in_dims.size(); i++) {
+                        if (!reduced[i])
+                            out_dims.push_back(in_dims[i]);
+                        else if (keep_dims)
+                            out_dims.push_back(1);
                     }
+                    gi[out0] = out_dims;
                 }
                 break;
             // infer_select_output_shape
@@ -934,11 +1110,15 @@ int flex_rewrite_t::infer_output_shape(
                 out0 = aop.out_lts_[0].id_;
                 if (auto_broadcast == "none") {
                     gi[out0] = gi[in0];
+                    if (gi[aop.in_lts_[1].id_] != gi[out0]
+                            || gi[aop.in_lts_[2].id_] != gi[out0])
+                        std::fill(gi[out0].begin(), gi[out0].end(),
+                                DNNL_GRAPH_UNKNOWN_DIM);
                 } else {
                     broadcast(gi[aop.in_lts_[1].id_], gi[aop.in_lts_[2].id_],
                             gi[out0]);
-                    // one way broadcast only check whether cond can broadcast to the output
-                    // no need to do one way broadcast
+                    // `cond` is one-way broadcast to the output.
+                    one_way_broadcast(gi[in0], gi[out0]);
                 }
                 break;
             // infer_static_reshape_output_shape
@@ -950,19 +1130,35 @@ int flex_rewrite_t::infer_output_shape(
                 axis = -1;
                 for (size_t i = 0; i < adims.size(); i++) {
                     if (adims[i] == 0 && special_zero) {
+                        if (i >= gi[in0].size()) {
+                            err = "attribute \'shape\' copies dimension "
+                                    + std::to_string(i)
+                                    + " that is out of range for rank "
+                                    + std::to_string(gi[in0].size());
+                            break;
+                        }
                         adims[i] = gi[in0][i];
                     } else if (adims[i] == -1) {
                         axis = i;
                     }
                 }
-                in_size = out_size = 1;
-                for (size_t i = 0; i < gi[in0].size(); i++) {
-                    in_size = gi[in0][i] >= 0 ? in_size * gi[in0][i] : in_size;
+                if (!err.empty()) break;
+                if (axis != -1) {
+                    in_size = out_size = 1;
+                    bool is_known = true;
+                    for (size_t i = 0; i < gi[in0].size(); i++) {
+                        is_known = is_known && !is_unknown(gi[in0][i]);
+                        in_size *= gi[in0][i];
+                    }
+                    for (size_t i = 0; i < adims.size(); i++) {
+                        if (static_cast<int64_t>(i) == axis) continue;
+                        is_known = is_known && !is_unknown(adims[i]);
+                        out_size *= adims[i];
+                    }
+                    // A volume mismatch is left for the library to report.
+                    if (is_known && out_size != 0 && in_size % out_size == 0)
+                        adims[axis] = in_size / out_size;
                 }
-                for (size_t i = 0; i < adims.size(); i++) {
-                    out_size = adims[i] >= 0 ? out_size * adims[i] : out_size;
-                }
-                if (axis != -1) { adims[axis] = in_size / out_size; }
                 gi[out0] = adims;
                 break;
             // infer_static_transpose_output_shape
@@ -976,9 +1172,17 @@ int flex_rewrite_t::infer_output_shape(
                         gi[out0].push_back(gi[in0][gi[in0].size() - i - 1]);
                     }
                 } else {
-                    for (size_t i = 0; i < gi[in0].size(); i++) {
-                        gi[out0].push_back(gi[in0][(gi[in0].size() + adims[i])
-                                % gi[in0].size()]);
+                    if (adims.size() != gi[in0].size()) {
+                        err = "attribute \'order\' has "
+                                + std::to_string(adims.size())
+                                + " values, expected "
+                                + std::to_string(gi[in0].size());
+                        break;
+                    }
+                    for (auto a : adims) {
+                        err = normalize_axis(a, gi[in0].size());
+                        if (!err.empty()) break;
+                        gi[out0].push_back(gi[in0][a]);
                     }
                 }
                 break;
@@ -995,7 +1199,8 @@ int flex_rewrite_t::infer_output_shape(
                     if (aop.attrs_.find("axis") != aop.attrs_.end()) {
                         axis = aop.attrs_["axis"].s64_value_;
                     }
-                    axis = axis >= 0 ? axis : gi[out0].size() + axis;
+                    err = normalize_axis(axis, gi[out0].size());
+                    if (!err.empty()) break;
                     logical_tensor::dims out1_dims = gi[out0];
                     out1_dims[axis] = 1;
                     gi[out1] = out1_dims;
@@ -1007,6 +1212,11 @@ int flex_rewrite_t::infer_output_shape(
             // no output, do nothing
             case dnnl::graph::op::kind::End:
             case dnnl::graph::op::kind::LastSymbol: break;
+        }
+
+        if (!err.empty()) {
+            print_infer_error(aop, gi, dgraph.get_input_ports(), err);
+            SAFE(FAIL, WARN);
         }
 
         // update the shape and strides for input tensors.

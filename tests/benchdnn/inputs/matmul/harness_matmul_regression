@@ -91,3 +91,7 @@
 # AMX relaxed accumulation used the bf16/f16 dst as the K-chunk C buffer for int8 too, which gave wrong results.
 --reset --impl=brg --dt=s8:u4:f16 --attr-acc-mode=relaxed 64x4096:4096x64_n"int8_relaxed_acc_mode"
 --reset --impl=brg --dt=u8:u8:bf16 --attr-acc-mode=any --attr-scales=wei:per_ocic:f32:128x1 64x4096:4096x64_n"int8_any_acc_mode"
+# K=0 must write zeros, plus bias and post-ops, to dst.
+--reset --dt=f32,bf16,u8:s8:f32,u8:s8:s32 --bia-dt=f32 8x0:0x8_n"zero_k_bias"
+--reset --dt=f32,u8:s8:s32 --bia-dt=f32 --attr-scales=src:common:2+dst:common:4 --attr-post-ops=add:f32:per_oc+relu 8x0:0x8_n"zero_k_bias_scales_po"
+--reset --dt=f32 --stag=abc --wtag=abc --dtag=abc --bia-dt=f32 --attr-post-ops=sum 2x8x0:1x0x8_n"zero_k_batch_bias_sum"

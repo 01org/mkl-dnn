@@ -928,6 +928,10 @@ int flex_rewrite_t::rewrite(deserialized_graph_t &dgraph) {
         SAFE(op_attrs_rewrite(dgraph), WARN);
     }
 
+    // rewrite op kinds. Must precede shape inference so that inputs of removed
+    // ops, e.g. a mask without a user-provided shape, don't take part in it.
+    SAFE(op_kind_rewrite(dgraph), WARN);
+
     // infer output shapes of the graph.
     SAFE(infer_output_shape(dgraph, change_stride), WARN);
 
@@ -936,9 +940,6 @@ int flex_rewrite_t::rewrite(deserialized_graph_t &dgraph) {
 
     // set the scales and zero points properly based on user input.
     SAFE(quantized_graph_rewrite(dgraph), WARN);
-
-    // rewrite op kinds
-    SAFE(op_kind_rewrite(dgraph), WARN);
 
     // rewrite graph-level attributes, such as floating-point math mode.
     SAFE(graph_attrs_rewrite(dgraph), WARN);
@@ -1807,6 +1808,7 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
         }
     }
 
+    dgraph.remove_unused_input_ports();
     return OK;
 }
 

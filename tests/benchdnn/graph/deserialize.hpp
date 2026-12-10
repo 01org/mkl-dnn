@@ -125,6 +125,8 @@ struct deserialized_graph_t {
     const std::vector<size_t> &get_output_ports() const {
         return output_ports_;
     }
+    // Drops input ports that no op consumes, e.g. after an op removal.
+    void remove_unused_input_ports();
 
     std::vector<deserialized_op_t> ops_;
     // record all tensors id and its dims

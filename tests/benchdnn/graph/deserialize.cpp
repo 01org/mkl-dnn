@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -546,6 +547,21 @@ void deserialized_graph_t::load(const std::string &pass_config_json) {
     // detect whether the parsed graph belongs to any specific patterns that
     // requires special handling, such as SDPA.
     detect_recognized_patterns();
+}
+
+void deserialized_graph_t::remove_unused_input_ports() {
+    const auto is_unused = [this](size_t lt_id) {
+        return std::none_of(ops_.begin(), ops_.end(),
+                [lt_id](const deserialized_op_t &aop) {
+            return std::any_of(aop.in_lts_.begin(), aop.in_lts_.end(),
+                    [lt_id](const deserialized_lt_t &lt) {
+                return lt.id_ == lt_id;
+            });
+        });
+    };
+    input_ports_.erase(
+            std::remove_if(input_ports_.begin(), input_ports_.end(), is_unused),
+            input_ports_.end());
 }
 
 // Prints the lt in the plain string format: `(id):dt:shape`.

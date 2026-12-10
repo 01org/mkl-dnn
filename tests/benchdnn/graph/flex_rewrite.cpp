@@ -151,6 +151,12 @@ bool has_unknown(std::initializer_list<int64_t> dims) {
     return std::any_of(dims.begin(), dims.end(), is_unknown);
 }
 
+// Negative dims cover both `DNNL_GRAPH_UNKNOWN_DIM` and `-1` from JSON files.
+bool is_known(const dims_t &dims) {
+    return std::all_of(
+            dims.begin(), dims.end(), [](int64_t d) { return d >= 0; });
+}
+
 // Conflicting dimensions are left unknown instead of being reported: the
 // library owns graph validation and rejects such a graph with its own
 // diagnostics, while the unknown dimension marks where the conflict is.
@@ -443,6 +449,7 @@ std::string infer_concat(deserialized_op_t &aop, shapes_t &shapes) {
     int64_t axis = aop.attrs_["axis"].s64_value_;
     std::string err = normalize_axis(axis, src0.size());
     if (!err.empty()) return err;
+    dims_t dst = src0;
     int64_t concat_dim = 0;
     for (size_t i = 0; i < aop.in_lts_.size(); i++) {
         const auto &in_dims = shapes[in_id(aop, i)];
@@ -451,10 +458,13 @@ std::string infer_concat(deserialized_op_t &aop, shapes_t &shapes) {
             concat_dim = DNNL_GRAPH_UNKNOWN_DIM;
         else
             concat_dim += in_dims[axis];
+        for (size_t d = 0; d < std::min(dst.size(), in_dims.size()); d++) {
+            if (d != static_cast<size_t>(axis) && in_dims[d] != dst[d])
+                dst[d] = DNNL_GRAPH_UNKNOWN_DIM;
+        }
     }
-    dims_t &dst = shapes[out_id(aop, 0)];
-    dst = src0;
     dst[axis] = concat_dim;
+    shapes[out_id(aop, 0)] = dst;
     return {};
 }
 
@@ -677,8 +687,8 @@ std::string infer_matmul(deserialized_op_t &aop, shapes_t &shapes) {
     transpose_last_two(aop, "transpose_b", b_dims);
     if (a_dims.empty() || b_dims.empty())
         return rank_reason(std::min(a_dims.size(), b_dims.size()), 1);
-    // A reduction dimension mismatch doesn't affect the output shape and is
-    // left for the library to report.
+    const int64_t a_k = a_dims.back();
+    const int64_t b_k = b_dims[b_dims.size() == 1 ? 0 : b_dims.size() - 2];
     if (a_dims.size() == 1 && b_dims.size() == 1) {
         dst = {};
     } else if (a_dims.size() == 1) {
@@ -696,6 +706,10 @@ std::string infer_matmul(deserialized_op_t &aop, shapes_t &shapes) {
         dst.push_back(M);
         dst.push_back(N);
     }
+    // The output shape doesn't depend on K, so a K mismatch marks the whole
+    // output as unknown to expose the conflict.
+    if (a_k >= 0 && b_k >= 0 && a_k != b_k)
+        std::fill(dst.begin(), dst.end(), DNNL_GRAPH_UNKNOWN_DIM);
     return {};
 }
 
@@ -760,21 +774,28 @@ std::string infer_static_reshape(deserialized_op_t &aop, shapes_t &shapes) {
             axis = i;
         }
     }
-    if (axis != -1) {
-        int64_t in_size = 1, out_size = 1;
-        bool is_known = true;
-        for (size_t i = 0; i < src.size(); i++) {
-            is_known = is_known && !is_unknown(src[i]);
+    int64_t in_size = 1, out_size = 1;
+    bool is_known = true;
+    for (size_t i = 0; i < src.size(); i++) {
+        if (src[i] < 0)
+            is_known = false;
+        else
             in_size *= src[i];
-        }
-        for (size_t i = 0; i < dst_dims.size(); i++) {
-            if (static_cast<int64_t>(i) == axis) continue;
-            is_known = is_known && !is_unknown(dst_dims[i]);
+    }
+    for (size_t i = 0; i < dst_dims.size(); i++) {
+        if (static_cast<int64_t>(i) == axis) continue;
+        if (dst_dims[i] < 0)
+            is_known = false;
+        else
             out_size *= dst_dims[i];
-        }
-        // A volume mismatch is left for the library to report.
-        if (is_known && out_size != 0 && in_size % out_size == 0)
-            dst_dims[axis] = in_size / out_size;
+    }
+    // A volume mismatch marks the output as unknown to expose the conflict.
+    if (axis != -1) {
+        dst_dims[axis] = is_known && out_size != 0 && in_size % out_size == 0
+                ? in_size / out_size
+                : DNNL_GRAPH_UNKNOWN_DIM;
+    } else if (is_known && in_size != out_size) {
+        std::fill(dst_dims.begin(), dst_dims.end(), DNNL_GRAPH_UNKNOWN_DIM);
     }
     shapes[out_id(aop, 0)] = dst_dims;
     return {};
@@ -1151,17 +1172,30 @@ int flex_rewrite_t::linked_shape_and_attr_rewrite(
 //   input tensors and returns FAIL. Continuing would read out of bounds or
 //   produce numbers with no meaning.
 // * When inputs are computable but conflict with each other (non-broadcastable
-//   dims, a MatMul K mismatch, a reshape volume mismatch, a Select `cond` not
-//   broadcastable to the output), the affected output dims are set to
-//   DNNL_GRAPH_UNKNOWN_DIM and inference continues. The library rejects such a
-//   graph, and the unknown dims point at the conflicting op. A library
-//   accepting the conflicting inputs is a library bug.
+//   dims, mismatching concat dims, a MatMul K mismatch, a reshape volume
+//   mismatch, a Select `cond` not broadcastable to the output), the affected
+//   output dims, or the whole output when no single dim is affected, are set
+//   to DNNL_GRAPH_UNKNOWN_DIM and inference continues. An op with known
+//   inputs and unknown outputs is recorded as conflicting: the library must
+//   reject it, and accepting it is a library bug reported at partition
+//   compilation.
 // * Unknown input dims propagate as unknown output dims, so a single conflict
 //   doesn't turn into a cascade of benchdnn failures downstream.
 int flex_rewrite_t::infer_output_shape(
         deserialized_graph_t &dgraph, bool change_stride) {
     auto &shapes = dgraph.graph_tensors_;
     const auto &infer_fns = get_infer_fns();
+    // Shapes absent from the map aren't computed by benchdnn, which is neither
+    // a known input nor a conflicting output; both defaults avoid flagging an
+    // op.
+    const auto is_known_input = [&](const deserialized_lt_t &lt) {
+        const auto s = shapes.find(lt.id_);
+        return s != shapes.end() && is_known(s->second);
+    };
+    const auto is_known_output = [&](const deserialized_lt_t &lt) {
+        const auto s = shapes.find(lt.id_);
+        return s == shapes.end() || is_known(s->second);
+    };
     for (auto &aop : dgraph.ops_) {
         // A non-empty reason means the shapes can't be computed at all, as
         // opposed to conflicting values, which are left for the library.
@@ -1172,6 +1206,18 @@ int flex_rewrite_t::infer_output_shape(
             print_infer_error(aop, shapes, dgraph.get_input_ports(), err);
             SAFE(FAIL, WARN);
         }
+
+        // TODO: only broadcast, concat, MatMul K, reshape volume and Select
+        // `cond` conflicts are marked. Other ops don't cross-check secondary
+        // inputs, e.g., convolution channels, BiasAdd bias, normalization
+        // parameters, quantization scales and zero points, Interpolate
+        // `sizes`/`scales`.
+        if (it != infer_fns.end()
+                && std::all_of(
+                        aop.in_lts_.begin(), aop.in_lts_.end(), is_known_input)
+                && !std::all_of(aop.out_lts_.begin(), aop.out_lts_.end(),
+                        is_known_output))
+            dgraph.conflicting_op_ids_.insert(aop.id_);
 
         // update the shape and strides for input tensors.
         const auto &input_ports = dgraph.get_input_ports();

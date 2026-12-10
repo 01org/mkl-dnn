@@ -138,6 +138,9 @@ struct deserialized_graph_t {
     // need to maintain for further use
     std::map<size_t, std::string> lt_2_mtag_;
     std::vector<size_t> graph_inputs_with_mb_;
+    // Ops with conflicting input dims found by shape inference. The library
+    // must reject a partition containing any of them.
+    std::unordered_set<size_t> conflicting_op_ids_;
 
     // returns an op based on its ID.
     const deserialized_op_t &get_op(size_t id) const;

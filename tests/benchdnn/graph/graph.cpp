@@ -153,6 +153,15 @@ void replace_with_queried_logical_tensors(
     }
 }
 
+// `get_dims()` throws on an unknown rank, which is unknown dims as well.
+bool has_known_dims(const dnnl::graph::logical_tensor &lt) {
+    try {
+        const auto dims = lt.get_dims();
+        return std::all_of(
+                dims.begin(), dims.end(), [](int64_t d) { return d >= 0; });
+    } catch (const dnnl::error &) { return false; }
+}
+
 /// Record queried logical tensor in a map
 ///
 /// @param lts a list of logical tensors used to provide ids
@@ -780,6 +789,26 @@ int doit(const prb_t *prb, res_t *res) {
                     "Rerun with ONEDNN_VERBOSE=check for the reason.",
                     i, ops_str.c_str());
             return FAIL;
+        }
+
+        // The library must reject unknown or conflicting dims of a partition,
+        // otherwise the reference fails later for an unrelated reason.
+        for (const auto &lt : inputs) {
+            if (has_known_dims(lt)) continue;
+            BENCHDNN_PRINTF(0,
+                    "Error: partition #%zu compiled with unknown dims of input "
+                    "tensor %zu.",
+                    i, lt.get_id());
+            return res->state = FAILED, FAIL;
+        }
+        for (size_t op_id : partitions[i].get_ops()) {
+            if (dg.conflicting_op_ids_.count(op_id) == 0) continue;
+            const std::string op_str = dg.get_op(op_id).get_brief_string();
+            BENCHDNN_PRINTF(0,
+                    "Error: partition #%zu compiled with conflicting input "
+                    "dims of op %s.",
+                    i, op_str.c_str());
+            return res->state = FAILED, FAIL;
         }
 
         record_queried_logical_tensors(

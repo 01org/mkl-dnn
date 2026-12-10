@@ -493,8 +493,10 @@ status_t matmul_attr_check(const matmul_desc_t &desc, const engine_t *engine,
 
             // Src M-group would apply the same scale to multiple tokens, which
             // is not how current models work.
-            VCHECK_MATMUL_UNIMPL(
-                    src_scale_group_m == 1, VERBOSE_UNSUPPORTED_SCALES_CFG);
+            if (engine->kind() == engine_kind::cpu) {
+                VCHECK_MATMUL_UNIMPL(
+                        src_scale_group_m == 1, VERBOSE_UNSUPPORTED_SCALES_CFG);
+            }
 
             // A group size must divide the corresponding dimension, otherwise
             // the quantization is ill-defined.

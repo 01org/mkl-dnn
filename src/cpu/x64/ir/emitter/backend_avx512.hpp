@@ -34,6 +34,7 @@
 
 #include <bitset>
 #include <cassert>
+#include <cstdint>
 
 #include "common/c_types_map.hpp"
 #include "cpu/x64/ir/emitter/emitter.hpp"
@@ -70,6 +71,7 @@ struct avx512_backend_t {
 
     // Load a full vector. The pair of data types selects the form:
     //   f32  -> f32   plain move
+    //   s32  -> s32   plain integer move
     //   bf16 -> bf16  plain move
     //   bf16 -> f32   half a register read and widened
     //   f16  -> f32   half a register read and widened
@@ -86,6 +88,8 @@ struct avx512_backend_t {
         } else if (mem_dt == reg_dt
                 && utils::one_of(reg_dt, data_type::f32, data_type::bf16)) {
             gen().vmovups(Xbyak::Zmm(d), addr);
+        } else if (mem_dt == data_type::s32 && reg_dt == data_type::s32) {
+            gen().vmovdqu32(Xbyak::Zmm(d), addr);
         } else if (mem_dt == data_type::bf16 && reg_dt == data_type::f32) {
             gen().vpmovzxwd(Xbyak::Zmm(d), addr);
             gen().vpslld(Xbyak::Zmm(d), Xbyak::Zmm(d), 16);
@@ -106,6 +110,8 @@ struct avx512_backend_t {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vmovups(addr, Xbyak::Zmm(s));
+        } else if (mem_dt == data_type::s32 && reg_dt == data_type::s32) {
+            gen().vmovdqu32(addr, Xbyak::Zmm(s));
         } else if (mem_dt == data_type::bf16 && reg_dt == data_type::f32) {
             JIT_ASSERT(is_superset(isa, avx512_core_bf16)
                     && "vstore: bf16 needs avx512_core_bf16");
@@ -123,6 +129,8 @@ struct avx512_backend_t {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32)
             gen().vmovss(Xbyak::Xmm(d), addr);
+        else if (mem_dt == data_type::s32 && reg_dt == data_type::s32)
+            gen().vmovd(Xbyak::Xmm(d), addr);
         else { JIT_ASSERT(!"vload_scalar: dtype not implemented"); }
     }
 
@@ -132,6 +140,8 @@ struct avx512_backend_t {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32)
             gen().vmovss(addr, Xbyak::Xmm(s));
+        else if (mem_dt == data_type::s32 && reg_dt == data_type::s32)
+            gen().vmovd(addr, Xbyak::Xmm(s));
         else { JIT_ASSERT(!"vstore_scalar: dtype not implemented"); }
     }
 
@@ -142,6 +152,8 @@ struct avx512_backend_t {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vbroadcastss(Xbyak::Zmm(d), addr);
+        } else if (mem_dt == data_type::s32 && reg_dt == data_type::s32) {
+            gen().vpbroadcastd(Xbyak::Zmm(d), addr);
         } else if (mem_dt == data_type::bf16 && reg_dt == data_type::f32) {
             gen().vpbroadcastw(Xbyak::Zmm(d), addr);
             gen().vpslld(Xbyak::Zmm(d), Xbyak::Zmm(d), 16);
@@ -164,9 +176,59 @@ struct avx512_backend_t {
         }
     }
 
+    // Each mask bit covers one four-byte group.
+    void vload_packed(
+            int d, int base, dim_t disp, data_type_t dt, int mask = -1) {
+        JIT_ASSERT(utils::one_of(dt, data_type::u8, data_type::s8)
+                && "vload_packed: expected u8 or s8");
+        JIT_ASSERT(jit_generator_t::imm_fits_int32(disp));
+        const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
+        if (mask >= 0)
+            gen().vmovdqu32(
+                    Xbyak::Zmm(d) | Xbyak::Opmask(mask) | gen().T_z, addr);
+        else
+            gen().vmovdqu32(Xbyak::Zmm(d), addr);
+    }
+
+    void vload_packed_bcast(int d, int base, dim_t disp, data_type_t dt) {
+        JIT_ASSERT(utils::one_of(dt, data_type::u8, data_type::s8)
+                && "vload_packed_bcast: expected u8 or s8");
+        JIT_ASSERT(jit_generator_t::imm_fits_int32(disp));
+        gen().vpbroadcastd(
+                Xbyak::Zmm(d), gen().ptr[Xbyak::Reg64(base) + (int)disp]);
+    }
+
+    void vload_packed_bcast_partial(int d, int base, dim_t disp, data_type_t dt,
+            dim_t n_bytes, int workspace) {
+        JIT_ASSERT(utils::one_of(dt, data_type::u8, data_type::s8)
+                && "partial packed broadcast: expected u8 or s8");
+        JIT_ASSERT(n_bytes >= 1 && n_bytes <= 3
+                && "partial packed broadcast: expected 1..3 bytes");
+        JIT_ASSERT(disp >= INT32_MIN && disp <= INT32_MAX - (n_bytes - 1)
+                && "partial packed broadcast: displacement overflows int32");
+        JIT_ASSERT(workspace != base
+                && "partial packed broadcast: workspace aliases base");
+        const Xbyak::Reg64 ptr(base);
+        const Xbyak::Reg32 tmp(workspace);
+        if (n_bytes == 1) {
+            gen().movzx(tmp, gen().byte[ptr + (int)disp]);
+        } else if (n_bytes == 2) {
+            gen().movzx(tmp, gen().word[ptr + (int)disp]);
+        } else {
+            // Read only the third byte and the first word. Replacing the low
+            // word after shifting preserves byte 2 and leaves byte 3 zero.
+            gen().movzx(tmp, gen().byte[ptr + (int)(disp + 2)]);
+            gen().shl(tmp, 16);
+            gen().mov(Xbyak::Reg16(workspace), gen().word[ptr + (int)disp]);
+        }
+        gen().vpbroadcastd(Xbyak::Zmm(d), tmp);
+    }
+
     void vadd(int d, int s, data_type_t dt) { // dst += s0
         if (dt == data_type::f32)
             gen().vaddps(Xbyak::Zmm(d), Xbyak::Zmm(d), Xbyak::Zmm(s));
+        else if (dt == data_type::s32)
+            gen().vpaddd(Xbyak::Zmm(d), Xbyak::Zmm(d), Xbyak::Zmm(s));
         else { JIT_ASSERT(!"vadd: dtype not implemented"); }
     }
 
@@ -176,19 +238,25 @@ struct avx512_backend_t {
         else { JIT_ASSERT(!"vmul: dtype not implemented"); }
     }
 
-    // dst += a * b. The multiplicand dtype `src_dt` selects the instruction.
-    // The accumulator (dst) is always f32. An f16 multiplicand, and a bf16 one
-    // that is not consumed by `vdpbf16ps`, arrives here as f32, widened by the
-    // load (see `vload`).
-    void vdot(int d, int a, int b, data_type_t src_dt) {
-        if (src_dt == data_type::f32) {
+    // Select by all three types: INT8 signedness and operand order matter.
+    // Each INT8 dword accumulates four products, without saturation.
+    void vdot(int d, int a, int b, data_type_t dst_dt, data_type_t a_dt,
+            data_type_t b_dt) {
+        if (dst_dt == data_type::f32 && a_dt == data_type::f32
+                && b_dt == data_type::f32) {
             gen().vfmadd231ps(Xbyak::Zmm(d), Xbyak::Zmm(a), Xbyak::Zmm(b));
-        } else if (src_dt == data_type::bf16) {
+        } else if (dst_dt == data_type::f32 && a_dt == data_type::bf16
+                && b_dt == data_type::bf16) {
             JIT_ASSERT(is_superset(isa, avx512_core_bf16)
                     && "vdot: bf16 needs avx512_core_bf16");
             gen().vdpbf16ps(Xbyak::Zmm(d), Xbyak::Zmm(a), Xbyak::Zmm(b));
+        } else if (dst_dt == data_type::s32 && a_dt == data_type::u8
+                && b_dt == data_type::s8) {
+            JIT_ASSERT(is_superset(isa, avx512_core_vnni)
+                    && "vdot: u8*s8 needs avx512_core_vnni");
+            gen().vpdpbusd(Xbyak::Zmm(d), Xbyak::Zmm(a), Xbyak::Zmm(b));
         } else {
-            JIT_ASSERT(!"vdot: dtype not implemented");
+            JIT_ASSERT(!"vdot: operand dtype combination not implemented");
         }
     }
 
@@ -245,6 +313,8 @@ struct avx512_backend_t {
             gen().vmovrsd(Xbyak::Zmm(d) | k | gen().T_z, addr);
         } else if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vmovups(Xbyak::Zmm(d) | k | gen().T_z, addr);
+        } else if (mem_dt == data_type::s32 && reg_dt == data_type::s32) {
+            gen().vmovdqu32(Xbyak::Zmm(d) | k | gen().T_z, addr);
         } else if (mem_dt == data_type::bf16 && reg_dt == data_type::bf16) {
             gen().vmovdqu16(Xbyak::Zmm(d) | k | gen().T_z, addr);
         } else if (mem_dt == data_type::bf16 && reg_dt == data_type::f32) {
@@ -275,6 +345,8 @@ struct avx512_backend_t {
             const Xbyak::Ymm cvt(lowest_unused_reg(unused_regs));
             gen().vcvtneps2bf16(cvt, Xbyak::Zmm(s));
             gen().vmovdqu16(addr | k, cvt);
+        } else if (mem_dt == data_type::s32 && reg_dt == data_type::s32) {
+            gen().vmovdqu32(addr | k, Xbyak::Zmm(s));
         } else {
             JIT_ASSERT(!"vstore_masked: dtype not implemented");
         }

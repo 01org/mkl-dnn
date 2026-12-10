@@ -265,6 +265,90 @@ configurations are rejected. These configurations fall back to a classic kernel.
 This means the same requirements are expressed in two places: the support checks
 and the lowering logic. Changes to either must keep them in sync.
 
+### Packed INT8 VNNI operations
+
+The AVX-512 backend supports `vdot(s32_dst, u8_a, s8_b)` on
+`avx512_core_vnni` (or a superset). Operand order is significant: `a` is
+unsigned, `b` is signed. Each of the 16 dword accumulator lanes computes
+
+```text
+dst[n] += sum(i=0..3, unsigned(a[4*n+i]) * signed(b[4*n+i]))
+```
+
+Lowering uses `vpdpbusd`, not its saturating variant. `vdot` and `vadd` on s32
+wrap modulo 2^32 and never convert through f32. Selection checks the full
+`(dst, a, b)` type tuple; reversed or homogeneous INT8 inputs are unsupported.
+The existing f32 and bf16 dot forms retain their semantics.
+
+Four explicit packed-load operations produce byte vectors without conversion.
+Their destination is `new_vec(data_type::u8)` or `new_vec(data_type::s8)`;
+`mem_dt` is inferred from that destination. All displacements are in bytes.
+
+| Builder API | AVX-512 memory contract / lowering |
+| --- | --- |
+| `vload_packed(dst, base, disp)` | Read 64 bytes as 16 four-byte groups (`vmovdqu32`). |
+| `vload_packed_masked(dst, base, disp, mask)` | One mask bit per four-byte group; inactive groups are zero and not read (`vmovdqu32` with zero masking). |
+| `vload_packed_bcast(dst, base, disp)` | Read exactly four bytes and repeat that group in all 16 dword lanes (`vpbroadcastd`). |
+| `vload_packed_bcast_partial(dst, base, disp, n_bytes)` | Read exactly `n_bytes` (1, 2 or 3), zero the remaining high bytes of the dword, and repeat it in all 16 dword lanes. |
+
+These operations do **not** change `vload_scalar` or `vload_bcast` semantics for
+scalar u8/s8. The full packed broadcast still requires four readable bytes;
+use the partial form for an unpadded A K tail. Both forms preserve byte bit
+patterns (including for s8); unused bytes in the partial form are always zero,
+not sign-extended. Each active B group still needs all four bytes physically
+present. The IR does not infer or insert tensor padding. Packed loads allow
+unaligned addresses.
+
+The partial builder validates the byte count, byte-vector destination, GPR
+base and signed-32-bit displacement range (including the final byte). It
+allocates an internal GPR workspace in `op.s0`, recorded as a definition, not
+a use; the base is read and the vector destination is overwritten. Lowering
+uses `movzx` from a byte or word for counts 1/2. For count 3 it loads byte 2
+with `movzx`, shifts left by 16, then replaces the low word with a 16-bit load.
+Finally `vpbroadcastd` broadcasts the GPR. There is no wider A read, mask
+register, fixed scratch register, or dependency on the old destination value.
+The allocator manages the workspace, including when operands spill. The dump
+includes the byte count and workspace.
+
+For INT8 BRGEMM, logical K and leading dimensions remain unrounded. A is
+`A[m*LDA+k]`, with only K readable bytes required per row. Standard VNNI B is
+`Bpacked[(k/4)*(4*LDB)+n*4+k%4]`: it provides `ceil(K/4)` physical groups
+with group-row stride `4*LDB`. All four bytes of each active N column in the
+last group must be readable. Unused B bytes may have any value because their
+A counterparts are zero. N masks continue to cover whole dwords; they do not
+remove the physical B K-padding requirement.
+
+The AVX-512 backend also supports s32 `vzero`, `vadd`, `vload`, `vstore`,
+`vload_masked`, `vstore_masked`, `vload_scalar`, `vstore_scalar`, and
+`vload_bcast`. Memory operations require `mem_dt == data_type::s32`; masks count
+s32 lanes. Scalar loads clear the other lanes. `vadd` requires matching types.
+No s32 multiply, horizontal reduction, conversions, or post-ops are provided.
+Packed memory and s32 operations only require `avx512_core`, but INT8 `vdot`
+requires `avx512_core_vnni`. AVX2 INT8 lowering is intentionally unsupported;
+callers must reject it before generation, as described above.
+
+For example, with initialized gpr pointers `ap`, `bp`, and `cp`, and a nonempty
+N tail `1 <= n <= 16`:
+
+```cpp
+auto a = ir.new_vec(data_type::u8);
+auto b = ir.new_vec(data_type::s8);
+auto c = ir.new_vec(data_type::s32);
+auto mask = ir.new_mask();
+ir.set_mask_imm(mask, n); // dword groups for B, s32 lanes for C
+ir.vzero(c); // or vload_masked(c, cp, 0, mask, data_type::s32) for beta=1
+ir.vload_packed_bcast(a, ap, 0);
+ir.vload_packed_masked(b, bp, 0, mask);
+ir.vdot(c, a, b);
+ir.vstore_masked(cp, 0, c, mask, data_type::s32);
+```
+
+For full vectors, use the unmasked load/store forms without a mask register.
+The packed builders validate register kinds and byte types; backend checks
+validate supported dot tuples and ISA. Packed load defs/uses include the base,
+destination and (where present) mask, and the debug dump names each packed form
+explicitly. Register spilling preserves all packed and s32 bits unchanged.
+
 ## Tests
 
 The IR, allocator, and emitter have dedicated unit tests

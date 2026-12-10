@@ -125,6 +125,22 @@ struct avx2_backend_t {
         }
     }
 
+    // Packed INT8 operations are intentionally limited to AVX-512 for now.
+    void vload_packed(int /*d*/, int /*base*/, dim_t /*disp*/,
+            data_type_t /*dt*/, int /*mask*/ = -1) {
+        JIT_ASSERT(!"vload_packed: requires AVX-512 backend");
+    }
+
+    void vload_packed_bcast(
+            int /*d*/, int /*base*/, dim_t /*disp*/, data_type_t /*dt*/) {
+        JIT_ASSERT(!"vload_packed_bcast: requires AVX-512 backend");
+    }
+
+    void vload_packed_bcast_partial(int /*d*/, int /*base*/, dim_t /*disp*/,
+            data_type_t /*dt*/, dim_t /*n_bytes*/, int /*workspace*/) {
+        JIT_ASSERT(!"vload_packed_bcast_partial: requires AVX-512 backend");
+    }
+
     void vadd(int d, int s, data_type_t dt) { // dst += s0
         if (dt == data_type::f32)
             gen().vaddps(Xbyak::Ymm(d), Xbyak::Ymm(d), Xbyak::Ymm(s));
@@ -137,10 +153,11 @@ struct avx2_backend_t {
         else { JIT_ASSERT(!"vmul: dtype not implemented"); }
     }
 
-    // dst += a * b. The multiplicand dtype `src_dt` selects the instruction.
-    // f32 inputs use `vfmadd231ps`. The accumulator (dst) is always f32.
-    void vdot(int d, int a, int b, data_type_t src_dt) {
-        if (src_dt == data_type::f32)
+    // Only the f32 accumulator and f32 multiplicands are supported here.
+    void vdot(int d, int a, int b, data_type_t dst_dt, data_type_t a_dt,
+            data_type_t b_dt) {
+        if (dst_dt == data_type::f32 && a_dt == data_type::f32
+                && b_dt == data_type::f32)
             gen().vfmadd231ps(Xbyak::Ymm(d), Xbyak::Ymm(a), Xbyak::Ymm(b));
         else {
             // Only f32 is supported on AVX2 today.

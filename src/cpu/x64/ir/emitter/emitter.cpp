@@ -287,15 +287,45 @@ void emit(backend_t &be, const ir_t &ir, const reg_alloc_result_t &alloc,
                 if (spilled(op.dst)) spill_store(op.dst, d);
                 break;
             }
+            case op_kind_t::vload_packed:
+            case op_kind_t::vload_packed_masked: { // overwrites dst
+                int base = gpr_use(op.mem.base).getIdx();
+                int d = reg_of(op.dst);
+                int m = op.kind == op_kind_t::vload_packed_masked
+                        ? mask_use(op.s1)
+                        : -1;
+                be.vload_packed(d, base, op.mem.disp, dt_of(op.dst), m);
+                if (spilled(op.dst)) spill_store(op.dst, d);
+                break;
+            }
+            case op_kind_t::vload_packed_bcast: { // overwrites dst
+                int base = gpr_use(op.mem.base).getIdx();
+                int d = reg_of(op.dst);
+                be.vload_packed_bcast(d, base, op.mem.disp, dt_of(op.dst));
+                if (spilled(op.dst)) spill_store(op.dst, d);
+                break;
+            }
+            case op_kind_t::vload_packed_bcast_partial: {
+                int base = gpr_use(op.mem.base).getIdx();
+                int d = reg_of(op.dst);
+                int ws = reg_of(op.s0); // overwritten, no reload needed
+                be.vload_packed_bcast_partial(
+                        d, base, op.mem.disp, dt_of(op.dst), op.imm, ws);
+                if (spilled(op.dst)) spill_store(op.dst, d);
+                // The internal workspace has no users, so no spill store.
+                break;
+            }
             case op_kind_t::vdot: { // rmw: reads and writes dst
                 int d = vec_use(op.dst);
                 int a = vec_use(op.s0);
                 int b = vec_use(op.s1);
-                be.vdot(d, a, b, dt_of(op.s0));
+                be.vdot(d, a, b, dt_of(op.dst), dt_of(op.s0), dt_of(op.s1));
                 if (spilled(op.dst)) spill_store(op.dst, d);
                 break;
             }
             case op_kind_t::vadd: { // rmw: reads and writes dst
+                JIT_ASSERT(dt_of(op.dst) == dt_of(op.s0)
+                        && "vadd: operand data types must match");
                 int d = vec_use(op.dst);
                 int s = vec_use(op.s0);
                 be.vadd(d, s, dt_of(op.dst));

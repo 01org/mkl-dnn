@@ -336,6 +336,7 @@ struct conf_t {
         return dt_sz_a() * (bd * compute_path.lda + rd);
     }
 
+    // At an INT8 K tail, B still holds four bytes per active column.
     dim_t b_off(dim_t rd, dim_t ld) const {
         return dt_sz_b()
                 * (rd * compute_path.ldb + ld * compute_path.vnni_granularity);
@@ -366,8 +367,8 @@ struct conf_t {
     dim_t wei_scale_off(dim_t ld) const { return dt_sz_wei_scales() * ld; }
 
     // Load-dimension element the vector `ld` of the block starts at, counted
-    // from where the B and C pointers stand. B and C differ only in the
-    // element size they scale it by.
+    // from where the B and C pointers stand. b_off() accounts for B packing;
+    // c_off() addresses one accumulator element per column.
     dim_t ld_pos(const out_block_t &blk, int ld) const {
         return blk.ld_start + (dim_t)ld * blocking.ld_block;
     }

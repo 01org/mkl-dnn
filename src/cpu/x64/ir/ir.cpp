@@ -158,6 +158,55 @@ void ir_t::vload_bcast(
     ops_.push_back(op);
 }
 
+void ir_t::append_packed_load(
+        op_kind_t kind, vreg_t dst, vreg_t base, dim_t disp, vreg_t mask) {
+    assert((int)dst >= 0 && (int)dst < n_vregs()
+            && vreg_info_[(int)dst].kind == reg_kind_t::vec
+            && (vreg_info_[(int)dst].dt == data_type::u8
+                    || vreg_info_[(int)dst].dt == data_type::s8)
+            && "packed load: dst must be a u8 or s8 vector");
+    assert((int)base >= 0 && (int)base < n_vregs()
+            && vreg_info_[(int)base].kind == reg_kind_t::gpr
+            && "packed load: base must be a gpr");
+    assert((kind != op_kind_t::vload_packed_masked
+                   || ((int)mask >= 0 && (int)mask < n_vregs()
+                           && vreg_info_[(int)mask].kind == reg_kind_t::mask))
+            && "packed load: mask is required");
+    op_t op;
+    op.kind = kind;
+    op.dst = dst;
+    op.s1 = mask;
+    op.mem.base = base;
+    op.mem.disp = disp;
+    op.mem_dt = vreg_info_[(int)dst].dt;
+    ops_.push_back(op);
+}
+
+void ir_t::vload_packed(vreg_t dst, vreg_t base, dim_t disp) {
+    append_packed_load(op_kind_t::vload_packed, dst, base, disp);
+}
+
+void ir_t::vload_packed_masked(
+        vreg_t dst, vreg_t base, dim_t disp, vreg_t mask) {
+    append_packed_load(op_kind_t::vload_packed_masked, dst, base, disp, mask);
+}
+
+void ir_t::vload_packed_bcast(vreg_t dst, vreg_t base, dim_t disp) {
+    append_packed_load(op_kind_t::vload_packed_bcast, dst, base, disp);
+}
+
+void ir_t::vload_packed_bcast_partial(
+        vreg_t dst, vreg_t base, dim_t disp, int n_bytes) {
+    assert(n_bytes >= 1 && n_bytes <= 3
+            && "partial packed broadcast: expected 1..3 bytes");
+    // The three-byte load also encodes disp + 2.
+    assert(disp >= INT32_MIN && disp <= INT32_MAX - (n_bytes - 1)
+            && "partial packed broadcast: displacement overflows int32");
+    append_packed_load(op_kind_t::vload_packed_bcast_partial, dst, base, disp);
+    ops_.back().imm = n_bytes;
+    ops_.back().s0 = new_gpr();
+}
+
 void ir_t::vdot(vreg_t dst, vreg_t a, vreg_t b) {
     op_t op;
     op.kind = op_kind_t::vdot;
@@ -429,8 +478,9 @@ void ir_t::assert_innermost_if(int if_idx) const {
 // - Operations that both read and write the same register (like add_imm,
 //   vdot) count as both a use and a def, because they read the old value
 //   and then overwrite it.
-// - vhreduce only writes its workspace (s0). The lowering overwrites the
-//   workspace before reading it, so its old value is never needed.
+// - vhreduce and vload_packed_bcast_partial only write their workspace (s0).
+//   The lowering overwrites it before reading it, so its old value is never
+//   needed.
 // - A base register used for memory access counts as a read (use),
 //   unless it's a fixed parameter register.
 // - Control operations like loop_end both read and write the loop counter.
@@ -469,8 +519,15 @@ void ir_t::def_use(
         case op_kind_t::vload:
         case op_kind_t::vload_scalar:
         case op_kind_t::vload_bcast:
+        case op_kind_t::vload_packed:
+        case op_kind_t::vload_packed_bcast:
             u(op.mem.base);
             d(op.dst);
+            break;
+        case op_kind_t::vload_packed_bcast_partial:
+            u(op.mem.base);
+            d(op.dst);
+            d(op.s0);
             break;
         case op_kind_t::vstore:
         case op_kind_t::vstore_scalar:
@@ -513,6 +570,7 @@ void ir_t::def_use(
         }
         case op_kind_t::set_mask_imm: d(op.dst); break;
         case op_kind_t::vload_masked:
+        case op_kind_t::vload_packed_masked:
             u(op.mem.base);
             u(op.s1); // mask
             d(op.dst);

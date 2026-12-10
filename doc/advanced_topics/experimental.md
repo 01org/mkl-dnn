@@ -173,6 +173,13 @@ The runtime controls for oneDNN logging are listed as follows:
 | ONEDNN_VERBOSE_NUM_LOGFILES     | Number of rotating logfiles for the logger.                        |
 | ONEDNN_VERBOSE_LOG_WITH_CONSOLE | Enables printing to both stdout and the logfile.                   |
 
+Each message is logged at the spdlog level that matches its
+[verbose severity level](@ref dev_guide_verbose_severity): `critical`,
+`error` (spdlog `err`), `warning` (spdlog `warn`), `info`, `debug` or
+`trace`. The logger threshold is set to the most verbose severity level among
+the enabled verbose flags, so every message enabled by `ONEDNN_VERBOSE` is
+written to the logfile.
+
 ### ONEDNN_EXPERIMENTAL_SYCL_KERNEL_COMPILER
 
 This option enables the experimental SYCL OpenCL online kernel compiler,

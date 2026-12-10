@@ -16,7 +16,6 @@
 *******************************************************************************/
 
 #include <atomic>
-#include <map>
 #include <regex>
 #include <sstream>
 #include <type_traits>
@@ -90,7 +89,7 @@ namespace impl {
 // Versioning is used to communicate breaking verbose lines changes to
 // verbose_converter tool for maintaining compatibility smoother.
 // Numeration uses integers only and goes linearly from 0 to infinity.
-static constexpr char verbose_version[] = "v1";
+static constexpr char verbose_version[] = "v2";
 
 static setting_t<uint32_t> verbose {0};
 
@@ -101,6 +100,41 @@ filter_status_t &filter_status() {
     static filter_status_t filter_status;
     return filter_status;
 }
+
+// Severity levels provide standard logging levels as an alternative to the
+// verbose flags. The level is tracked from verbose initialization and reported
+// in the verbose header: it holds the most verbose recognized level, `off` when
+// no level is given and `undef` when only unrecognized levels are given.
+static severity_t::kind_t &severity_level() {
+    static severity_t::kind_t severity_level = severity_t::off;
+    return severity_level;
+}
+
+#ifdef DNNL_EXPERIMENTAL_LOGGING
+// Converts a severity level to the logging level with the same name. Both
+// follow the standard spdlog levels, so the mapping is one-to-one.
+static log_manager_t::log_level_t severity2log_level(
+        severity_t::kind_t severity) {
+    switch (severity) {
+        case severity_t::critical: return log_manager_t::critical;
+        case severity_t::error: return log_manager_t::error;
+        case severity_t::warning: return log_manager_t::warn;
+        case severity_t::info: return log_manager_t::info;
+        case severity_t::debug: return log_manager_t::debug;
+        case severity_t::trace: return log_manager_t::trace;
+        default: return log_manager_t::off;
+    }
+}
+
+// Sets the logger to the most verbose level among the enabled verbose flags,
+// so that every enabled message passes the logger threshold.
+static void set_log_level(uint32_t verbose_flags) {
+    const log_manager_t &log_manager = log_manager_t::get_log_manager();
+    if (log_manager.is_logger_enabled())
+        log_manager.set_log_level(severity2log_level(
+                severity_t::from_verbose_flags(verbose_flags)));
+}
+#endif
 
 void print_header() noexcept {
     static std::atomic_flag version_printed = ATOMIC_FLAG_INIT;
@@ -175,6 +209,13 @@ void print_header() noexcept {
                     "common,error,filter format is ill-formed and is not "
                     "applied, error: %s\n",
                     filter_status().err_msg.c_str());
+        if (severity_level() == severity_t::undef)
+            verbose_printf(
+                    "common,error,severity level is not recognized and is not "
+                    "applied\n");
+        else if (severity_level() != severity_t::off)
+            verbose_printf("common,info,printing at severity level: %s\n",
+                    severity_t::to_str(severity_level()));
     }
 }
 
@@ -192,7 +233,8 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
         static std::string user_opt = getenv_string_user("VERBOSE");
         auto update_kind = [&](const std::string &s, int &k) {
             // Legacy: we accept values 0,1,2
-            // 0 and none erase previously set flags, including error
+            // 0 and none erase previously set flags, including error and
+            // severity levels
             if (s == "0" || s == "none") k = verbose_t::none;
             if (s == "1") k |= verbose_t::level1;
             if (s == "2") k |= verbose_t::level2;
@@ -214,6 +256,15 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
             if (s.rfind("debuginfo=", 0) == 0)
                 k |= verbose_t::make_debuginfo(
                         std::strtol(s.c_str() + 10, nullptr, 10));
+            // A severity level enables its own flags and those of all more
+            // severe levels. The flags are combined like named flags, so the
+            // most verbose of multiple levels applies. Unrecognized levels are
+            // ignored. Severity levels never set the debuginfo bits.
+            if (s.rfind("severity=", 0) == 0) {
+                const auto severity = severity_t::from_str(s.substr(9));
+                if (severity != severity_t::undef)
+                    k |= severity_t::to_verbose_flags(severity);
+            }
         };
 
         auto update_filter = [&](const std::string &s) -> int {
@@ -283,6 +334,19 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
                 auto filter_str = tok.substr(7);
                 if (!filter_str.empty()) { flags = update_filter(filter_str); }
             }
+            // update severity level
+            if (tok == "0" || tok == "none") severity_level() = severity_t::off;
+            if (tok.rfind("severity=", 0) == 0) {
+                // The most verbose recognized level is used. Unrecognized
+                // values are reported only if no level is recognized.
+                const auto kind = severity_t::from_str(tok.substr(9));
+                auto &level = severity_level();
+                if (kind == severity_t::undef) {
+                    if (level == severity_t::off) level = severity_t::undef;
+                } else if (level == severity_t::undef || kind > level) {
+                    level = kind;
+                }
+            }
             if (pos_en == std::string::npos) break;
         }
 
@@ -290,9 +354,7 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
         verbose.set(val);
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
-        const log_manager_t &log_manager = log_manager_t::get_log_manager();
-        if (log_manager.is_logger_enabled())
-            log_manager.set_log_level(user_opt);
+        set_log_level(verbose.get());
 #endif
     }
 
@@ -1783,12 +1845,15 @@ std::string rt_mds2str(primitive_kind_t prim_kind, const memory_desc_t *src_md,
     return s;
 }
 
-// Designated function to prepend a verbose marker and correspondent version.
+// Designated function to prepend a verbose marker, correspondent version and
+// the severity level of the message.
 // Note: intended to be called inside `verbose_printf_impl` only!
-std::string prepend_identifier_and_version(const char *fmt_str) {
+std::string prepend_identifier_and_version(
+        const char *fmt_str, verbose_t::flag_kind kind) {
     assert(std::string(fmt_str).find("onednn_verbose") == std::string::npos);
-    std::string s
-            = "onednn_verbose," + std::string(verbose_version) + "," + fmt_str;
+    std::string s = "onednn_verbose," + std::string(verbose_version) + ","
+            + severity_t::to_str(severity_t::from_verbose_kind(kind)) + ","
+            + fmt_str;
     return s;
 }
 
@@ -1797,34 +1862,21 @@ void verbose_printf_impl(const char *raw_fmt_str, verbose_t::flag_kind kind) {
     return;
 #endif
 
-    if (get_verbose(kind)) print_header();
+    // Messages without a specific kind used to pass `create_check`; they now
+    // pass `none` to get the info severity level, so keep the same condition
+    // for printing the header.
+    const auto header_kind
+            = kind == verbose_t::none ? verbose_t::create_check : kind;
+    if (get_verbose(header_kind)) print_header();
 
-    const auto &fmt_str = prepend_identifier_and_version(raw_fmt_str);
+    const auto &fmt_str = prepend_identifier_and_version(raw_fmt_str, kind);
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
     const log_manager_t &log_manager = log_manager_t::get_log_manager();
 
     if (log_manager.is_logger_enabled()) {
-        static const std::map<verbose_t::flag_kind, log_manager_t::log_level_t>
-                verbose_to_log_map {
-                        {verbose_t::all, log_manager_t::trace},
-                        {verbose_t::debuginfo, log_manager_t::debug},
-                        {verbose_t::level1, log_manager_t::info},
-                        {verbose_t::level2, log_manager_t::info},
-                        {verbose_t::create_dispatch, log_manager_t::info},
-                        {verbose_t::create_check, log_manager_t::info},
-                        {verbose_t::create_profile, log_manager_t::info},
-                        {verbose_t::profile_externals, log_manager_t::info},
-                        {verbose_t::exec_profile, log_manager_t::info},
-                        {verbose_t::create_trace, log_manager_t::trace},
-                        {verbose_t::exec_trace, log_manager_t::trace},
-                        {verbose_t::exec_check, log_manager_t::error},
-                        {verbose_t::error, log_manager_t::critical},
-                        {verbose_t::warn, log_manager_t::warn},
-                        {verbose_t::none, log_manager_t::off},
-                };
-
-        log_manager.log(fmt_str.c_str(), verbose_to_log_map.at(kind));
+        log_manager.log(fmt_str.c_str(),
+                severity2log_level(severity_t::from_verbose_kind(kind)));
     }
     if (log_manager.is_console_enabled()) {
         printf("%s", fmt_str.c_str());
@@ -1938,9 +1990,7 @@ dnnl_status_t dnnl_set_verbose(int level) {
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
     // if logging is enabled, this also updates the logging level for the outputs
-    const log_manager_t &log_manager = log_manager_t::get_log_manager();
-    if (log_manager.is_logger_enabled())
-        log_manager.set_log_level(std::to_string(level));
+    set_log_level(verbose_level);
 #endif
 
     return success;

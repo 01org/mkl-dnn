@@ -220,6 +220,17 @@ struct verbose_t {
         //
         level1 = error | exec_profile | warn,
         level2 = error | exec_profile | warn | create_profile,
+        // Flags enabled by the `severity=<level>` option. Each level is
+        // cumulative and also enables the flags of all more severe levels.
+        severity_critical = error,
+        severity_error = severity_critical | create_check | exec_check,
+        severity_warning = severity_error | warn,
+        severity_info = severity_warning | create_profile,
+        severity_debug
+        = severity_info | exec_profile | profile_externals | create_dispatch,
+        // `debuginfo` output is developer-facing and is never enabled by a
+        // severity level.
+        severity_trace = severity_debug | create_trace | exec_trace,
 
         all = (uint32_t)-1,
     };
@@ -234,6 +245,110 @@ struct verbose_t {
     static uint64_t next_trace_id() {
         static std::atomic<uint64_t> trace_id_counter {1};
         return trace_id_counter.fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
+// Standard logging severity levels for verbose mode.
+//
+// `ONEDNN_VERBOSE=severity=<level>` enables every message kind at `<level>`
+// and at all more severe levels, e.g. `severity=warning` is the same as
+// `error,check,warn`. Severity levels are cumulative with the verbose flags:
+// the enabled kinds are the union of the kinds enabled by the level and by
+// the named flags, so a flag can add a more verbose kind on top of a level,
+// for example, `dispatch,severity=info`.
+// Each message kind is also assigned a severity level:
+//   critical: error
+//   error:    create_check, exec_check
+//   warning:  warn
+//   info:     create_profile, and messages without a specific kind, such as
+//             the verbose header
+//   debug:    exec_profile, profile_externals, create_dispatch, debuginfo
+//   trace:    create_trace, exec_trace
+// Severity levels never enable `debuginfo` output, which is developer-facing
+// and requires an explicit `debuginfo=<level>`.
+struct severity_t {
+    // Ordered from the least to the most verbose level.
+    enum kind_t : uint8_t {
+        off = 0,
+        critical,
+        error,
+        warning,
+        info,
+        debug,
+        trace,
+        undef,
+    };
+
+    static const char *to_str(kind_t kind) {
+        switch (kind) {
+            case off: return "off";
+            case critical: return "critical";
+            case error: return "error";
+            case warning: return "warning";
+            case info: return "info";
+            case debug: return "debug";
+            case trace: return "trace";
+            default: return "undef";
+        }
+    }
+
+    static kind_t from_str(const std::string &s) {
+        for (int k = off; k < undef; k++) {
+            const auto kind = static_cast<kind_t>(k);
+            if (s == to_str(kind)) return kind;
+        }
+        return undef;
+    }
+
+    // Returns the verbose flags enabled by a severity level.
+    static uint32_t to_verbose_flags(kind_t kind) {
+        switch (kind) {
+            case critical: return verbose_t::severity_critical;
+            case error: return verbose_t::severity_error;
+            case warning: return verbose_t::severity_warning;
+            case info: return verbose_t::severity_info;
+            case debug: return verbose_t::severity_debug;
+            case trace: return verbose_t::severity_trace;
+            default: return verbose_t::none;
+        }
+    }
+
+    // Returns the most verbose severity level among the enabled verbose
+    // flags.
+    static kind_t from_verbose_flags(uint32_t flags) {
+        if (flags & (verbose_t::create_trace | verbose_t::exec_trace))
+            return trace;
+        if (flags
+                & (verbose_t::exec_profile | verbose_t::profile_externals
+                        | verbose_t::create_dispatch))
+            return debug;
+        if (verbose_t::get_debuginfo(flags) > 0) return debug;
+        if (flags & verbose_t::create_profile) return info;
+        if (flags & verbose_t::warn) return warning;
+        if (flags & (verbose_t::create_check | verbose_t::exec_check))
+            return error;
+        if (flags & verbose_t::error) return critical;
+        return off;
+    }
+
+    // Returns the severity level of a message of the given verbose kind.
+    // Messages without a specific kind, such as the verbose header, are
+    // informational.
+    static kind_t from_verbose_kind(uint32_t kind) {
+        switch (kind) {
+            case verbose_t::error: return critical;
+            case verbose_t::create_check:
+            case verbose_t::exec_check: return error;
+            case verbose_t::warn: return warning;
+            case verbose_t::create_profile: return info;
+            case verbose_t::exec_profile:
+            case verbose_t::profile_externals:
+            case verbose_t::create_dispatch:
+            case verbose_t::debuginfo: return debug;
+            case verbose_t::create_trace:
+            case verbose_t::exec_trace: return trace;
+            default: return info;
+        }
     }
 };
 
@@ -321,16 +436,14 @@ inline std::string format_verbose_string(
 
 // processes fixed strings for logging and printing
 inline void verbose_printf(const char *fmt_str) {
-    // by default, verbose_t::create_check is passed to the logger
-    // so that it prints at spdlog log_level_t::info when no verbose flag
-    // is specified. This is useful for printing headers, format fields, etc.
-    // which do not correspond to a specific verbose kind.
-    verbose_printf_impl(fmt_str, verbose_t::create_check);
+    // verbose_t::none marks messages that do not correspond to a specific
+    // verbose kind, such as headers and format fields. They are printed with
+    // the info severity level.
+    verbose_printf_impl(fmt_str, verbose_t::none);
 }
 
 // When logging is enabled, a verbose flag can be specified which allows the
 // message to be printed at the log level that aligns with the verbose flag.
-// By default, all messages are printed at log_level_t::info.
 inline void verbose_printf(verbose_t::flag_kind kind, const char *fmt_str) {
     verbose_printf_impl(fmt_str, kind);
 }
@@ -339,11 +452,10 @@ inline void verbose_printf(verbose_t::flag_kind kind, const char *fmt_str) {
 template <typename... str_args>
 inline void verbose_printf(const char *fmt_str, str_args... args) {
     std::string msg = format_verbose_string(fmt_str, args...);
-    // by default, verbose_t::create_check is passed to the logger
-    // so that it prints at spdlog log_level_t::info when no verbose flag
-    // is specified. This is useful for printing headers, format fields, etc.
-    // which do not correspond to a specific verbose kind.
-    verbose_printf_impl(msg.c_str(), verbose_t::create_check);
+    // verbose_t::none marks messages that do not correspond to a specific
+    // verbose kind, such as headers and format fields. They are printed with
+    // the info severity level.
+    verbose_printf_impl(msg.c_str(), verbose_t::none);
 }
 
 template <typename... str_args>

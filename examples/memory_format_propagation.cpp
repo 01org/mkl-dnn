@@ -335,20 +335,20 @@ int main(int argc, char **argv) {
 ///
 /// ~~~sh
 /// $ ONEDNN_VERBOSE=1 ./memory-format-propagation-cpp
-/// onednn_verbose,v1,info,oneDNN <ver> (Git Hash <hash>)
-/// onednn_verbose,v1,info,cpu,runtime:OpenMP
-/// onednn_verbose,v1,info,cpu,isa:Intel AVX2
-/// onednn_verbose,v1,info,gpu,runtime:none
-/// onednn_verbose,v1,info,graph,backend,0:dnnl_backend
-/// onednn_verbose,v1,primitive,info,template:operation,engine,primitive,implementation,prop_kind,memory_descriptors,attributes,auxiliary,problem_desc,exec_time
-/// onednn_verbose,v1,graph,info,template:operation,engine,partition_id,partition_kind,op_names,data_formats,logical_tensors,fpmath_mode,implementation,backend,exec_time
-/// onednn_verbose,v1,primitive,exec,cpu,reorder,jit:uni,undef,
+/// onednn_verbose,v2,info,info,oneDNN <ver> (Git Hash <hash>)
+/// onednn_verbose,v2,info,info,cpu,runtime:OpenMP
+/// onednn_verbose,v2,info,info,cpu,isa:Intel AVX2
+/// onednn_verbose,v2,info,info,gpu,runtime:none
+/// onednn_verbose,v2,info,info,graph,backend,0:dnnl_backend
+/// onednn_verbose,v2,info,primitive,info,template:operation,engine,primitive,implementation,prop_kind,memory_descriptors,attributes,auxiliary,problem_desc,exec_time
+/// onednn_verbose,v2,info,graph,info,template:operation,engine,partition_id,partition_kind,op_names,data_formats,logical_tensors,fpmath_mode,implementation,backend,exec_time
+/// onednn_verbose,v2,debug,primitive,exec,cpu,reorder,jit:uni,undef,
 ///     src:f32::blocked:abcd::f0 dst:f32::blocked:Acdb16a::f0,,,256x128x3x3,1.54907
-/// onednn_verbose,v1,primitive,exec,cpu,convolution,
+/// onednn_verbose,v2,debug,primitive,exec,cpu,convolution,
 ///     brg_conv_fwd:avx2,forward_inference,
 ///     src:f32:a:blocked:acdb::f0 wei:f32:a:blocked:Acdb16a::f0 bia:undef::undef::: dst:f32:a:blocked:acdb::f0,,
 ///     alg:convolution_direct,mb1_ic128oc256_ih14oh14kh3sh1dh0ph1_iw14ow14kw3sw1dw0pw1,1.35791
-/// onednn_verbose,v1,primitive,exec,cpu,pooling,jit:avx2,forward_inference,
+/// onednn_verbose,v2,debug,primitive,exec,cpu,pooling,jit:avx2,forward_inference,
 ///     src:f32::blocked:acdb::f0 dst:f32:a:blocked:acdb::f0,,
 ///     alg:pooling_max,mb1ic256_ih14oh14kh3sh1dh0ph1_iw14ow14kw3sw1dw0pw1,1.34204
 /// Example passed on CPU.

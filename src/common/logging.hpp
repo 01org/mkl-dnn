@@ -67,11 +67,10 @@ public:
     // Otherwise, the data is printed to stdout.
     bool is_console_enabled() const { return console_flag_; }
 
-    // Determines the spdlog level from the verbose mode
-    // and sets logger to the aligned level.
-    // Logging level is set during instantiation but is also updated whenever
-    // the verbose levels are functionally updated
-    void set_log_level(const std::string &vmode_str) const;
+    // Sets the logger to the given level. The level is determined from the
+    // enabled verbose flags during verbose initialization and is updated
+    // whenever the verbose flags are functionally updated.
+    void set_log_level(log_level_t log_level) const;
 
 private:
     log_manager_t();

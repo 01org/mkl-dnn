@@ -118,8 +118,9 @@ using op_ref_list_t = std::list<op_ref_t>;
 struct deserialized_graph_t {
     void load(const std::string &pass_config_json);
 
-    dnnl::graph::graph to_graph(
-            const graph_fpmath_mode_t &fpmath_mode, bool deterministic) const;
+    // Sets `res` state on a library error so that only the current case fails.
+    int to_graph(dnnl::graph::graph &g, const graph_fpmath_mode_t &fpmath_mode,
+            bool deterministic, res_t *res) const;
     const std::vector<size_t> &get_input_ports() const { return input_ports_; }
     const std::vector<size_t> &get_output_ports() const {
         return output_ports_;

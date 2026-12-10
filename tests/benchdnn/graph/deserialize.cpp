@@ -644,25 +644,29 @@ std::string deserialized_graph_t::get_string() const {
     return ss.str();
 }
 
-dnnl::graph::graph deserialized_graph_t::to_graph(
-        const graph_fpmath_mode_t &fpmath_mode, bool deterministic) const {
-    const dnnl::engine &engine = get_graph_engine();
-    dnnl::graph::graph g(engine.get_kind());
+int deserialized_graph_t::to_graph(dnnl::graph::graph &g,
+        const graph_fpmath_mode_t &fpmath_mode, bool deterministic,
+        res_t *res) const {
     g.set_fpmath_mode(static_cast<dnnl::fpmath_mode>(
                               str2fpmath_mode(fpmath_mode.mode_.c_str())),
             fpmath_mode.apply_to_int_);
     g.set_deterministic(deterministic);
 
     for (const auto &aop : ops_) {
-        try {
-            g.add_op(aop.create());
-        } catch (const dnnl::error &e) {
-            BENCHDNN_PRINT(0, "Error: Adding op %s failed: %s\n",
-                    aop.name_.c_str(), e.message);
-            SAFE_V(FAIL);
-        }
+        // `NEED_CLEANUP` keeps control here to report the op the library
+        // rejected: the library names neither the op nor the reason in the
+        // error, and the reason is only available through its verbose.
+        DNN_GRAPH_SAFE(g.add_op(aop.create()), (WARN | NEED_CLEANUP), res);
+        if (res->state == UNTESTED) continue;
+        // A skip is not an error and is already reported by the macro.
+        if (res->state == SKIPPED) return FAIL;
+        BENCHDNN_PRINT(0,
+                "Error: adding op id=\'%zu\' name=\'%s\' kind=\'%s\' failed. "
+                "Rerun with ONEDNN_VERBOSE=check for the reason.\n",
+                aop.id_, aop.name_.c_str(), aop.kind_.c_str());
+        return FAIL;
     }
-    return g;
+    return OK;
 }
 
 const deserialized_op_t &deserialized_graph_t::get_op(size_t id) const {

@@ -711,14 +711,15 @@ int doit(const prb_t *prb, res_t *res) {
 
     const auto &dg = prb->dg;
     const auto &graph_in_ports = dg.get_input_ports();
-    auto ograph = dg.to_graph(prb->fpmath_mode, prb->deterministic);
+    const dnnl::engine &eng = get_graph_engine();
+    dnnl::graph::graph ograph(eng.get_kind());
+    SAFE(dg.to_graph(ograph, prb->fpmath_mode, prb->deterministic, res), WARN);
     DNN_GRAPH_SAFE(ograph.finalize(), WARN, res);
 
     const auto &partitions = ograph.get_partitions();
     SAFE(skip_unimplemented_partitions(partitions, dg, prb, res), WARN);
     if (res->state == SKIPPED) return OK;
 
-    const dnnl::engine &eng = get_graph_engine();
     stream_t strm(eng);
 
     skip_unimplemented_execution_mode(dg, eng, res);

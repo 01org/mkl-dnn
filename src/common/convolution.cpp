@@ -134,7 +134,7 @@ status_t conv_desc_init(convolution_desc_t *conv_desc, prop_kind_t prop_kind,
             VERBOSE_BAD_DIM, "src", 1);
 
     int sp_dims = src_desc->ndims - 2;
-    utils::array_set(cd.strides, 1, sp_dims);
+    utils::array_copy(cd.strides, strides_typo, sp_dims);
     utils::array_copy(cd.padding[0], padding_l, sp_dims);
     utils::array_copy(cd.padding[1], padding_r, sp_dims);
     if (dilates)

@@ -88,7 +88,17 @@ struct cache_t {
             // The requested object is NOT present in the cache therefore we
             // have to create it and notify the waiting threads once the
             // creation is done.
-            cache_object_t cv = create(create_context);
+            cache_object_t cv;
+            try {
+                cv = create(create_context);
+            } catch (...) {
+                // The graph backend uses the throwing C++ API internally.
+                // Letting the exception through would leave the entry
+                // unresolved, failing waiting threads and later lookups with
+                // `std::future_error`, while its key may point to memory owned
+                // by the caller that won't outlive it.
+                cv = {nullptr, status::runtime_error};
+            }
             if (cv.status != status::success) {
                 // Communicate an error.
                 p_promise.set_value({nullptr, cv.status});

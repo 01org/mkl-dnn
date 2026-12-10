@@ -8,12 +8,14 @@
 * Reduced primitive execution overhead with synchronous threadpool CPU runtime.
 * Improved performance of `f32` GRU on processors with Intel AVX2 instruction set support.
 * Improved performance of `f32` matmul with MXFP4 (`f4_e2m1` weights with `e8m0` scales) weight-only quantization on processors with Intel AVX-512 instruction set support.
+ * Improved performance of matmul and inner product primitives on AMD Zen architecture-based processors with ZenDNN. This functionality requires opt-in with `ONEDNN_X64_USE_ZEN=ON`.
 
 ## Intel Graphics
 * Improved performance on Intel GPU D-Series (formerly Crescent Island).
 * Improved performance on future integrated GPUs based on Xe3p-LPG architecture (codename Nova Lake P).
 * Improved performance of `f32` [Scaled Dot Product Attention (SDPA)] subgraphs.
 * Improved performance of [Scaled Dot Product Attention (SDPA)] subgraphs with head size 72 on GPUs based on Xe2 and Xe3 architectures.
+* Improved performance of [Scaled Dot Product Attention (SDPA)] training forward and backward subgraphs with dropout on Intel Arc B-series discrete graphics (formerly Battlemage).
 * Improved performance of `u8`/`s8` matmul with `u2` weights on Intel Arc Graphics for Intel Core Ultra processor Series 2 (formerly Lunar Lake) and Series 3 (formerly Panther Lake).
 * Improved performance of `f16` convolution with `acdb` (NHWC) layout and small batch sizes.
 * Improved performance of `f16` matmul with `gelu_erf` post-op on Intel Arc Graphics for Intel Core Ultra processor Series 3 (formerly Panther Lake).
@@ -92,7 +94,7 @@
 
 # Validation
 * Updated benchdnn nightly test set for matmul using parameter space sampling approach.
-* Introduced a benchdnn weekly test set built from verbose logs converted from real workloads.
+* Introduced a benchdnn weekly test set built from verbose logs converted from real workloads. The test set is enabled with `ONEDNN_TEST_SET=WEEKLY` build option.
 * Extended benchdnn graph driver with implementation statistics summary (`--summary`) and deterministic mode validation (`--attr-deterministic`, `--mode=B`).
 * Introduced performance hints in benchdnn that flag system settings known to cause unstable performance results.
 

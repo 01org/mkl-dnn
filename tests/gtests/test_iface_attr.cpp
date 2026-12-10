@@ -636,12 +636,19 @@ TEST_F(attr_test_t, TestPostOpsPreluExpectFailure) {
 
 TEST_F(attr_test_t, TestPostOpsAppendBinaryV2NullSrc1) {
     // See https://github.com/uxlfoundation/oneDNN/issues/6604: a null
-    // src1_desc must be rejected with dnnl_invalid_arguments instead of
-    // being dereferenced.
+    // src1_desc or src2_desc must be rejected with dnnl_invalid_arguments
+    // instead of being dereferenced.
     dnnl::post_ops ops;
     dnnl_status_t status = dnnl_post_ops_append_binary_v2(
             ops.get(), dnnl_binary_add, nullptr, nullptr);
     ASSERT_EQ(status, dnnl_invalid_arguments);
+    ASSERT_EQ(dnnl_post_ops_len(ops.get()), 0);
+
+    memory::desc src1_md({1}, data_type::s8, {1});
+    status = dnnl_post_ops_append_binary_v2(
+            ops.get(), dnnl_binary_select, src1_md.get(), nullptr);
+    ASSERT_EQ(status, dnnl_invalid_arguments);
+    ASSERT_EQ(dnnl_post_ops_len(ops.get()), 0);
 }
 
 TEST_F(attr_test_t, TestPostOpsCheckLimit) {

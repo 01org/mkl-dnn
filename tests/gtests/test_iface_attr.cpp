@@ -634,6 +634,16 @@ TEST_F(attr_test_t, TestPostOpsPreluExpectFailure) {
     ASSERT_EQ(mask, prelu_mask);
 }
 
+TEST_F(attr_test_t, TestPostOpsAppendBinaryV2NullSrc1) {
+    // See https://github.com/uxlfoundation/oneDNN/issues/6604: a null
+    // src1_desc must be rejected with dnnl_invalid_arguments instead of
+    // being dereferenced.
+    dnnl::post_ops ops;
+    dnnl_status_t status = dnnl_post_ops_append_binary_v2(
+            ops.get(), dnnl_binary_add, nullptr, nullptr);
+    ASSERT_EQ(status, dnnl_invalid_arguments);
+}
+
 TEST_F(attr_test_t, TestPostOpsCheckLimit) {
     dnnl::post_ops ops_sum, ops_eltwise, ops_binary, ops_prelu;
 

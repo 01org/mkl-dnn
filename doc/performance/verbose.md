@@ -69,6 +69,9 @@ becomes noticeable.
 `debuginfo` information is available only if the library is built with
 `ONEDNN_DEV_MODE=ON`.
 
+@anchor dev_guide_verbose_filter
+### Component Filtering
+
 oneDNN verbose also provides a `filter` option, which takes a regular
 expression and applies the verbose output to matching components. Currently, the
 supported components are `primitive`, `graph`, `gemm_api` and primitive kind
@@ -82,6 +85,51 @@ names. Here are some examples of usage:
   profiling verbose of (de)convolution and matmul primitive
 - Filter won't work if the regular expression is invalid
 - Only the last one will take effect if multiple filters are specified
+
+@anchor dev_guide_verbose_severity
+### Severity Levels
+
+oneDNN verbose also accepts the standard logging severity levels through the
+`severity` option: `ONEDNN_VERBOSE=severity=<level>`, where `<level>` is one
+of `off`, `critical`, `error`, `warning`, `info`, `debug` or `trace`. A
+severity level enables all messages at that level and at every more severe
+level. Each verbose flag has the following severity level, which is the
+lowest `severity=<level>` that enables its messages:
+
+| Verbose flag        | Severity level | Use it to                                                   |
+|:--------------------|:---------------|:------------------------------------------------------------|
+| `error`             | `critical`     | see only errors (default)                                   |
+| `check`             | `error`        | find out why a primitive could not be created               |
+| `warn`              | `warning`      | see warnings                                                |
+| `profile_create`    | `info`         | see which implementations are created and their cache status |
+| `profile_exec`      | `debug`        | profile primitive execution times                           |
+| `profile_externals` | `debug`        | profile calls to external libraries                         |
+| `dispatch`          | `debug`        | understand why an implementation was skipped                |
+| `trace`             | `trace`        | identify a crashing or hanging primitive                    |
+| `all`               | `trace`        | collect all output for a bug report                         |
+
+Execution profiling is at `debug` since it may wait on the stream around every
+execution. For example, `severity=warning` is the same as `error,check,warn`.
+Severity levels never enable `debuginfo` output which requires an explicit
+`debuginfo=<level>`.
+
+@note
+The `trace` flag and `severity=trace` are different: the `trace` flag prints
+only the trace markers, while `severity=trace` prints all of the messages
+above, including the trace markers. The same applies to the `error` flag
+and `severity=error`.
+
+The severity level can be combined with the other verbose flags:
+
+- Other flags add their respective messages, e.g. `dispatch,severity=info`.
+- `filter` applies to all messages, e.g. `severity=info,filter=matmul`.
+- The most verbose of multiple levels takes effect. Unrecognized levels are
+  ignored and reported in the verbose header if no level is recognized.
+
+Severity levels print more than one kind of message, so a verbose flag such
+as `dispatch` or `trace` gives less output when only one kind is needed. To
+disable verbose output, use `none`: `severity=off` still prints the default
+`error` messages.
 
 oneDNN supports the following legacy settings:
 
@@ -191,10 +239,10 @@ ONEDNN_VERBOSE=trace ./benchdnn --matmul 3x128x256:3x256x512
 This produces the following output (shortened for brevity):
 
 ~~~sh
-onednn_verbose,v1,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:1
-onednn_verbose,v1,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:1
-onednn_verbose,v1,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:2
-onednn_verbose,v1,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:2
+onednn_verbose,v2,trace,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:1
+onednn_verbose,v2,trace,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:1
+onednn_verbose,v2,trace,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:2
+onednn_verbose,v2,trace,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:2
 ~~~
 
 The start and end markers of the same call share a trace ID (`start_id:<id>`
@@ -287,7 +335,10 @@ Each subsequent line of primitive verbose information is formatted as a
 comma-separated list and contains the following, in order of appearance in the
 line from left to right:
 * `onednn_verbose` marker string
-* verbose mode version: `v0` or `v1`
+* verbose mode version: `v0`, `v1` or `v2`
+* starting with `v2`, the [severity level](@ref dev_guide_verbose_severity) of
+  the message: `critical|error|warning|info|debug|trace`. Header lines and
+  other messages that do not correspond to a verbose flag use `info`.
 * if `ONEDNN_VERBOSE_TIMESTAMP=1` is specified, start time of the call. On Linux
   this number represents amount of milliseconds since Unix epoch. On Windows
   this number represents amount of milliseconds since the last system start.

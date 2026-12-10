@@ -15,21 +15,21 @@
 * Improved performance of `f32` [Scaled Dot Product Attention (SDPA)] subgraphs.
 * Improved performance of [Scaled Dot Product Attention (SDPA)] subgraphs with head size 72 on GPUs based on Xe2 and Xe3 architectures.
 * Improved performance of `u8`/`s8` matmul with `u2` weights on Intel Arc Graphics for Intel Core Ultra processor Series 2 (formerly Lunar Lake) and Series 3 (formerly Panther Lake).
-* Improved performance of `f16` convolution with `acdb` (NHWC) layout and small batch sizes. 
+* Improved performance of `f16` convolution with `acdb` (NHWC) layout and small batch sizes.
 * Improved performance of `f16` matmul with `gelu_erf` post-op on Intel Arc Graphics for Intel Core Ultra processor Series 3 (formerly Panther Lake).
 
 [Scaled Dot Product Attention (SDPA)]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_graph_sdpa.html
 
 ## AArch64 Processors
 * Improved performance of `f32` matmul on platforms with 128-bit SVE support.
-* Improved performance of `f32`, `f16`, and `bf16` matmul, especially when used with `sum`, and `relu` post-ops.
+* Improved performance of `f32`, `f16`, and `bf16` matmul, especially when used with `sum` and `relu` post-ops.
 * Improved performance of `bf16` matmul, and convolution on platforms with SVE BFMMLA instructions.
 * Improved performance of NHWC `f32`, `f16`, and `bf16` convolutions, especially with `fpmath_mode::bf16` or `accumulation_mode::relaxed`.
 * Improved performance of `f16` depthwise convolution on platforms with ASIMD support.
 * Improved performance of 1x1 convolutions.
-* Improved performance of `f16`, and `bf16` layer normalisation.
-* Improved performance of the `f16`, and `bf16` binary primitive.
-* Improved performance of batch normalisation with a `relu` post-op.
+* Improved performance of `f16`, and `bf16` layer normalization.
+* Improved performance of the `f16` and `bf16` binary primitive.
+* Improved performance of batch normalization with a `relu` post-op.
 * Improved performance of binary post-ops with a scalar broadcasted second operand.
 * Improved performance of binary post-ops when the second operand format tag is set to `any`.
 * Improved performance of the `swish` post-op on platforms with SVE or ASIMD support.
@@ -58,7 +58,6 @@
 [`ONEDNN_EXPERIMENTAL_GROUPED_MEMORY=ON`]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_experimental.html#onednn-experimental-grouped-memory
 
 ## Graph API
-
 * Extended [DynamicQuantize] and [DynamicDequantize] operations with support for `f8_e4m3` and `f8_e5m2` data types.
 * Extended [quantized Scaled Dot Product Attention (SDPA)] subgraphs with dynamic quantization.
 * Introduced [deterministic mode] support for graphs. SDPA backward subgraphs on Intel GPUs use a non-fused implementation in this mode.
@@ -71,7 +70,7 @@
 [deterministic mode]: https://uxlfoundation.github.io/oneDNN/v3.15/dev_guide_attributes_deterministic.html
 
 ## RISC-V Processors
-* Promoted support for RISC-V 64-bit (RV64) processors to production quality.
+* Promoted RISC-V 64-bit (RV64) processors support from experimental to production.
 
 # Usability
 

@@ -104,6 +104,40 @@ TEST(test_compiled_partition, Relu) {
     }
 }
 
+TEST(test_compiled_partition, OverlappingStridesReturnStatus) {
+    graph::engine_t *eng = get_engine();
+
+    graph::op_t relu_op(graph::op_kind::ReLU, "relu");
+
+    // Strides of the last two dims address the same memory with different
+    // indices, which the memory descriptor creation inside the kernel rejects.
+    const graph::logical_tensor_t lt_in = utils::logical_tensor_init(
+            /* tid= */ 1, {1, 1, 3, 3}, {9, 9, 1, 1}, graph::data_type::f32);
+    const graph::logical_tensor_t lt_out
+            = utils::logical_tensor_init(/* tid= */ 2, {1, 1, 3, 3},
+                    graph::data_type::f32, graph::layout_type::any);
+
+    relu_op.add_input(lt_in);
+    relu_op.add_output(lt_out);
+
+    graph::graph_t g(eng->kind());
+    g.add_op(&relu_op);
+    g.finalize();
+    run_all_passes(g);
+
+    ASSERT_EQ(g.get_num_partitions(), 1U);
+    auto part = g.get_partitions()[0];
+
+    graph::partition_t p;
+    p.init(part);
+    graph::compiled_partition_t cp(p);
+
+    std::vector<const graph::logical_tensor_t *> lt_inputs {&lt_in};
+    std::vector<const graph::logical_tensor_t *> lt_outputs {&lt_out};
+    ASSERT_EQ(p.compile(&cp, lt_inputs, lt_outputs, eng),
+            graph::status::invalid_arguments);
+}
+
 TEST(test_compiled_partition, SearchRequiredInputsOutputs) {
     graph::engine_t *eng = get_engine();
 

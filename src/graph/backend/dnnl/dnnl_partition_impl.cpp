@@ -16,6 +16,8 @@
 
 #include "graph/backend/dnnl/dnnl_partition_impl.hpp"
 
+#include "common/verbose.hpp"
+
 #include "graph/backend/dnnl/kernels/kernels.hpp"
 
 namespace dnnl {
@@ -154,7 +156,15 @@ status_t dnnl_partition_impl_t::compile(
     // compile kernel.
     // FIXME(qun) will modify the outputs inside the compile, which
     // break the constant semantics
-    ret = kernel->compile(part.get(), eng, inputs, outputs);
+    // Kernels use the throwing C++ API internally, while compilation must
+    // report errors through the status, keeping the one carried by the
+    // exception.
+    try {
+        ret = kernel->compile(part.get(), eng, inputs, outputs);
+    } catch (const dnnl::error &e) {
+        VINFO(graph, create, check, compile, "%s", e.what());
+        return static_cast<status_t>(e.status);
+    }
     if (ret != status::success) return ret;
 
     std::vector<logical_tensor_t> ordered_inputs;

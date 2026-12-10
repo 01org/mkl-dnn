@@ -647,6 +647,11 @@ std::string deserialized_op_t::get_string() const {
     return ss.str();
 }
 
+std::string deserialized_op_t::get_brief_string() const {
+    return "id=\'" + std::to_string(id_) + "\' name=\'" + name_ + "\' kind=\'"
+            + kind_ + "\'";
+}
+
 std::ostream &operator<<(std::ostream &s, const deserialized_graph_t &dg) {
     for (const auto &op : dg.ops_) {
         s << op;
@@ -677,9 +682,9 @@ int deserialized_graph_t::to_graph(dnnl::graph::graph &g,
         // A skip is not an error and is already reported by the macro.
         if (res->state == SKIPPED) return FAIL;
         BENCHDNN_PRINT(0,
-                "Error: adding op id=\'%zu\' name=\'%s\' kind=\'%s\' failed. "
+                "Error: adding op %s failed. "
                 "Rerun with ONEDNN_VERBOSE=check for the reason.\n",
-                aop.id_, aop.name_.c_str(), aop.kind_.c_str());
+                aop.get_brief_string().c_str());
         return FAIL;
     }
     return OK;

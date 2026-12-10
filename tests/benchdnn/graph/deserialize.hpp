@@ -86,6 +86,8 @@ struct deserialized_op_t {
     void load(utils::json::json_reader_t *reader);
     // Outputs the information about op from operator<< into a string.
     std::string get_string() const;
+    // Returns `id='..' name='..' kind='..'` to identify the op in messages.
+    std::string get_brief_string() const;
 
     bool get_attr_string(std::string &attr, const std::string &attr_name) const;
 

@@ -208,10 +208,8 @@ void print_infer_error(const deserialized_op_t &aop,
                 .append(is_graph_input ? " (graph input)" : " (inferred)");
     }
     BENCHDNN_PRINT(0,
-            "Error: could not infer shapes for op id=\'%zu\' name=\'%s\' "
-            "kind=\'%s\': %s. Inputs: %s.\n",
-            aop.id_, aop.name_.c_str(), aop.kind_.c_str(), reason.c_str(),
-            inputs.c_str());
+            "Error: could not infer shapes for op %s: %s. Inputs: %s.\n",
+            aop.get_brief_string().c_str(), reason.c_str(), inputs.c_str());
 }
 
 std::string rank_reason(size_t rank, size_t min_rank) {

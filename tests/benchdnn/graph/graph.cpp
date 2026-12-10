@@ -762,9 +762,25 @@ int doit(const prb_t *prb, res_t *res) {
             update_tensors_with_any_layout(outputs, id_to_set_any_layout);
         }
 
+        // `NEED_CLEANUP` keeps control here to report the partition the
+        // library rejected: the reason is only available through its verbose.
         DNN_GRAPH_SAFE(c_partitions.emplace_back(
                                partitions[i].compile(inputs, outputs, eng)),
-                WARN, res);
+                (WARN | NEED_CLEANUP), res);
+        if (res->state != UNTESTED) {
+            // A skip is not an error and is already reported by the macro.
+            if (res->state == SKIPPED) return FAIL;
+            std::string ops_str;
+            for (size_t op_id : partitions[i].get_ops()) {
+                if (!ops_str.empty()) ops_str.append(", ");
+                ops_str.append(dg.get_op(op_id).get_brief_string());
+            }
+            BENCHDNN_PRINTF(0,
+                    "Error: compiling partition #%zu with ops [%s] failed. "
+                    "Rerun with ONEDNN_VERBOSE=check for the reason.",
+                    i, ops_str.c_str());
+            return FAIL;
+        }
 
         record_queried_logical_tensors(
                 outputs, c_partitions.back(), id_to_queried_logical_tensors);

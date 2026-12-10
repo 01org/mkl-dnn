@@ -969,8 +969,20 @@ bool post_ops_ok(const problem_t &prb, const dsl::hw_t &hw) {
         if (prb.is_bwd_w && attr->post_ops_.len() > 0) return false;
         for (int i = 0; i < attr->post_ops_.len(); i++) {
             auto &po = attr->post_ops_.entry_[i];
-            if (!po.is_eltwise() || !eltwise_f64_is_supported(po.eltwise.alg))
+            if (po.is_eltwise()) {
+                if (!eltwise_f64_is_supported(po.eltwise.alg)) return false;
+            } else if (po.is_binary()) {
+                using namespace alg_kind;
+                if (po.binary.src1_desc.data_type != data_type::f64)
+                    return false;
+                if (!utils::one_of(po.binary.alg, binary_add, binary_sub,
+                            binary_mul, binary_min, binary_max, binary_ge,
+                            binary_gt, binary_le, binary_lt, binary_eq,
+                            binary_ne))
+                    return false;
+            } else {
                 return false;
+            }
         }
         return true;
     }

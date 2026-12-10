@@ -202,7 +202,7 @@ mb128ic3ih230oc64oh112kh7sh2ph0
 --reset
 --batch=option_set_fwks_key_01_gpu
 
-# f64 with eltwise post-ops
+# f64 with eltwise and binary post-ops
 --reset
 --dt=f64
 --mb=2
@@ -210,4 +210,6 @@ mb128ic3ih230oc64oh112kh7sh2ph0
 --stag=any,axb
 --dtag=any,axb
 --attr-post-ops=relu,linear:2:-1,clip:-1:1,hardswish:0.16667:0.5,gelu_erf,relu:0.5+square+clip_v2:-1:1
+--batch=shapes_ci_gpu
+--attr-post-ops=add:f64:per_oc,mul:f64,max:f64:per_tensor,lt:f64:per_oc,div:f64:per_oc,sub:f32,linear:6+add:f64
 --batch=shapes_ci_gpu

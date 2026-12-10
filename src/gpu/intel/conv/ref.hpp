@@ -80,7 +80,8 @@ struct ref_fwd_t : public primitive_t {
                     VERBOSE_UNSUPPORTED_DT_CFG);
             VDISPATCH_CONV(IMPLICATION(is_f64,
                                    attr()->post_ops_.has_default_values(
-                                           {primitive_kind::eltwise})),
+                                           {primitive_kind::eltwise,
+                                                   primitive_kind::binary})),
                     VERBOSE_UNSUPPORTED_POSTOP);
 
             VDISPATCH_CONV(
@@ -196,7 +197,8 @@ struct ref_bwd_data_t : public primitive_t {
                     VERBOSE_UNSUPPORTED_DT_CFG);
             VDISPATCH_CONV(IMPLICATION(is_f64,
                                    attr()->post_ops_.has_default_values(
-                                           {primitive_kind::eltwise})),
+                                           {primitive_kind::eltwise,
+                                                   primitive_kind::binary})),
                     VERBOSE_UNSUPPORTED_POSTOP);
 
             VDISPATCH_CONV(memory_desc_ndims_ok(diff_src_md(), diff_dst_md()),

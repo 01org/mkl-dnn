@@ -29,7 +29,8 @@
 #include "gpu/intel/include/eltwise.h"
 #include "gpu/intel/include/io.h"
 
-float fwd_binary(unsigned algorithm, POST_OP_DATA_T x, POST_OP_DATA_T y) {
+POST_OP_DATA_T fwd_binary(
+        unsigned algorithm, POST_OP_DATA_T x, POST_OP_DATA_T y) {
     switch (algorithm) {
         // binary
         case binary_add: return x + y; break;
@@ -52,7 +53,7 @@ float fwd_binary(unsigned algorithm, POST_OP_DATA_T x, POST_OP_DATA_T y) {
     }
 }
 
-float fwd_ternary(
+POST_OP_DATA_T fwd_ternary(
         unsigned algorithm, POST_OP_DATA_T x, POST_OP_DATA_T y, int cond) {
     switch (algorithm) {
         // ternary

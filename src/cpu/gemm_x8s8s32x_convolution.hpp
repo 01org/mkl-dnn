@@ -71,6 +71,12 @@ struct gemm_x8s8s32x_convolution_fwd_t : public primitive_t {
                                    utils::one_of(weights_md(1)->data_type, f32,
                                            bf16, s32, s8, u8)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
+            // The JIT post-processing kernel can't load bf16 bias.
+            VDISPATCH_CONV(
+                    IMPLICATION(with_bias() && weights_md(1)->data_type == bf16,
+                            !gemm_x8s8s32x_convolution_utils::
+                                    mayiuse_jit_pp_kernel(dst_md()->data_type)),
+                    VERBOSE_UNSUPPORTED_BIAS_CFG);
 
             VDISPATCH_CONV(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "");
 

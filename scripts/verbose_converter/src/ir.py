@@ -470,7 +470,11 @@ class HashableEntry(FormattedMapping):
         return ",".join(parts)
 
     def __str__(self):
-        return f"onednn_verbose,v1,primitive,{super().__str__()},0"
+        # Mirror the severity level that oneDNN prints for the operation:
+        # creation profiling is at `info`, execution profiling at `debug`.
+        event = self.operation.split(":", 1)[0]
+        severity = "debug" if event == "exec" else "info"
+        return f"onednn_verbose,v2,{severity},primitive,{super().__str__()},0"
 
 
 class Entry(HashableEntry):

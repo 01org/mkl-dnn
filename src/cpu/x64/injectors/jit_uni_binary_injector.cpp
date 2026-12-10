@@ -535,42 +535,14 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
     // The helper gprs are written before the output base register is read.
     // A base held in a helper gpr would be lost, so it is copied to a free gpr
     // for the call. That gpr is saved and restored around it.
-    const auto &sp = rhs_arg_static_params_;
-    const auto is_helper_gpr = [&](const Xbyak::Reg64 &reg) {
-        return utils::one_of(reg, sp.rhs1_addr_reg, sp.rhs1_addr_cache_reg,
-                       sp.rhs_helper_reg)
-                || (sp.has_rhs2_regs()
-                        && utils::one_of(
-                                reg, sp.rhs2_addr_reg, sp.rhs2_addr_cache_reg));
-    };
-
     if (!rhs_arg_params.out_reg || !is_helper_gpr(*rhs_arg_params.out_reg)) {
         compute_vector_range_impl(vmm_idxs, rhs_arg_idx, post_op,
                 rhs_arg_params, rhs_dt_helper_vmm_idx);
         return;
     }
 
-    // The copy must be a gpr the call does not use. That rules out:
-    //   - the helper gprs, including the output base
-    //   - rax, rdx, r8 and r9, used for offset conversions
-    //   - the tail size register
-    //   - rsp and the parameter pointer
-    int free_gpr_idx = -1;
-    for (int idx = 0; idx < 16; idx++) {
-        const Xbyak::Reg64 reg(idx);
-        const bool reg_used = is_helper_gpr(reg)
-                || utils::one_of(reg, host_->rax, host_->rdx, host_->r8,
-                        host_->r9, host_->rsp, sp.reg_tail_size, param1_);
-        if (!reg_used) {
-            free_gpr_idx = idx;
-            break;
-        }
-    }
-
-    JIT_ASSERT(free_gpr_idx >= 0
-            && "binary injector: no free gpr for an output base");
-
-    const Xbyak::Reg64 copy(free_gpr_idx);
+    // The copy must be a gpr the call does not use.
+    const Xbyak::Reg64 copy = std::get<0>(get_free_gprs<1>());
     rhs_arg_dynamic_params_t params = rhs_arg_params;
     params.out_reg = copy;
 
@@ -579,6 +551,40 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
     compute_vector_range_impl(
             vmm_idxs, rhs_arg_idx, post_op, params, rhs_dt_helper_vmm_idx);
     host_->pop(copy);
+}
+
+template <typename Vmm>
+bool jit_uni_binary_injector_t<Vmm>::is_helper_gpr(
+        const Xbyak::Reg64 &reg) const {
+    const auto &sp = rhs_arg_static_params_;
+    return utils::one_of(reg, sp.rhs1_addr_reg, sp.rhs1_addr_cache_reg,
+                   sp.rhs_helper_reg)
+            || (sp.has_rhs2_regs()
+                    && utils::one_of(
+                            reg, sp.rhs2_addr_reg, sp.rhs2_addr_cache_reg));
+}
+
+template <typename Vmm>
+template <size_t N>
+std::array<Xbyak::Reg64, N> jit_uni_binary_injector_t<Vmm>::get_free_gprs(
+        const utils::optional_t<Xbyak::Reg64> &excluded_reg) const {
+    const auto &sp = rhs_arg_static_params_;
+    std::array<Xbyak::Reg64, N> free_gprs;
+
+    size_t n_free = 0;
+    for (int idx = 0; idx < 16 && n_free < N; idx++) {
+        const Xbyak::Reg64 reg(idx);
+        const bool reg_used = is_helper_gpr(reg)
+                || utils::one_of(reg, host_->rax, host_->rdx, host_->r8,
+                        host_->r9, host_->rsp, sp.reg_tail_size, param1_)
+                || (f8_e4m3_cvt_ && f8_e4m3_cvt_->is_scratch_gpr(reg))
+                || (excluded_reg && reg == *excluded_reg);
+        if (!reg_used) free_gprs[n_free++] = reg;
+    }
+
+    JIT_ASSERT_RET(
+            n_free == N && "binary injector: not enough free gprs", free_gprs);
+    return free_gprs;
 }
 
 template <typename Vmm>

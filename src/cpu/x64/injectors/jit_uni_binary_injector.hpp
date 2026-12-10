@@ -390,6 +390,26 @@ public:
 
 private:
     /*
+     * Checks if `reg` is one of the helper gprs given by the caller: the rhs1
+     * address, rhs1 address cache and rhs helper registers, and the rhs2
+     * registers if rhs_arg_static_params_t has them.
+     */
+    bool is_helper_gpr(const Xbyak::Reg64 &reg) const;
+    /*
+     * Returns the first `N` gprs that a compute_vector_range call neither
+     * reads nor writes regardless of the post-op, and that differ from
+     * `excluded_reg`. That rules out:
+     *   - the helper gprs (see is_helper_gpr)
+     *   - rax, rdx, r8 and r9, used for offset conversions
+     *   - the tail size register
+     *   - rsp and the parameter pointer
+     *   - the scratch gprs of the fp8 converters
+     */
+    template <size_t N>
+    std::array<Xbyak::Reg64, N> get_free_gprs(
+            const utils::optional_t<Xbyak::Reg64> &excluded_reg
+            = utils::nullopt) const;
+    /*
      * Like the set-based `compute_vector_range()`, but the output base
      * register must differ from the helper gprs.
      */

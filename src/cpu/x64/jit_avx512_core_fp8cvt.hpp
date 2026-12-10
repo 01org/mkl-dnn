@@ -83,6 +83,10 @@ struct fp8_conversion_base_t {
                 xmm_aux3_.getIdx());
     }
 
+    bool is_scratch_gpr(const Xbyak::Reg64 &reg) const {
+        return reg == reg64_aux_;
+    }
+
 protected:
     jit_generator_t *const host_;
     Xbyak::Label label_table_to_f8_;

@@ -219,6 +219,8 @@ status_t memory_desc_strides_check(
     int max_stride_d = 0;
 
     dim_t min_stride = block_size;
+    // Dimension whose extent defines `min_stride`; -1 stands for inner blocks.
+    int min_stride_d = -1;
 
     for (int idx = 0; idx < md.ndims; ++idx) {
         const int d = perm[idx];
@@ -238,10 +240,14 @@ status_t memory_desc_strides_check(
         VCONDCHECK(common, create, check, memory, strides[d] != 0,
                 status::invalid_arguments, VERBOSE_BAD_DIM, "strides", d);
 
-        if (strides[d] < min_stride)
-            VCONDCHECK(common, create, check, memory, false,
-                    status::invalid_arguments, VERBOSE_INTEGRAL_OVERFLOW_DIM,
+        if (strides[d] < min_stride) {
+            VCONDCHECK(common, create, check, memory, min_stride_d >= 0,
+                    status::invalid_arguments, VERBOSE_OVERLAPPING_BLOCKS,
                     "strides", d);
+            VCONDCHECK(common, create, check, memory, false,
+                    status::invalid_arguments, VERBOSE_OVERLAPPING_DIMS,
+                    "strides", d, "strides", min_stride_d);
+        }
 
         // Check for data type explicitly to avoid hitting potential assert.
         if (md.data_type != data_type::undef
@@ -280,6 +286,7 @@ status_t memory_desc_strides_check(
         // `strides` already account block_size in it, use block ratio to
         // increase the minimal stride requirement.
         min_stride = strides[d] * blocks_ratio;
+        min_stride_d = d;
         if (max_stride <= strides[d]) {
             max_stride = strides[d];
             max_stride_d = d;

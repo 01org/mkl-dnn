@@ -77,6 +77,8 @@
 #define VERBOSE_OUT_OF_RANGE_DIMS "out-of-range dimensions for %s"
 #define VERBOSE_INTEGRAL_OVERFLOW_DIM \
     "dimension %s:%d triggers integral overflow"
+#define VERBOSE_OVERLAPPING_DIMS "dimensions %s:%d and %s:%d overlap"
+#define VERBOSE_OVERLAPPING_BLOCKS "dimension %s:%d overlaps with inner blocks"
 
 #define VERBOSE_UNSUPPORTED_THREADPOOL_RUNTIME "unsupported threadpool runtime"
 #define VERBOSE_UNSUPPORTED_ISA "unsupported isa"

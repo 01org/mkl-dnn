@@ -363,8 +363,7 @@ status_t gemm_x8s8s32x_convolution_bwd_data_t::execute_backward_data_thr(
     const auto diff_src_md = memory_desc_wrapper(pd()->diff_src_md());
     const size_t diff_src_mb_stride = diff_src_md.blk_off(1);
     const size_t diff_src_g_stride = diff_src_md.blk_off(0, 1) * jcp.ic;
-    const size_t diff_src_os_stride
-            = diff_src_md.blocking_desc().strides[pd()->ndims() - 1];
+    const size_t diff_src_os_stride = static_cast<size_t>(jcp.ngroups) * jcp.ic;
     const auto diff_src_dt_size
             = types::data_type_size(diff_src_md.data_type());
 

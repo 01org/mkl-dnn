@@ -21,7 +21,8 @@ To get an appropriate version of the script:
 ``` sh
 python3 verbose_converter.py [-h] [-i INPUT] [-p PARSER] [-a ACTION] [-s SPLIT]
                             [-k AGGREGATE [AGGREGATE ...]] [-v VERBOSE_LEVEL] [-o OUTPUT]
-                            [-g GENERATOR]
+                            [-g GENERATOR] [-e EVENTS [EVENTS ...]]
+                            [-t TRACE_IDS [TRACE_IDS ...]]
 ```
 ### Arguments
   - `{-h,--help}` -- display help message and exit.
@@ -46,6 +47,12 @@ python3 verbose_converter.py [-h] [-i INPUT] [-p PARSER] [-a ACTION] [-s SPLIT]
             Refer to ``Generators`` below.
   - `{-e,--events} event [event ...]` -- list of events to parse. Possible
             event values: `create` and `exec`. Default is `create` and `exec`.
+  - `{-t,--trace_ids} id [id ...]` -- parse only the profile records of
+            calls traced with the given trace IDs (`start_id:<id>` and
+            `end_id:<id>`). Records are matched by trace ID, not by position:
+            a call's profile record is the closest record with the same
+            descriptor printed before its end trace marker. Requires a log
+            collected with `ONEDNN_VERBOSE=trace,profile`. Default: all records.
 
 ### Option 2: as Python module
 ``` python
@@ -67,6 +74,8 @@ output = verbose_converter.convert(verbose_level, parser, input, action,
   - `generator STRING` -- target generator.
             Refer to ``Generators`` below.
   - `events LIST` -- list of events to parse. Default is ['create', 'exec'].
+  - `trace_ids LIST` -- if set, only the profile records of calls traced with
+            these trace IDs are parsed. Default is `None`.
 
 ### Return value
   - `status STRING` -- status of conversion.

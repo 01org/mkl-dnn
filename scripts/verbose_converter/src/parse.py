@@ -661,10 +661,12 @@ class Parser:
         input: Iterable[str],
         events: Iterable[str] = _default_events,
         error_handler: ContextManager = nullcontext(),
+        trace_ids: Optional[Iterable[int]] = None,
     ):
         self.input = input
         self.events = set(events)
         self.error_handler = error_handler
+        self.trace_ids = None if trace_ids is None else set(trace_ids)
 
     def _fix_template(self, template) -> Optional[str]:
         return template
@@ -700,13 +702,59 @@ class Parser:
                 operation, args = args.split(",", 1)
             yield line, version, timestamp, component, operation, args
 
+    @staticmethod
+    def _parse_trace_marker(
+        operation: str, args: str
+    ) -> Optional[Tuple[str, int]]:
+        # Trace markers are `<create|exec>:trace` records ending with a
+        # `<start|end>_id:<id>` field.
+        if not operation.endswith(":trace"):
+            return None
+        kind, _, value = args.rsplit(",", 1)[-1].partition("_id:")
+        if kind not in ("start", "end") or not value.isdigit():
+            return None
+        return kind, int(value)
+
+    def _filter_trace_ids(self, parsed):
+        # Keeps the profile records of the selected trace IDs, together with
+        # info records needed for parsing. Records are grouped by trace ID, not
+        # by position: other records may be printed between the markers of a
+        # call, e.g. with the asynchronous verbose profiler. The profile record
+        # of a call is printed right before its end marker with the same
+        # pd_info, so it is the closest preceding record of the same phase
+        # with that pd_info.
+        if self.trace_ids is None:
+            yield from parsed
+            return
+        pending: Dict[Tuple[str, str], tuple] = {}
+        for item in parsed:
+            _, _, _, _, operation, args = item
+            phase = operation.split(":", 1)[0]
+            if phase == "info":
+                yield item
+                continue
+            pd_info = args.rsplit(",", 1)[0]
+            marker = self._parse_trace_marker(operation, args)
+            if marker is None:
+                pending[(phase, pd_info)] = item
+                continue
+            kind, trace_id = marker
+            if kind == "end" and trace_id in self.trace_ids:
+                record = pending.pop((phase, pd_info), None)
+                if record is not None:
+                    yield record
+
     def __iter__(self) -> Iterator[Tuple[str, ir.Entry]]:
         template = None
         cache: Dict[str, dict] = {}
         errors: Set[str] = set()
-        parsed = self._parse_leading_fields(self.input)
+        parsed = self._filter_trace_ids(self._parse_leading_fields(self.input))
         for line, version, timestamp, component, operation, args in parsed:
             if component == "graph":
+                continue
+            # Trace markers carry a trace ID instead of a time and are not
+            # timing samples.
+            if operation.endswith(":trace"):
                 continue
             event = operation.split(":", 1)[0]
             if event == "info":

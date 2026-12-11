@@ -1004,11 +1004,10 @@ status_t brgemm_blocking_vmm(brgemm_desc_t *brg) {
                         ((adj_ld_block2) + bd_block) * max_bcast_block);
         const auto bd_block_eff = bd_block_disb * brgemm_microkernel_eff;
 
-        float block_foot_print = static_cast<float>(brg->typesize_A)
-                * static_cast<float>(bd_block)
-                * static_cast<float>(brg->reduce_dim);
-        if (block_foot_print <= static_cast<float>(L1)
-                && (bd_block_eff > best_bd_block_eff)) {
+        const dim_t max_reduce_dim
+                = get_l1_reduce_limit(L1, bd_block, brg->typesize_A);
+        if (brg->reduce_dim <= max_reduce_dim
+                && bd_block_eff > best_bd_block_eff) {
             brg->bd_block = bd_block;
             best_bd_block_eff = bd_block_eff;
         }
@@ -1018,7 +1017,7 @@ status_t brgemm_blocking_vmm(brgemm_desc_t *brg) {
 
     // MXFP4 K-group size (OCP MX spec): one e8m0 scale per 32 f4 elems.
     // Matches rd_block to the scale group so wei_scales apply once per block.
-    const int rd_unroll = brg->is_f4_fused_decompress ? 32 : 4;
+    const int rd_unroll = brg->is_f4_fused_decompress ? 32 : vmm_reduce_unroll;
     const bool req_emulation = brg->isa_impl != avx2_vnni_2
             && IMPLICATION(brg->is_fp8, brg->fp8_with_f16_vnni_block);
     const data_type_t rd_block_dt = brg->is_f4_fused_decompress

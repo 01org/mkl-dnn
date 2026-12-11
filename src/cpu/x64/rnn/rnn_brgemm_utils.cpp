@@ -17,6 +17,7 @@
 #include <utility>
 #include "common/dnnl_thread.hpp"
 #include "cpu/rnn/rnn_utils.hpp"
+#include "cpu/x64/brgemm/brgemm_utils.hpp"
 #include "cpu/x64/rnn/rnn_brgemm_utils.hpp"
 
 namespace dnnl {
@@ -120,6 +121,36 @@ std::pair<dim_t, dim_t> brgemm_calc_k_block(
                 rnn.is_cell_dt_xf16(), isa);
 
     return std::make_pair(K1, K2);
+}
+
+void adjust_avx2_f32_k_block(cpu::rnn_utils::rnn_conf_t &rnn,
+        alg_kind_t cell_kind, dim_t src_layer_type_size) {
+    constexpr dim_t target_m_block = 4;
+    if (rnn.brgemm_isa != avx2 || !rnn.is_cell_dt_f32()
+            || rnn.m_block < target_m_block
+            || !utils::one_of(
+                    cell_kind, alg_kind::vanilla_lstm, alg_kind::lbr_gru))
+        return;
+
+    using brgemm_utils::get_l1_reduce_limit;
+    constexpr dim_t k_unroll = brgemm_utils::vmm_reduce_unroll;
+    const auto l1_size = platform::get_per_core_cache_size(1);
+    const dim_t max_k_one_row
+            = get_l1_reduce_limit(l1_size, 1, src_layer_type_size);
+    // Four rows and two output vectors provide eight accumulators on AVX2.
+    const dim_t k_limit = utils::rnd_dn(
+            get_l1_reduce_limit(l1_size, target_m_block, src_layer_type_size),
+            k_unroll);
+    if (k_limit == 0) return;
+
+    const auto balance_block = [&](dim_t k) {
+        // When even one row exceeds L1, BRGEMM uses its maximum row block.
+        if (k <= k_limit || k > max_k_one_row) return k;
+        const dim_t blocks = utils::div_up(k, k_limit);
+        return utils::rnd_up(utils::div_up(k, blocks), k_unroll);
+    };
+    rnn.k1_block = balance_block(rnn.k1_block);
+    rnn.k2_block = balance_block(rnn.k2_block);
 }
 
 std::pair<dim_t, dim_t> brgemm_calc_k_block_amx(
@@ -414,10 +445,6 @@ status_t rnn_brgemm_t<prop_kind::forward>::configure_brgemm(
     std::tie(rnn.k1_block, rnn.k2_block) = brgemm_calc_k_block(rnn, rnn.K1,
             rnn.K2, rnn.M, rnn.n_block, cell_kind, src_layer_type_size, As, Bs,
             Cs, l2_cache_size, rnn.brgemm_isa);
-    rnn.KB1_blocks = rnn.K1 / rnn.k1_block;
-    rnn.k1_tail = rnn.K1 % rnn.k1_block;
-    rnn.KB2_blocks = rnn.K2 / rnn.k2_block;
-    rnn.k2_tail = rnn.K2 % rnn.k2_block;
     rnn.m_block = brgemm_calc_m_block(cell_kind, prop_kind::forward, rnn.nthr,
             rnn.M, rnn.N_blocks, rnn.is_cell_dt_f32(), rnn.is_cell_int8_amx(),
             rnn.is_cell_xf16_amx(), work_by_N, As, Bs, Cs, l2_cache_size);
@@ -426,6 +453,13 @@ status_t rnn_brgemm_t<prop_kind::forward>::configure_brgemm(
 
     rnn.brgemm_isa = adjust_isa_by_m_block(
             rnn.brgemm_isa, rnn.m_block, rnn.is_cell_int8_amx());
+
+    adjust_avx2_f32_k_block(rnn, cell_kind, src_layer_type_size);
+    rnn.KB1_blocks = rnn.K1 / rnn.k1_block;
+    rnn.k1_tail = rnn.K1 % rnn.k1_block;
+    rnn.KB2_blocks = rnn.K2 / rnn.k2_block;
+    rnn.k2_tail = rnn.K2 % rnn.k2_block;
+
     // Unfused post-gemm for lstm cell allows to parallelize across gates loop
     // and reduces brgemm problem size for the single iteration of parallel loop
     rnn.unfused_post_gemm = cell_kind == alg_kind::vanilla_lstm

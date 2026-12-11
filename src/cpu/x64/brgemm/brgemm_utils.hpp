@@ -38,6 +38,13 @@ void maybe_try_bf32(brgemm_desc_t *brg);
 
 void set_isa_impl(brgemm_desc_t *brg);
 
+constexpr int vmm_reduce_unroll = 4;
+
+inline dim_t get_l1_reduce_limit(
+        dim_t l1_size, dim_t bcast_block, dim_t typesize_a) {
+    return l1_size / typesize_a / bcast_block;
+}
+
 status_t brgemm_blocking(brgemm_desc_t *brg);
 
 status_t brdgmm_blocking(brgemm_desc_t *brg);

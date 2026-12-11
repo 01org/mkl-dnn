@@ -3189,6 +3189,24 @@ INSTANTIATE_TEST_SUITE_P(DataTypes_bf16_s4_kbf16, sdpa_test_datatypes,
                 ),
         &print_to_string2);
 
+// Unmasked decode so the s4 V rows in the K remainder reach the output
+INSTANTIATE_TEST_SUITE_P(DataTypes_f16_s4_kf16_tail, sdpa_test_datatypes,
+        testing::Combine(::testing::Values(1), // mb
+                ::testing::Values(num_heads_t {2, 2}), // hd_num
+                ::testing::Values(seq_len_size_t {1, 46}), // seq_len
+                ::testing::Values(head_group_size_t {512, 512, 512}), // hd_size
+                ::testing::Values(tensor_type_t("Q", mdt::f16)), // dt
+                ::testing::Values(tensor_type_t("K", mdt::f16)), // kdt
+                ::testing::Values(tensor_type_t("V", mdt::s4, mdt::f16, mdt::undef), tensor_type_t("V", mdt::s4, mdt::f16, mdt::s8)), // vdt
+                ::testing::Values(quantize_type::per_token), // qtype
+                ::testing::Values(dnnl::memory::format_tag::abdc), // key_format_tag
+                ::testing::Values(mask_config_t {mask_type::no_mask}), // mask_type
+                ::testing::Values(default_scale_type), // scale_type
+                ::testing::Values(accumulation_t {accumulation_mode::f32, accumulation_mode::f32}), // accumulation_mode
+                ::testing::Values(no_dropout) // dropout
+                ),
+        &print_to_string2);
+
 INSTANTIATE_TEST_SUITE_P(DataTypes_f32, sdpa_test_datatypes,
         testing::Combine(::testing::Values(1), // mb
                 ::testing::Values(num_heads_t {2, 2}), // hd_num

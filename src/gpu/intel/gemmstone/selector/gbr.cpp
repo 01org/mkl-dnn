@@ -58,8 +58,10 @@ const char *parseWord(const char *s, double esize, int64_t &chunk,
     pf = 0;
     dist = 0;
     if (*e == 'x') copies = std::strtol(e + 1, &e, 10);
-    if (*e == '+') {
-        pf = (int64_t)((double)std::strtol(e + 2, &e, 10) * esize);
+    if (*e == '+') { // +m<prefetch>[,<stride>]@<dist>: pf is the stride
+        int64_t pfEl = std::strtol(e + 2, &e, 10);
+        if (*e == ',') pfEl = std::strtol(e + 1, &e, 10);
+        pf = (int64_t)((double)pfEl * esize);
         dist = (double)std::strtol(e + 1, &e, 10) * esize;
     }
     return e;

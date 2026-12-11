@@ -78,7 +78,11 @@ optional.
 
 4. The SoftMax operation takes the masked output and transforms it into
    probabilities between 0 and 1. See [SoftMax](@ref dev_guide_op_softmax)
-   operation in Graph API.
+   operation in Graph API. A mask may leave a row with all elements set to
+   `-inf`, for example a bottom-right aligned causal mask with more queries
+   than keys, or a padding mask covering the whole key sequence. Such a row
+   produces `NaN` in the output unless the SoftMax `mode` attribute is set to
+   `inf_as_zero`, in which case the row produces zeros.
 5. The optional Dropout operation takes the normalized output and randomly
    drops some elements during training. See [Dropout](@ref dev_guide_op_dropout)
    operation in Graph API.

@@ -263,26 +263,35 @@ void expand_binary_args_per_w(const post_ops_t &post_ops,
         std::vector<const void *> &post_ops_binary_rhs_arg_vec,
         uint8_t *expanded_rhs, const std::vector<dim_t> &expanded_elems_len) {
     dim_t offset = 0;
-    binary_injector_utils::for_each_post_op_with_rhs_arg_idx(post_ops,
-            [&](int i, const post_ops_t::entry_t &e, int rhs_arg_idx) {
-        const auto expanded_elem_len = expanded_elems_len[i];
-        if (e.is_binary() && expanded_elem_len > 0) {
-            const auto &rhs_md = e.binary.src1_desc;
-            const memory_desc_wrapper rhs_md_wrap(&rhs_md);
-            const auto rhs_len = rhs_md_wrap.nelems();
-            const auto dt_size = types::data_type_size(rhs_md.data_type);
 
-            const auto *src = reinterpret_cast<const uint8_t *>(
-                    post_ops_binary_rhs_arg_vec[rhs_arg_idx]);
-            auto *dst = expanded_rhs + offset;
+    const auto expand = [&](const memory_desc_t &rhs_d, int rhs_arg_idx) {
+        const auto expanded_elem_len = expanded_elems_len[rhs_arg_idx];
+        if (expanded_elem_len <= 0) return;
 
-            for (dim_t j = 0; j < expanded_elem_len; ++j) {
-                const auto src_idx = j % rhs_len;
-                memcpy(dst + j * dt_size, src + src_idx * dt_size, dt_size);
-            }
+        const memory_desc_wrapper rhs_md(&rhs_d);
+        const auto rhs_len = rhs_md.nelems();
+        const auto dt_size = types::data_type_size(rhs_md.data_type());
 
-            post_ops_binary_rhs_arg_vec[rhs_arg_idx] = dst;
-            offset += expanded_elem_len * dt_size;
+        const auto *src = reinterpret_cast<const uint8_t *>(
+                post_ops_binary_rhs_arg_vec[rhs_arg_idx]);
+        auto *dst = expanded_rhs + offset;
+
+        for (dim_t j = 0; j < expanded_elem_len; ++j) {
+            const auto src_idx = j % rhs_len;
+            memcpy(dst + j * dt_size, src + src_idx * dt_size, dt_size);
+        }
+
+        post_ops_binary_rhs_arg_vec[rhs_arg_idx] = dst;
+        offset += expanded_elem_len * dt_size;
+    };
+
+    binary_injector_utils::for_each_post_op_with_rhs_arg_idx(
+            post_ops, [&](int, const post_ops_t::entry_t &e, int rhs_arg_idx) {
+        if (e.is_binary()) {
+            expand(e.binary.src1_desc, rhs_arg_idx);
+
+            if (e.is_binary_with_ternary_op())
+                expand(e.binary.src2_desc, rhs_arg_idx + 1);
         }
     });
 }

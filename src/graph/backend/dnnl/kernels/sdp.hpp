@@ -46,6 +46,20 @@ struct sdp_base_t : public kernel_base_t {
 private:
     std::shared_ptr<kernel_base_t> kernel;
 
+    // Kernels use the throwing C++ API internally, so an exception must turn
+    // into a status for the next kernel in the dispatch chain to be tried.
+    status_t compile_kernel(const dnnl_partition_impl_t *part, engine_t *eng,
+            const std::vector<logical_tensor_t> &inputs,
+            const std::vector<logical_tensor_t> &outputs) {
+        try {
+            return kernel->compile_impl(part, eng, inputs, outputs);
+        } catch (const dnnl::error &e) {
+            VDISPATCH_GRAPH_SDP("%s failed to compile: %s",
+                    kernel->str().c_str(), e.what());
+            return static_cast<status_t>(e.status);
+        }
+    }
+
 public:
     status_t compile_impl(const dnnl_partition_impl_t *part, engine_t *eng,
             const std::vector<logical_tensor_t> &inputs,
@@ -56,25 +70,25 @@ public:
 
         if (use_larger_partition) {
             kernel = std::make_shared<larger_partition_kernel_t>();
-            ret = kernel->compile_impl(part, eng, inputs, outputs);
+            ret = compile_kernel(part, eng, inputs, outputs);
         } else {
             kernel = std::make_shared<sdp_primitive_kernel_t<quantized>>();
-            ret = kernel->compile_impl(part, eng, inputs, outputs);
+            ret = compile_kernel(part, eng, inputs, outputs);
 
             if (ret != status::success) {
                 kernel = std::make_shared<sdp_decomp_kernel_t<quantized, dt>>();
-                ret = kernel->compile_impl(part, eng, inputs, outputs);
+                ret = compile_kernel(part, eng, inputs, outputs);
             }
 
             // TODO(xxx): merge with the decomp kernel above.
             if (ret != status::success) {
                 kernel = std::make_shared<sdp_decomp_training_kernel_t>();
-                ret = kernel->compile_impl(part, eng, inputs, outputs);
+                ret = compile_kernel(part, eng, inputs, outputs);
             }
 
             if (ret != status::success) {
                 kernel = std::make_shared<larger_partition_kernel_t>();
-                ret = kernel->compile_impl(part, eng, inputs, outputs);
+                ret = compile_kernel(part, eng, inputs, outputs);
             }
         }
 

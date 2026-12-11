@@ -4734,7 +4734,9 @@ status_t fuse_sdpa(std::shared_ptr<subgraph_t> &sg) {
         }
     }
 
-    if (candidates.empty()) return status::success;
+    // The pipeline is SDPA-primitive specific, so unfused ops left behind
+    // (e.g., an unrecognized mask) would fail later without a fallback.
+    if (candidates.empty()) return status::unimplemented;
 
     // The primitive takes no output quantization yet, so don't fuse (and
     // drop) any that was already folded into the VS matmul

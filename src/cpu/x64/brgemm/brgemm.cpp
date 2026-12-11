@@ -438,7 +438,7 @@ status_t brgemm_desc_set_postops(brgemm_desc_t *brg,
                         || brg->isa_impl == avx2_vnni_2))
         return status::unimplemented;
 
-    if (brg->is_int8 && brg->dt_d == bf16)
+    if ((brg->is_f32 || brg->is_int8) && brg->dt_d == bf16)
         brg->is_bf16_emu
                 = !(mayiuse(avx512_core_bf16) || brg->isa_impl == avx2_vnni_2);
 

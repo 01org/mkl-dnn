@@ -539,9 +539,13 @@ static void zero_k_fill(
 
 // dst is {MB, M, N} (MB = 0 means 2D); bias, if any, is broadcast over
 // everything but N; `expected` gets the bias value of the column.
+// With `runtime_k`, K is DNNL_RUNTIME_DIM_VAL at creation and 0 only at
+// execution. `src_dt` is f32, bf16 or u8 (with bf16 or s8 weights); dst and
+// bias are f32.
 static void zero_k_run_case(memory::dim MB, bool with_bias, const post_ops &po,
         const std::function<float(float)> &expected,
-        const memory::desc &binary_md = memory::desc()) {
+        const memory::desc &binary_md = memory::desc(), bool runtime_k = false,
+        memory::data_type src_dt = memory::data_type::f32) {
     // These two return early when any of src, weights or dst is empty.
     SKIP_IF_CUDA(true, "dst is not written for K = 0 for CUDA");
     SKIP_IF_HIP(true, "dst is not written for K = 0 for HIP");
@@ -552,12 +556,15 @@ static void zero_k_run_case(memory::dim MB, bool with_bias, const post_ops &po,
 
     const bool is_3d = MB > 0;
     const auto dt = memory::data_type::f32;
+    const auto wei_dt
+            = src_dt == memory::data_type::u8 ? memory::data_type::s8 : src_dt;
     const auto t = is_3d ? tag::abc : tag::ab;
     auto dims = [&](memory::dim d0, memory::dim d1) {
         return is_3d ? memory::dims {MB, d0, d1} : memory::dims {d0, d1};
     };
-    memory::desc src_md(dims(M, K), dt, t);
-    memory::desc wei_md(dims(K, N), dt, t);
+    const memory::dim pd_K = runtime_k ? DNNL_RUNTIME_DIM_VAL : K;
+    memory::desc src_md(dims(M, K), src_dt, t);
+    memory::desc wei_md(dims(K, N), wei_dt, t);
     memory::desc dst_md(dims(M, N), dt, t);
     memory::desc bia_md = with_bias
             ? memory::desc(is_3d ? memory::dims {1, 1, N} : memory::dims {1, N},
@@ -566,7 +573,9 @@ static void zero_k_run_case(memory::dim MB, bool with_bias, const post_ops &po,
 
     primitive_attr attr;
     attr.set_post_ops(po);
-    auto pd = matmul::primitive_desc(eng, src_md, wei_md, bia_md, dst_md, attr);
+    auto pd = matmul::primitive_desc(eng,
+            memory::desc(dims(M, pd_K), src_dt, t),
+            memory::desc(dims(pd_K, N), wei_dt, t), bia_md, dst_md, attr);
 
     auto src_m = test::make_memory(src_md, eng);
     auto wei_m = test::make_memory(wei_md, eng);
@@ -631,6 +640,47 @@ HANDLE_EXCEPTIONS_FOR_TEST(
     post_ops po;
     po.append_binary(algorithm::binary_add, bin_md);
     zero_k_run_case(2, true, po, [](float b) { return b + 10.f; }, bin_md);
+}
+
+// K known only at execution: the gemm-based implementations call a gemm
+// that returns without writing C when K = 0.
+HANDLE_EXCEPTIONS_FOR_TEST(matmul_zero_dim_k_test_t, RuntimeKDstIsBias) {
+    SKIP_IF(get_test_engine_kind() != engine::kind::cpu,
+            "Runtime dimensions are tested on CPU only");
+    for (auto src_dt : {memory::data_type::f32, memory::data_type::bf16,
+                 memory::data_type::u8}) {
+        if (unsupported_data_type(src_dt)) continue;
+        for (memory::dim MB : {0, 2}) {
+            zero_k_run_case(MB, false, post_ops(), [](float) { return 0.f; },
+                    memory::desc(), true, src_dt);
+            zero_k_run_case(MB, true, post_ops(), [](float b) { return b; },
+                    memory::desc(), true, src_dt);
+        }
+    }
+}
+
+HANDLE_EXCEPTIONS_FOR_TEST(
+        matmul_zero_dim_k_test_t, RuntimeKDstIsBiasWithPostOps) {
+    SKIP_IF(get_test_engine_kind() != engine::kind::cpu,
+            "Runtime dimensions are tested on CPU only");
+    // dst = 2 * (bias + 0.5 * old dst) - 1, with old dst = 3.
+    post_ops po;
+    po.append_sum(0.5f);
+    po.append_eltwise(algorithm::eltwise_linear, 2.f, -1.f);
+    auto expected = [](float b) { return 2.f * (b + 0.5f * 3.f) - 1.f; };
+    // A sum alone is applied through the gemm beta in f32 and bf16.
+    post_ops sum_only;
+    sum_only.append_sum(2.f);
+    for (auto src_dt : {memory::data_type::f32, memory::data_type::bf16,
+                 memory::data_type::u8}) {
+        if (unsupported_data_type(src_dt)) continue;
+        for (memory::dim MB : {0, 2}) {
+            zero_k_run_case(
+                    MB, true, po, expected, memory::desc(), true, src_dt);
+            zero_k_run_case(MB, false, sum_only, [](float) { return 6.f; },
+                    memory::desc(), true, src_dt);
+        }
+    }
 }
 
 static auto cases_f = [](memory::data_type dt) {

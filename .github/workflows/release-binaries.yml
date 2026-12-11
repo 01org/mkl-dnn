@@ -148,8 +148,6 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       COMPILER: gcc
-      APT_SNAPSHOT: 20261115T150000Z
-      GCC_PACKAGE_VERSION: 14.2.0-4ubuntu2~24.04.1cross1
       CMAKE_TOOLCHAIN_FILE: ${{ github.workspace }}/ci/cmake/toolchains/riscv64.cmake
       CTEST_INCLUDE_REGEX: '^cpu-primitives-matmul-cpp$'
       CPU_RUNTIME: OMP
@@ -182,10 +180,8 @@ jobs:
 
       - name: Install build tools and cross compiler
         run: |
-          sudo apt-get update --snapshot="$APT_SNAPSHOT"
-          sudo apt-get install -y --snapshot="$APT_SNAPSHOT" \
-            "gcc-14-riscv64-linux-gnu=$GCC_PACKAGE_VERSION" \
-            "g++-14-riscv64-linux-gnu=$GCC_PACKAGE_VERSION"
+          sudo apt-get update
+          sudo apt-get install -y gcc-14-riscv64-linux-gnu g++-14-riscv64-linux-gnu
           pipx install ninja==1.13.2
 
       - name: Report build environment

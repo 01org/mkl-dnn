@@ -87,6 +87,7 @@ void graph();
 void norm();
 void compare();
 void timer();
+void matmul();
 
 int bench(int argc, char **argv);
 

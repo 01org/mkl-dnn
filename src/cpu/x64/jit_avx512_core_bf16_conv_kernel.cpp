@@ -1022,13 +1022,6 @@ status_t jit_avx512_core_bf16_fwd_kernel_t::init_conf(jit_conv_conf_t &jcp,
     bool post_ops_ok_ = post_ops_ok(post_ops_ok_args_t(avx512_core,
             {eltwise, binary, sum}, jcp.post_ops, &dst_d, sum_at_pos_0_only,
             sum_requires_scale_one, sum_requires_zp_zero));
-    // temporary workaround that skips avx512 implementation for ternary
-    // post-ops with scalar broadcasting to avoid register collisions.
-    post_ops_ok_ = post_ops_ok_
-            && IMPLICATION(jcp.with_binary,
-                    !binary_injector::
-                            any_binary_postop_rhs_with_ternary_scalar_bcast(
-                                    post_ops, dst_d));
     VDISPATCH_CONV_IC(post_ops_ok_, VERBOSE_UNSUPPORTED_POSTOP);
 
     jcp.nb_ic = utils::div_up(jcp.ic, jcp.ic_block);

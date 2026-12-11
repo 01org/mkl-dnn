@@ -32,7 +32,6 @@
 #include "cpu/matmul/gemm_based_common.hpp"
 #include "cpu/matmul/matmul_utils.hpp"
 #include "cpu/x64/cpu_isa_traits.hpp"
-#include "cpu/x64/injectors/jit_uni_binary_injector.hpp"
 #include "cpu/x64/zen64/common/zen_format_tag.hpp"
 
 #if DNNL_X64_USE_ZEN
@@ -386,11 +385,6 @@ status_t zen_lowp_matmul_t::pd_t::init(const engine_t *engine) {
         VDISPATCH_MATMUL(
                 batch_is_outermost(weights_md(0)), VERBOSE_UNSUPPORTED_TAG);
     }
-
-    VDISPATCH_MATMUL(!::dnnl::impl::cpu::x64::binary_injector::
-                             any_binary_postop_rhs_with_ternary_scalar_bcast(
-                                     attr()->post_ops_, dst_d),
-            VERBOSE_UNSUPPORTED_POSTOP);
 
     // Resolve format_tag::any on binary post-op src1 memory descriptors.
     VDISPATCH_MATMUL(attr_.set_default_formats(dst_md(0)) == status::success,

@@ -843,11 +843,14 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         q_tile_type Q_tile;
         uint q0_copy = q_tile_sg_n * sg_ij;
 
-        tile_load_src1(&Q_tile, Q, d_qk, q_group_size, ldq, 0, wg_j0 + q0_copy);
+        if (q0_copy < ugemm_kq_wg_tile_n) {
+            tile_load_src1(
+                    &Q_tile, Q, d_qk, q_group_size, ldq, 0, wg_j0 + q0_copy);
 
-        /* Store Q tile to SLM */
-        tile_store_t_slm_src1(&Q_tile, Q_slm, ugemm_kq_sg_tile_n,
-                D_MAX_KQ_PADDED, q0_copy, 0);
+            /* Store Q tile to SLM */
+            tile_store_t_slm_src1(&Q_tile, Q_slm, ugemm_kq_sg_tile_n,
+                    D_MAX_KQ_PADDED, q0_copy, 0);
+        }
 
         /* Initialize S column maxima in SLM to -inf */
         for (uint c0 = sg_ij * SUBGROUP_SIZE; c0 < ugemm_kq_wg_tile_n;

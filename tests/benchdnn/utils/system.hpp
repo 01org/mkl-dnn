@@ -20,6 +20,10 @@
 #include <cstddef>
 #include <string>
 
+#ifdef __linux__
+struct sysinfo;
+#endif
+
 struct cpu_cache_args_t {
     size_t L2_size = 0;
     size_t L3_size = 0; // = L3_per_core
@@ -28,6 +32,10 @@ struct cpu_cache_args_t {
 };
 
 size_t get_cpu_ram_size();
+bool get_cpu_free_ram_size(size_t &free);
+#ifdef __linux__
+bool cpu_free_ram_from_sysinfo(const struct sysinfo &info, size_t &free);
+#endif
 int get_gpu_ram_sizes(size_t &ram_size, size_t &max_alloc_size);
 int get_cpu_cache_size(cpu_cache_args_t &cache_args);
 int get_gpu_cache_size(size_t &cache_size);

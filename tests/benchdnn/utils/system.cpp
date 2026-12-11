@@ -20,6 +20,7 @@
 #include <cstdio> // for snprintf
 #include <cstdlib> // for realpath
 #include <fstream> // for std::ifstream
+#include <limits>
 #include <string>
 #include <utility> // for std::move
 #include <vector>
@@ -84,6 +85,27 @@ size_t get_cpu_ram_size() {
     struct sysinfo s {};
     sysinfo(&s);
     return s.totalram;
+}
+#endif
+
+bool get_cpu_free_ram_size(size_t &free) {
+#ifdef __linux__
+    struct sysinfo info {};
+    return sysinfo(&info) == 0 && cpu_free_ram_from_sysinfo(info, free);
+#else
+    (void)free;
+    return false;
+#endif
+}
+
+#ifdef __linux__
+bool cpu_free_ram_from_sysinfo(const struct sysinfo &info, size_t &free) {
+    if (info.mem_unit == 0
+            || info.freeram
+                    > std::numeric_limits<size_t>::max() / info.mem_unit)
+        return false;
+    free = static_cast<size_t>(info.freeram) * info.mem_unit;
+    return true;
 }
 #endif
 

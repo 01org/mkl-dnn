@@ -140,6 +140,9 @@ Refer to [implementation filtering](knob_impl_filter.md) for details.
 `--mem-check=BOOL` instructs the driver to perform a device RAM capability
 check if the problem fits the device including all service memory allocations.
 The check is enabled when `BOOL` is `true` (the default) and disabled otherwise.
+On Linux, primitive drivers also account for currently free CPU RAM, with a
+safety margin. This excludes reclaimable cached memory and does not account for
+cgroup limits.
 
 ### --memory-kind
 `--memory-kind=KIND` specifies the memory kind to test with DPC++ and OpenCL

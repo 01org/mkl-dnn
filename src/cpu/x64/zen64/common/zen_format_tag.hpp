@@ -95,7 +95,6 @@ inline dim_t zen_prepack_size(
 
     zendnnl::lowoha::reorder::reorder_params_t rp;
     rp.is_prepack = true;
-    rp.prepack.algo = zendnnl::ops::matmul_algo_t::aocl_dlp_blocked;
     rp.prepack.wei_dtype = zwei;
     rp.prepack.src_dtype = zsrc;
     rp.prepack.K = K;

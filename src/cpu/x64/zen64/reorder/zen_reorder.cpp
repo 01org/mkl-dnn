@@ -70,7 +70,6 @@ status_t zen_weight_reorder(const void *src, void *dst, zd wei_dt, zd src_dt,
     zendnnl::lowoha::reorder::reorder_params_t rp;
     rp.is_prepack = !unpack;
     rp.is_unreorder = unpack;
-    rp.prepack.algo = matmul_algo_t::aocl_dlp_blocked;
     rp.prepack.wei_dtype = wei_dt;
     rp.prepack.src_dtype = src_dt;
     rp.prepack.K = K;

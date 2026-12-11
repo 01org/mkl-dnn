@@ -81,6 +81,10 @@ private:
     std::unordered_set<size_t> op_ids_set_;
     ::std::unordered_map<size_t, displace_args_t> displace_args_;
 
+    // Fully masked rows are a legitimate input, but SoftMax with `mode=none`
+    // turns them into NaNs, which is not what real workloads expect.
+    void warn_on_softmax_mode_none() const;
+
     int gen_quantize_filling(const ::graph::deserialized_op_t &main_op, int arg,
             dnn_mem_t &mem, const ::std::string &dt, res_t *res);
     int gen_compressed_sdpa_filling(const ::graph::deserialized_op_t &main_op,

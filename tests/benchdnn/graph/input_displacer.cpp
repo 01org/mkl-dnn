@@ -366,6 +366,7 @@ partition_data_displacer_t::partition_data_displacer_t(
                     // tokens (row < col) are set to infinity to remove all
                     // connections of current tokens to unissued ones.
                     filling_type = filling_type_t::causal_mask;
+                    warn_on_softmax_mode_none();
                 }
             } else if (aop.kind_ == "Select") {
                 if (select_cond_has_parent) {
@@ -471,6 +472,12 @@ partition_data_displacer_t::partition_data_displacer_t(
             set_seq_len_displace_args(&aop, seq_len_kv);
             // Subtract the sequence lenght of Query.
             set_seq_len_displace_args(child_sub_op, seq_len_q);
+
+            const auto &mask_shape = aop_out_lt->shape_;
+            const size_t mask_ndims = mask_shape.size();
+            if (mask_ndims >= 2
+                    && mask_shape[mask_ndims - 2] > mask_shape[mask_ndims - 1])
+                warn_on_softmax_mode_none();
             break;
         }
 
@@ -898,6 +905,21 @@ int partition_data_displacer_t::gen_fixed_set_filling(dnn_mem_t &mem,
 
     mem = std::move(m);
     return OK;
+}
+
+void partition_data_displacer_t::warn_on_softmax_mode_none() const {
+    for (const auto op_id : op_ids_set_) {
+        const auto &op = dg_->get_op(op_id);
+        if (op.kind_ != "SoftMax") continue;
+        std::string mode = "none";
+        op.get_attr_string(mode, "mode");
+        if (mode != "none") continue;
+        BENCHDNN_PRINTF(2,
+                "[DISPLACE]: Warning: SoftMax with ID `%zu` has `mode=none` "
+                "and fully masked rows, which turn into NaNs. Use "
+                "`mode=inf_as_zero` to get zeros instead.",
+                op.id_);
+    }
 }
 
 int partition_data_displacer_t::gen_causal_mask_filling(

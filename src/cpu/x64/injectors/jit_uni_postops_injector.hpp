@@ -50,6 +50,12 @@ enum class aux_vecs_t {
 int aux_vec_count(const post_ops_t &post_ops, cpu_isa_t isa, bool is_fwd,
         aux_vecs_t which = aux_vecs_t::eltwise);
 
+// The table entries `jit_uni_postops_injector_t::preload_table_vector_range()`
+// loaded, keyed by the index of the eltwise post-op in the chain. The vector
+// holds the vmm of each entry of that post-op, in entry order (see
+// `jit_uni_eltwise_injector_t::n_preloadable_table_entries()`).
+using preloaded_table_t = std::map<int, std::vector<int>>;
+
 // Accumulators that hold destination vectors of one channel position, see
 // jit_uni_postops_injector_t::compute_vector_range_per_oc().
 struct per_oc_group_t {
@@ -107,9 +113,13 @@ public:
     // `rhs_arg_params.preloaded_rhs`. The injectors never save them. When it
     // is empty, each injector picks its vmms and saves them as the static
     // params say.
+    // @preloaded_table: the table entries the eltwise post-ops read from vmms,
+    // see preload_table_vector_range(). None of these vmms is in `vmm_idxs`,
+    // `vmm_aux_indices`, or `rhs_arg_params.preloaded_rhs`.
     void compute_vector_range(const injector_utils::vmm_index_set_t &vmm_idxs,
             const binary_injector::rhs_arg_dynamic_params_t &rhs_arg_params,
-            const injector_utils::vmm_index_set_t &vmm_aux_indices = {});
+            const injector_utils::vmm_index_set_t &vmm_aux_indices = {},
+            const preloaded_table_t &preloaded_table = {});
     void compute_vector_range(const injector_utils::vmm_index_set_t &vmm_idxs);
 
     // Generates code of post_ops chain injected to host primitive. Applied to
@@ -133,6 +143,14 @@ public:
     // be free.
     binary_injector::preloaded_rhs_t preload_scalar_vector_range(
             const injector_utils::vmm_index_set_t &vmm_idxs) const;
+
+    // Loads the table entries the eltwise post-ops read once for every vector,
+    // the post-ops in chain order and the entries of each in entry order, into
+    // registers taken in order from `vmm_idxs`. Passing the result to
+    // compute_vector_range() makes the eltwise post-ops read these registers
+    // instead of the table. The registers in `vmm_idxs` must be free.
+    preloaded_table_t preload_table_vector_range(
+            const injector_utils::vmm_index_set_t &vmm_idxs);
 
     // Number of binary post-ops preload_per_oc_vector_range() can load when
     // destination rows are `ldd` elements apart. It is 0 when a row shift

@@ -151,7 +151,8 @@ template <typename Vmm>
 void jit_uni_postops_injector_t<Vmm>::compute_vector_range(
         const injector_utils::vmm_index_set_t &vmm_idxs,
         const binary_injector::rhs_arg_dynamic_params_t &rhs_arg_params,
-        const injector_utils::vmm_index_set_t &vmm_aux_indices) {
+        const injector_utils::vmm_index_set_t &vmm_aux_indices,
+        const preloaded_table_t &preloaded_table) {
 
     const cpu_isa_t isa = host_->max_cpu_isa();
     if (!vmm_aux_indices.empty()) {
@@ -166,6 +167,13 @@ void jit_uni_postops_injector_t<Vmm>::compute_vector_range(
         for (const auto &rhs : rhs_arg_params.preloaded_rhs) {
             JIT_ASSERT(vmm_aux_indices.count(rhs.second) == 0
                     && "postops injector: an auxiliary vmm holds an argument");
+        }
+    }
+    for (const auto &table : preloaded_table) {
+        for (const auto idx : table.second) {
+            JIT_ASSERT(vmm_idxs.count(idx) == 0
+                    && vmm_aux_indices.count(idx) == 0
+                    && "postops injector: a table entry vmm is in a set");
         }
     }
 
@@ -187,8 +195,11 @@ void jit_uni_postops_injector_t<Vmm>::compute_vector_range(
             const injector_utils::vmm_index_set_t eltwise_aux_indices(
                     vmm_aux_indices.begin(),
                     std::next(vmm_aux_indices.begin(), n_aux));
-            alg_to_eltwise_injector_.at(i).compute_vector_range(
-                    vmm_idxs, eltwise_aux_indices);
+            const auto table = preloaded_table.find(i);
+            alg_to_eltwise_injector_.at(i).compute_vector_range(vmm_idxs,
+                    eltwise_aux_indices,
+                    table == preloaded_table.end() ? std::vector<int>()
+                                                   : table->second);
         } else if (post_op.is_like_binary()) {
             binary_injector_->compute_vector_range(vmm_idxs, rhs_arg_idx,
                     post_op, rhs_arg_params, helper_vmm_idx);
@@ -247,6 +258,30 @@ jit_uni_postops_injector_t<Vmm>::preload_scalar_vector_range(
         }
     });
     return preloaded_rhs;
+}
+
+template <typename Vmm>
+preloaded_table_t jit_uni_postops_injector_t<Vmm>::preload_table_vector_range(
+        const injector_utils::vmm_index_set_t &vmm_idxs) {
+    preloaded_table_t preloaded_table;
+    const cpu_isa_t isa = host_->max_cpu_isa();
+
+    auto vmm_it = vmm_idxs.cbegin();
+    for (auto &e : alg_to_eltwise_injector_) {
+        const auto &eltwise = post_ops_.entry_[e.first].eltwise;
+        const int n_entries
+                = jit_uni_eltwise_injector_t<Vmm>::n_preloadable_table_entries(
+                        isa, eltwise.alg, is_fwd_);
+        std::vector<int> table_vmm_idxs;
+        for (int entry = 0; entry < n_entries && vmm_it != vmm_idxs.cend();
+                entry++) {
+            e.second.load_table_entry(entry, *vmm_it);
+            table_vmm_idxs.push_back(*vmm_it++);
+        }
+        if (!table_vmm_idxs.empty())
+            preloaded_table.emplace(e.first, std::move(table_vmm_idxs));
+    }
+    return preloaded_table;
 }
 
 template <typename Vmm>

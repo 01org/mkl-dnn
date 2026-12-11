@@ -534,6 +534,15 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
                 dnnl_dt2str(src_quant().zp_dt()));
     }
 
+    if (src_quant().with_scale()) {
+        const int src_scale_mask = src_quant().scale_mask();
+        // Only per-row or K-grouped scales supported for src
+        VDISPATCH_MATMUL(utils::one_of(src_scale_mask, src_qmask_GM(),
+                                 src_qmask_GM() | src_qmask_K()),
+                VERBOSE_UNSUPPORTED_SCALES_CFG ": src scales mask(%d)",
+                src_scale_mask);
+    }
+
     if (src_quant().with_scale() && src_quant().with_zp()) {
         const int src_scale_mask = src_quant().scale_mask();
         const int src_zp_mask = src_quant().zp_mask();

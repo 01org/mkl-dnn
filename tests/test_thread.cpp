@@ -261,10 +261,10 @@ public:
     // end_ns_ is written before complete_ to ensure exec_time_ms() is
     // valid when is_complete() returns true.
     void mark_complete() {
-        end_ns_.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                              std::chrono::high_resolution_clock::now()
-                                      .time_since_epoch())
-                              .count(),
+        end_ns_.store(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count(),
                 std::memory_order_relaxed);
         complete_.store(true, std::memory_order_release);
     }
@@ -339,11 +339,12 @@ public:
         auto parallelize = [this, n, fn, event](tsl::Chain) {
             return xla::cpu::Worker::Parallelize(thread_pool_.get(),
                     thread_pool_->NumThreads(), n, [fn, n, event](size_t i) {
-                event->stamp_start(
-                        std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::high_resolution_clock::now()
-                                        .time_since_epoch())
-                                .count());
+                if (event) {
+                    event->stamp_start(std::chrono::duration_cast<
+                                       std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                                               .count());
+                }
                 fn(static_cast<int>(i), n);
             });
         };

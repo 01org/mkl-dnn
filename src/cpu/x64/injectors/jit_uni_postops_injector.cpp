@@ -416,20 +416,15 @@ bool post_ops_ok(const post_ops_ok_args_t &post_ops_ok_args) {
                         bool ok = binary_injector::is_supported(isa,
                                 binary_injector::get_src1_desc(entry, *dst_d),
                                 *dst_d, enabled_bcast_strategy);
-                        if (entry.is_binary_with_ternary_op()) {
-                            const auto src2_d = binary_injector::get_src2_desc(
-                                    entry, *dst_d);
-                            VCHECK_PO_INJ_BOOL(dst_d->is_dense(),
-                                    VERBOSE_UNSUPPORTED_FORMAT_KIND);
-                            VCHECK_PO_INJ_BOOL(
-                                    binary_injector::is_ternary_bcast_supported(
-                                            src2_d, *dst_d),
-                                    VERBOSE_UNSUPPORTED_POSTOP);
-                            ok = ok
-                                    && binary_injector::is_supported(isa,
-                                            src2_d, *dst_d,
-                                            enabled_bcast_strategy);
-                        }
+                        ok = ok
+                                && IMPLICATION(
+                                        entry.is_binary_with_ternary_op(),
+                                        binary_injector::is_supported(isa,
+                                                binary_injector::get_src2_desc(
+                                                        entry, *dst_d),
+                                                *dst_d,
+                                                enabled_bcast_strategy));
+
                         return ok;
                     }
                     break;

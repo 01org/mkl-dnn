@@ -69,7 +69,8 @@ DNNL_GRAPH_OP_SCHEMA(Add, 1,
                         {data_type::f32, data_type::bf16, data_type::f16,
                                 data_type::s32})
                 .set_shape_inference_function(
-                        infer_elemwise_arithmetic_output_shape))
+                        infer_elemwise_arithmetic_output_shape)
+                .set_op_def_constraint_function(check_s32_binary_dtype))
 
 DNNL_GRAPH_OP_SCHEMA(AvgPool, 1,
         op_schema_t()
@@ -1179,7 +1180,8 @@ DNNL_GRAPH_OP_SCHEMA(Subtract, 1,
                         {data_type::f32, data_type::bf16, data_type::f16,
                                 data_type::s32})
                 .set_shape_inference_function(
-                        infer_elemwise_arithmetic_output_shape))
+                        infer_elemwise_arithmetic_output_shape)
+                .set_op_def_constraint_function(check_s32_binary_dtype))
 
 DNNL_GRAPH_OP_SCHEMA(Tanh, 1,
         op_schema_t()

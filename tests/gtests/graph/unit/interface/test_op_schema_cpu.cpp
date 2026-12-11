@@ -4568,6 +4568,30 @@ TEST(test_interface_op_schema, TypeCast) {
     EXPECT_TRUE(schema->verify(&typecast));
 }
 
+TEST(test_interface_op_schema, S32BinaryDataTypes) {
+    const std::vector<std::pair<std::vector<data_type_t>, bool>> cases {
+            {{data_type::s32, data_type::s32, data_type::s32}, true},
+            {{data_type::f32, data_type::f32, data_type::f32}, true},
+            {{data_type::f32, data_type::bf16, data_type::f32}, true},
+            {{data_type::f32, data_type::s32, data_type::f32}, false},
+            {{data_type::s32, data_type::f32, data_type::f32}, false},
+            {{data_type::s32, data_type::s32, data_type::f32}, false},
+            {{data_type::f32, data_type::f32, data_type::s32}, false},
+    };
+
+    for (const auto kind : {op_kind::Add, op_kind::Subtract}) {
+        const op_schema_t *schema = op_schema_registry_t::get_op_schema(kind);
+        ASSERT_TRUE(schema != nullptr);
+        for (const auto &c : cases) {
+            op_t op {0, kind, std::string("binary")};
+            op.add_input(logical_tensor_init(0, c.first[0]));
+            op.add_input(logical_tensor_init(1, c.first[1]));
+            op.add_output(logical_tensor_init(2, c.first[2]));
+            EXPECT_EQ(schema->verify(&op), c.second);
+        }
+    }
+}
+
 TEST(test_interface_op_schema, BatchNormInferenceWithBf16Data) {
     const op_schema_t *schema
             = op_schema_registry_t::get_op_schema(op_kind::BatchNormInference);

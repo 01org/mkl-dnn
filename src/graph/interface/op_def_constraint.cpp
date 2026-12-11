@@ -104,6 +104,23 @@ bool check_matmul_dtype(const op_t *mm) {
     return true;
 }
 
+// For binary ops, s32 can't be mixed with floating-point data types as there's
+// no defined rounding of a floating-point result into s32.
+bool check_s32_binary_dtype(const op_t *n) {
+    const auto src0_dt = n->get_input_logical_tensor(0).data_type;
+    const auto src1_dt = n->get_input_logical_tensor(1).data_type;
+    const auto dst_dt = n->get_output_logical_tensor(0).data_type;
+    const bool has_s32 = src0_dt == data_type::s32 || src1_dt == data_type::s32
+            || dst_dt == data_type::s32;
+    const bool all_s32 = src0_dt == data_type::s32 && src1_dt == data_type::s32
+            && dst_dt == data_type::s32;
+    VCHECK_SHAPE_INFER(!has_s32 || all_s32,
+            "%s, %s src_0 + %s src_1 + %s dst is not supported",
+            op_t::kind2str(n->get_kind()).c_str(), dnnl_dt2str(src0_dt),
+            dnnl_dt2str(src1_dt), dnnl_dt2str(dst_dt));
+    return true;
+}
+
 // softmax:
 //   1. f32 -> f32/bf16/f16
 //   2. bf16 -> f32/bf16

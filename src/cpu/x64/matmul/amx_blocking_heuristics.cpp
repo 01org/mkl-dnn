@@ -1287,8 +1287,12 @@ bool matmul_amx_blocking_params_macro_t::set_blocking_parameters(
             // Give up on the L1.
             k_blk_v = nstl::min(wei_k_blk * best_k_v, K);
             best_k_v = 1;
+            // Every AMX M-tile of a k_blk iteration reads the same B panel.
+            // An NT tile load reads B from L2 even when it is in L1, so B is
+            // loaded with the NT hint only when its panel does not fit in L1.
             // No effect on ACE, see the horizontal branch.
-            is_b_nt_ = true;
+            const size_t b_l1 = (size_t)k_blk_v * n_decomposition * gemm_dt_sz;
+            is_b_nt_ = b_l1 > platform::get_per_core_cache_size(1);
         }
 
         k_blk_ = k_blk_v;

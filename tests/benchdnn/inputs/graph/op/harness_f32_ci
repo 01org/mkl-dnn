@@ -47,6 +47,7 @@
 --reset --case=op/f32/select.json
 --reset --case=op/f32/static_reshape.json
 --reset --case=op/f32/static_transpose.json
+--reset --op-attrs=0:order:0x-2x1x-1 --case=op/f32/static_transpose.json
 --reset --case=op/f32/genindex.json
 --reset --case=op/f32/greaterequal.json
 --reset --in-shapes=0:1x2+1:1x2 --op-attrs=0:axis:0,0:axis:1 --case=op/f32/concat.json

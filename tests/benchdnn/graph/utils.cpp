@@ -726,9 +726,10 @@ std::string lt_dims2str(const dnnl::graph::logical_tensor::dims &dims) {
 }
 
 void permute_md(dnn_mem_t &mem, std::vector<int64_t> permutation) {
-    std::vector<int> axes(permutation.size(), -1);
-    for (int i = 0; i < static_cast<int>(permutation.size()); i++) {
-        axes[permutation[i]] = i;
+    const auto ndims = static_cast<int64_t>(permutation.size());
+    std::vector<int> axes(ndims, -1);
+    for (int i = 0; i < static_cast<int>(ndims); i++) {
+        axes[(permutation[i] + ndims) % ndims] = i;
     }
     dnnl::memory::desc md(clone_md(mem.md_));
     dnnl::memory::desc permuted_md = md.permute_axes(axes);

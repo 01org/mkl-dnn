@@ -55,8 +55,7 @@ bool any_binary_postop_rhs_non_scalar_broadcast(
         const post_ops_t &post_ops, const memory_desc_wrapper &dst_d);
 bool any_binary_postop_rhs_with_ternary_scalar_bcast(
         const post_ops_t &post_ops, const memory_desc_wrapper &dst_d);
-bool is_ternary_bcast_supported(
-        const memory_desc_t &src2_md, const memory_desc_wrapper &dst_d);
+
 bool any_binary_postop_rhs_per_oc_broadcast(const post_ops_t &post_ops,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set);
@@ -89,16 +88,16 @@ std::vector<data_type_t> get_preloadable_rhs_arg_dts(const post_ops_t &post_ops,
  * calculations. Treated as hint from user. If inside compute_vector_range the
  * hint is one of the vmms the post-op is applied to, it is overwritten with a
  * vmm outside that set.
- * @param rhs_addr_reg - gpr register, used as the currently processed address of
- * rhs tensor slice. Data of rhs(arg1) for the binary operation is loaded from address
- * stored inside rhs_addr_reg.
+ * @param rhs1_addr_reg - gpr register, used as the currently processed address
+ * of rhs tensor slice. Data of rhs(arg1) for the binary operation is loaded from
+ * address stored inside rhs1_addr_reg.
  * @param rhs_helper_reg - gpr register used as helper for calculations during data
  * loading phase.
- * @param rhs_addr_cache_reg - gpr register used for caching part of calculated
- * offset, this register is always preserved.
- * @param preserve_gpr_helpers - determines whether gpr registers specified above
- * should be preserved (pushed to stack and poped back afterwords) between
- * compute_vector_range calls.
+ * @param rhs1_addr_cache_reg - gpr register used for caching part of calculated
+ * offset of rhs(arg1), this register is always preserved.
+ * @param preserve_gpr_helpers - determines whether the gpr registers specified
+ * above, and the rhs2 registers if provided, should be preserved (pushed to
+ * stack and popped back afterwards) between compute_vector_range calls.
  * @param preserve_vmm_helper - determines whether vmm helper register specified
  * above should be preserved between compute_vector_range calls.
  * @param abi_param_offset - offset to rhs tensor from first binary post-op operation
@@ -116,39 +115,64 @@ std::vector<data_type_t> get_preloadable_rhs_arg_dts(const post_ops_t &post_ops,
  * false can result in better performance.
  * @param reg_tail_size - register with loaded size of tail, used in AVX2 and AVX-512
  * for load with tail in runtime.
+ * @param rhs2_addr_reg - gpr register used as the currently processed address
+ * of the second rhs (arg2) of a ternary post-op.
+ * @param rhs2_addr_cache_reg - gpr register used for caching part of calculated
+ * offset of rhs(arg2).
+ *
+ * The second rhs (arg2) of a ternary post-op needs its own address and address
+ * cache registers. By default the injector picks two gprs it does not use
+ * otherwise and always preserves them. Kernels that do not preserve the helper
+ * gprs pass them to the constructor that takes rhs2_addr_reg and
+ * rhs2_addr_cache_reg instead, to avoid the extra push and pop. Passed
+ * registers follow the preservation rules of rhs1_addr_reg and
+ * rhs1_addr_cache_reg.
  */
 struct rhs_arg_static_params_t {
     rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-            const Xbyak::Reg64 &rhs_addr_reg,
+            const Xbyak::Reg64 &rhs1_addr_reg,
             const Xbyak::Reg64 &rhs_helper_reg,
-            const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+            const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
             bool preserve_vmm_helper, int abi_param_offset,
             dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
             int tail_size = 0, bool use_exact_tail_scalar_bcast = false);
     rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-            const Xbyak::Reg64 &rhs_addr_reg,
+            const Xbyak::Reg64 &rhs1_addr_reg,
             const Xbyak::Reg64 &rhs_helper_reg,
-            const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+            const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
             bool preserve_vmm_helper, int abi_param_offset,
             dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
             int tail_size, const Xbyak::Opmask &tail_opmask,
             bool use_exact_tail_scalar_bcast);
     rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-            const Xbyak::Reg64 &rhs_addr_reg,
+            const Xbyak::Reg64 &rhs1_addr_reg,
             const Xbyak::Reg64 &rhs_helper_reg,
-            const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+            const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
             bool preserve_vmm_helper, int abi_param_offset,
             dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
             int tail_size, const Xbyak::Opmask &tail_opmask,
             const Xbyak::Reg64 &reg_tail_size,
             bool use_exact_tail_scalar_bcast);
+    rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
+            const Xbyak::Reg64 &rhs1_addr_reg,
+            const Xbyak::Reg64 &rhs_helper_reg,
+            const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
+            bool preserve_vmm_helper, int abi_param_offset,
+            dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
+            int tail_size, const Xbyak::Opmask &tail_opmask,
+            bool use_exact_tail_scalar_bcast, const Xbyak::Reg64 &rhs2_addr_reg,
+            const Xbyak::Reg64 &rhs2_addr_cache_reg);
 
     bool is_opmask_set() const noexcept { return is_opmask_set_; }
+    bool has_rhs2_regs() const noexcept { return has_rhs2_regs_; }
 
     mutable int rhs_dt_helper_vmm_idx;
-    Xbyak::Reg64 rhs_addr_reg;
+    Xbyak::Reg64 rhs1_addr_reg;
     Xbyak::Reg64 rhs_helper_reg;
-    Xbyak::Reg64 rhs_addr_cache_reg;
+    Xbyak::Reg64 rhs1_addr_cache_reg;
+    // Valid only when has_rhs2_regs() is true.
+    Xbyak::Reg64 rhs2_addr_reg;
+    Xbyak::Reg64 rhs2_addr_cache_reg;
     bool preserve_gpr_helpers;
     bool preserve_vmm_helper;
     int abi_param_offset;
@@ -162,16 +186,18 @@ struct rhs_arg_static_params_t {
 
 private:
     rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-            const Xbyak::Reg64 &rhs_addr_reg,
+            const Xbyak::Reg64 &rhs1_addr_reg,
             const Xbyak::Reg64 &rhs_helper_reg,
-            const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+            const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
             bool preserve_vmm_helper, int abi_param_offset,
             dim_t dst_orig_offset, const memory_desc_wrapper &dst_d,
             int tail_size, const Xbyak::Opmask &tail_opmask,
             bool use_exact_tail_scalar_bcast, const Xbyak::Reg64 &reg_tail_size,
-            bool is_opmask_set);
+            bool is_opmask_set, const Xbyak::Reg64 &rhs2_addr_reg,
+            const Xbyak::Reg64 &rhs2_addr_cache_reg, bool has_rhs2_regs);
 
     bool is_opmask_set_;
+    bool has_rhs2_regs_;
 };
 
 /*
@@ -356,7 +382,7 @@ public:
      * Reads a value from `base + byte_off` into vmm `dst` as f32, reusing the
      * RHS load path (`load_rhs` and its helpers). The sum post-op uses it to
      * read the accumulator's previous value, so the RHS infrastructure
-     * (`rhs_addr_reg`, tail mask, integer-to-f32 conversion) operates on
+     * (`rhs1_addr_reg`, tail mask, integer-to-f32 conversion) operates on
      * accumulator memory. `byte_off` values past `int` range go through a
      * scratch register.
      */
@@ -365,6 +391,26 @@ public:
             tail_lode_mode_t tail_load_mode = tail_lode_mode_t::DEFAULT) const;
 
 private:
+    /*
+     * Checks if `reg` is one of the helper gprs given by the caller: the rhs1
+     * address, rhs1 address cache and rhs helper registers, and the rhs2
+     * registers if rhs_arg_static_params_t has them.
+     */
+    bool is_helper_gpr(const Xbyak::Reg64 &reg) const;
+    /*
+     * Returns the first `N` gprs that a compute_vector_range call neither
+     * reads nor writes regardless of the post-op, and that differ from
+     * `excluded_reg`. That rules out:
+     *   - the helper gprs (see is_helper_gpr)
+     *   - rax, rdx, r8 and r9, used for offset conversions
+     *   - the tail size register
+     *   - rsp and the parameter pointer
+     *   - the scratch gprs of the fp8 converters
+     */
+    template <size_t N>
+    std::array<Xbyak::Reg64, N> get_free_gprs(
+            const utils::optional_t<Xbyak::Reg64> &excluded_reg
+            = utils::nullopt) const;
     /*
      * Like the set-based `compute_vector_range()`, but the output base
      * register must differ from the helper gprs.
@@ -395,12 +441,15 @@ private:
             const injector_utils::vmm_index_set_t &vmm_idxs,
             int max_vmm_idx) const;
     /*
-     * Returns gprs that should be preserved. The cache register is saved
+     * Returns gprs that should be preserved. The cache registers are saved
      * whenever offset conversions may run, regardless of preserve_gpr_helpers.
+     * rhs2 registers picked by the injector are not included.
      */
     std::vector<Xbyak::Reg64> get_gpr_to_preserve(
-            broadcasting_strategy_t rhs_broadcasting_strategy,
-            bool use_offset_conversions, bool only_rhs_addr_reg_used) const;
+            broadcasting_strategy_t rhs1_broadcasting_strategy,
+            broadcasting_strategy_t rhs2_broadcasting_strategy,
+            bool use_offset_conversions, bool only_rhs1_addr_reg_used,
+            bool needs_ternary_input) const;
     /*
      * Taking into account rhs_broadcasting_strategy and information from user
      * about tensor slice (rhs_arg_params) stored in Vmm(vmm_idx) calculates
@@ -412,7 +461,7 @@ private:
             broadcasting_strategy_t rhs_broadcasting_strategy,
             const Xbyak::Reg64 &rhs_addr_reg,
             const Xbyak::Reg64 &rhs_addr_cache_reg, const memory_desc_t &rhs_md,
-            bool is_first, bool is_ternary_input) const;
+            bool is_first) const;
     /*
      * Loads data and applies particular binary operation.
      */
@@ -424,8 +473,10 @@ private:
      * Loads data and applies binary operation that require ternary inputs.
      */
     void inject_binary_with_ternary_op(const dnnl_post_ops::entry_t &post_op,
-            Vmm dst, const Xbyak::Address &rhs_addr, Vmm tmp_vmm,
-            bool with_tail, const tail_lode_mode_t tail_load_mode) const;
+            Vmm dst, const Xbyak::Address &rhs1_addr,
+            const Xbyak::Address &rhs2_addr, const data_type_t &rhs1_data_type,
+            const data_type_t &rhs2_data_type, bool rhs1_with_tail,
+            bool rhs2_with_tail, const tail_lode_mode_t tail_load_mode) const;
     /*
      * Helper that loads rhs as f32, executes broadcast if needed.
      */
@@ -439,7 +490,7 @@ private:
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first, bool cache_addr) const;
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_no_broadcast_base(
             const Xbyak::Reg64 &out_reg, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_no_broadcast_partial(const dim_t offset,

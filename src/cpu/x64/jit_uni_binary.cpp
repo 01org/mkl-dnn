@@ -219,32 +219,39 @@ status_t jit_uni_binary_t::pd_t::init(const engine_t *engine) {
     }
 
     if (conf_.postops_per_w_broadcast_exists) {
-        const int po_len = po.len();
         auto &expanded_elems_len = conf_.post_ops_expanded_rhs_elems_len;
-        expanded_elems_len.assign(po_len, 0);
+        expanded_elems_len.reserve(2 * po.len());
 
-        for (int i = 0; i < po_len; ++i) {
-            if (!po.entry_[i].is_binary()) continue;
-            const memory_desc_wrapper rhs_md_wrap(
-                    &po.entry_[i].binary.src1_desc);
-            const auto bcast_type
-                    = get_rhs_arg_broadcasting_strategy(*rhs_md_wrap.md_,
-                            dst_md_, get_supported_postops_bcast_strategies());
-            if (bcast_type == broadcasting_strategy_t::per_w) {
-                const auto rhs_len = rhs_md_wrap.nelems();
-                if (rhs_len <= 0) continue;
-
+        const auto get_expanded_len = [&](const memory_desc_t &rhs_d) -> dim_t {
+            const memory_desc_wrapper rhs_md(rhs_d);
+            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
+                    rhs_d, dst_md_, get_supported_postops_bcast_strategies());
+            const auto rhs_len = rhs_md.nelems();
+            if (bcast_type == broadcasting_strategy_t::per_w && rhs_len > 0) {
                 const int vlen = is_superset(conf_.isa, avx512_core)
                         ? cpu_isa_traits_t<avx512_core>::vlen
                         : cpu_isa_traits_t<avx2>::vlen;
                 const auto rhs_type_size
-                        = types::data_type_size(rhs_md_wrap.data_type());
+                        = types::data_type_size(rhs_md.data_type());
                 const auto simd_w = vlen / rhs_type_size;
-                const auto expanded_len
-                        = utils::rnd_up(rhs_len + simd_w, simd_w);
-                expanded_elems_len[i] = expanded_len;
+                return utils::rnd_up(rhs_len + simd_w, simd_w);
+            }
+            return 0;
+        };
+
+        for (const auto &e : po.entry_) {
+            if (e.is_binary()) {
+                expanded_elems_len.push_back(
+                        get_expanded_len(e.binary.src1_desc));
+
+                if (e.is_binary_with_ternary_op()) {
+                    expanded_elems_len.push_back(
+                            get_expanded_len(e.binary.src2_desc));
+                }
             }
         }
+
+        expanded_elems_len.shrink_to_fit();
     }
 
     if (is_ternary_op()) {
@@ -521,14 +528,25 @@ bool jit_uni_binary_t::post_ops_ok(const primitive_attr_t *attr,
     // no prelu support
     if (p.find(primitive_kind::prelu) != -1) return false;
 
-    const auto is_binary = [&](int idx) { return p.entry_[idx].is_binary(); };
     const bool is_avx512_core = mayiuse(avx512_core);
     const bool is_avx512_core_fp16 = mayiuse(avx512_core_fp16);
     const bool is_i8 = utils::one_of(dst_d.data_type(), s8, u8);
 
-    for (int i = 0; i < p.len(); i++) {
-        if (is_binary(i)) {
-            const auto &post_ops_mem = p.entry_[i].binary.src1_desc;
+    // TODO: eliminate in favor of check in injectors::post_ops_ok
+    // (conditions are slightly different, need to check corner cases)
+    const auto no_broadcast_ok = [&](const memory_desc_t &src_desc) {
+        if (get_rhs_arg_broadcasting_strategy(
+                    src_desc, dst_d, supported_strategies)
+                == broadcasting_strategy_t::no_broadcast) {
+            const memory_desc_wrapper post_op_mem_d(src_desc);
+            if (!post_op_mem_d.similar_to(dst_d, true, false)) return false;
+        }
+        return true;
+    };
+
+    for (const auto &e : p.entry_) {
+        if (e.is_binary()) {
+            const auto &post_ops_mem = e.binary.src1_desc;
             const bool is_src1_bf16 = post_ops_mem.data_type == data_type::bf16;
             const bool is_src1_f16 = post_ops_mem.data_type == data_type::f16;
             // TODO: set conf_.isa so that these checks are handled by injector
@@ -536,14 +554,11 @@ bool jit_uni_binary_t::post_ops_ok(const primitive_attr_t *attr,
             if (is_i8 && (is_src1_bf16 || is_src1_f16)) return false;
             if (!IMPLICATION(is_src1_bf16, is_avx512_core)) return false;
             if (!IMPLICATION(is_src1_f16, is_avx512_core_fp16)) return false;
-            // TODO: eliminate in favor of check in injectors::post_ops_ok
-            // (conditions are slightly different, need to check corner cases)
-            if (get_rhs_arg_broadcasting_strategy(
-                        post_ops_mem, dst_d, supported_strategies)
-                    == broadcasting_strategy_t::no_broadcast) {
-                const memory_desc_wrapper post_op_mem_d(post_ops_mem);
-                if (!post_op_mem_d.similar_to(dst_d, true, false)) return false;
-            }
+
+            if (!no_broadcast_ok(post_ops_mem)
+                    || (e.is_binary_with_ternary_op()
+                            && !no_broadcast_ok(e.binary.src2_desc)))
+                return false;
         }
     }
 
@@ -593,16 +608,26 @@ void jit_uni_binary_t::pd_t::init_scratchpad() {
     const auto &expanded_elems_len = conf_.post_ops_expanded_rhs_elems_len;
 
     if (!expanded_elems_len.empty()) {
-        auto scratchpad = scratchpad_registry().registrar();
         dim_t total_bytes = 0;
-        const auto &po = attr()->post_ops_;
-        for (int i = 0; i < po.len(); ++i) {
-            if (!po.entry_[i].is_binary()) continue;
-            const auto &rhs_md = po.entry_[i].binary.src1_desc;
-            const auto type_size = types::data_type_size(rhs_md.data_type);
-            total_bytes += expanded_elems_len[i] * type_size;
-        }
-        scratchpad.template book<uint8_t>(
+
+        binary_injector_utils::for_each_post_op_with_rhs_arg_idx(
+                attr()->post_ops_,
+                [&](int, const post_ops_t::entry_t &e, int rhs_arg_idx) {
+            if (e.is_binary()) {
+                const auto src1_type_size
+                        = types::data_type_size(e.binary.src1_desc.data_type);
+                total_bytes += expanded_elems_len[rhs_arg_idx] * src1_type_size;
+
+                if (e.is_binary_with_ternary_op()) {
+                    const auto src2_type_size = types::data_type_size(
+                            e.binary.src2_desc.data_type);
+                    total_bytes += expanded_elems_len[rhs_arg_idx + 1]
+                            * src2_type_size;
+                }
+            }
+        });
+
+        scratchpad_registry().registrar().book<uint8_t>(
                 key_binary_post_ops_expanded_rhs, total_bytes);
     }
 }

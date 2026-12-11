@@ -75,11 +75,13 @@ private:
                 Xbyak::Zmm(31), Xbyak::Zmm(30), Xbyak::Zmm(29), Xbyak::Zmm(28),
                 Xbyak::Zmm(27), this->r12);
 
+        // The gprs are not preserved, so pass the rhs2 registers to keep the
+        // injector from saving its own picks around a ternary post-op.
         const dnnl::impl::cpu::x64::binary_injector::rhs_arg_static_params_t
                 rhs_sp(Xbyak::Zmm(1).getIdx(), this->r14, this->r15, this->r13,
                         false, false, static_cast<size_t>(0),
                         static_cast<size_t>(0), dsc, static_cast<size_t>(0),
-                        Xbyak::Opmask(0), false);
+                        Xbyak::Opmask(0), false, this->r11, this->r10);
 
         const dnnl::impl::cpu::x64::binary_injector::static_params_t bsp(
                 this->param1,

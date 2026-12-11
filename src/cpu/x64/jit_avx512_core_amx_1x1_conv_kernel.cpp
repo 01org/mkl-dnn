@@ -57,7 +57,8 @@ jit_avx512_core_amx_1x1_fwd_kernel_t::jit_avx512_core_amx_1x1_fwd_kernel_t(
                 rhs_helper_reg, rhs_addr_cache_reg, preserve_gpr, preserve_vmm,
                 GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(dst_orig),
                 memory_desc_wrapper(dst_md), tail_size, ktail_mask,
-                use_exact_tail_scalar_bcast};
+                use_exact_tail_scalar_bcast, bin_injector_helper_reg_4,
+                bin_injector_helper_reg_5};
         const static_params_t static_params {
                 this->param1, rhs_arg_static_params};
 
@@ -149,7 +150,9 @@ void jit_avx512_core_amx_1x1_fwd_kernel_t::interleave_store() {
                     cond_register_guard(jcp.with_binary, this,
                             {bin_injector_helper_reg_1,
                                     bin_injector_helper_reg_2,
-                                    bin_injector_helper_reg_3});
+                                    bin_injector_helper_reg_3,
+                                    bin_injector_helper_reg_4,
+                                    bin_injector_helper_reg_5});
             const dim_t wsp_row_offset = jcp.typesize_acc
                     * (osb * jcp.nb_oc_blocking * jcp.max_width * jcp.oc_block
                             + ocb * jcp.max_width * jcp.oc_block
@@ -600,7 +603,8 @@ void jit_avx512_core_amx_1x1_fwd_kernel_t::store_output(
         // preserve registers used by binary post_ops injector
         const injector_utils::conditional_register_preserve_guard_t
                 cond_register_guard(jcp.with_binary, this,
-                        {bin_injector_helper_reg_1, bin_injector_helper_reg_2});
+                        {bin_injector_helper_reg_1, bin_injector_helper_reg_2,
+                                bin_injector_helper_reg_4});
         is_buffer_empty_ = false;
         is_store_done_ = (do_store) ? true : false;
         for (int j = 0; j < jcp.tile_width && do_store; j++) {

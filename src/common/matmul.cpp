@@ -236,9 +236,16 @@ status_t grouped_matmul_attr_check(
                     && (src_gK % wei_gK == 0 || wei_gK % src_gK == 0),
             VERBOSE_UNSUPPORTED_SCALES_CFG);
 
-    // Masks are over src {G, M, K} and wei {G, K, N} in both patterns: src
-    // per row or per K-group, wei per column or per K-group. A mask covering
-    // the variable dim must cover G too, groups go with K-grouped masks only
+    // Host scalar scales are not supported
+    for (int arg : {DNNL_ARG_SRC, DNNL_ARG_WEIGHTS})
+        VCHECK_MATMUL_UNIMPL(
+                !sc.get(arg).is_host_scalar(), VERBOSE_UNSUPPORTED_SCALES_CFG);
+
+    // Masks are over src {G, M, K} and wei {G, K, N} in both patterns: one
+    // value (0) or one per group, src per row or per K-group, wei per column
+    // or per K-group. A mask covering the variable dim must cover G too,
+    // groups go with K-grouped masks only
+    const int per_group = 1 << 0;
     const int src_rowwise = (1 << 0) | (1 << 1);
     const int src_k_grouped = src_rowwise | (1 << 2);
     const int wei_colwise = (1 << 0) | (1 << 2);
@@ -250,7 +257,8 @@ status_t grouped_matmul_attr_check(
         const int mask = sc.get_mask(DNNL_ARG_SRC);
         VCHECK_MATMUL(IMPLICATION(mask & src_qmask_var, mask & (1 << 0)),
                 VERBOSE_UNSUPPORTED_SCALES_CFG);
-        VCHECK_MATMUL_UNIMPL(utils::one_of(mask, src_rowwise, src_k_grouped)
+        VCHECK_MATMUL_UNIMPL(
+                utils::one_of(mask, 0, per_group, src_rowwise, src_k_grouped)
                         && (mask == src_k_grouped
                                         ? src_gK > 1
                                         : sc.has_default_groups(DNNL_ARG_SRC)),
@@ -260,7 +268,8 @@ status_t grouped_matmul_attr_check(
         const int mask = sc.get_mask(DNNL_ARG_WEIGHTS);
         VCHECK_MATMUL(IMPLICATION(mask & wei_qmask_var, mask & (1 << 0)),
                 VERBOSE_UNSUPPORTED_SCALES_CFG);
-        VCHECK_MATMUL_UNIMPL(utils::one_of(mask, wei_colwise, wei_k_grouped)
+        VCHECK_MATMUL_UNIMPL(
+                utils::one_of(mask, 0, per_group, wei_colwise, wei_k_grouped)
                         && (mask == wei_k_grouped ? wei_gK > 1
                                                   : sc.has_default_groups(
                                                             DNNL_ARG_WEIGHTS)),

@@ -591,6 +591,17 @@ TEST(iface_grouped_test_t, TestGroupedMatmulScales) {
                     matmul::primitive_desc(eng, src_md, wei_md, dst_md, attr));
         }
 
+        // One value per tensor (0) or per group (1), in any combination (FP8
+        // tensor-wise)
+        for (int src_mask : {0, 1})
+            for (int wei_mask : {0, 1}) {
+                primitive_attr attr;
+                attr.set_scales_mask(DNNL_ARG_SRC, src_mask);
+                attr.set_scales_mask(DNNL_ARG_WEIGHTS, wei_mask);
+                EXPECT_NO_THROW(matmul::primitive_desc(
+                        eng, src_md, wei_md, dst_md, attr));
+            }
+
         // K-blocked src and wei scales (MXFP8)
         {
             primitive_attr attr;

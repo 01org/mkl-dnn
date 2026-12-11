@@ -202,15 +202,15 @@
 # --- Section G: PyTorch _scaled_grouped_mm recipes not covered above --------
 # PyTorch takes K-major operands only: variable M row-major src and dst with
 # K-major wei (acb), variable K K-major src (abc) and wei (acb). Tensor-wise
-# scales (one value, or one per group, for each operand) are applied as their
-# product in a dense binary multiplication: [1, 1, 1] (0) or [G, 1, 1] (1)
+# FP8 uses src and wei scales with one value per tensor (mask 0) or one value
+# per group (mask 1), in any combination
 
 # Variable M tensor-wise
 --reset
 --dt=f8_e4m3:f8_e4m3:bf16,f8_e4m3:f8_e5m2:f16,f8_e5m2:f8_e4m3:f32
 --wtag=acb
---attr-post-ops=mul:f32:0,mul:f32:1
 --grouped=0:4:balanced,0:4:16+0+40+8
+--attr-scales=src:common:0.5+wei:common:2,src:1+wei:1,src:common:0.5+wei:1,src:1+wei:common:2
 4x64x128:4x128x48
 
 # Variable M blockwise FP8: f32 scales per 1x128 src and 128x128 or 128x1 wei
@@ -226,8 +226,8 @@
 --reset
 --dt=f8_e4m3:f8_e4m3:bf16,f8_e4m3:f8_e5m2:f16,f8_e5m2:f8_e4m3:f32
 --stag=abc --wtag=acb
---attr-post-ops=mul:f32:0,mul:f32:1
 --grouped=1:4:balanced,1:4:32+0+80+16
+--attr-scales=src:common:0.5+wei:common:2,src:1+wei:1,src:common:0.5+wei:1,src:1+wei:common:2
 4x24x128:4x128x40
 
 # Variable K blockwise FP8: 1x128 src with 128x128 wei, and with the 128x1 wei

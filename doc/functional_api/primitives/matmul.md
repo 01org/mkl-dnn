@@ -543,15 +543,20 @@ responsibility to ensure the hint is a valid upper bound.
 The following are supported:
 - Scales attribute for source and weights tensors:
 
-  - Source Scales: row-wise (`mask = (1 << 0) | (1 << 1)`) and K-grouped
-    (`mask = (1 << 0) | (1 << 1) | (1 << 2)`) with group specification are
-    supported. The scale tensor follows the same concatenated layout as src:
-    `[total_M]` or `[total_M, K/gK]`.
-    For the variable-K variant, the scale tensor is `[num_groups, M]` or
-    `[M, total_K/gK]`, the latter covering all groups along K.
-  - Weight Scales: column-wise (`mask = (1 << 0) | (1 << 2)`) and
+  - Source Scales: a single value (`mask = 0`), one value per group
+    (`mask = (1 << 0)`), row-wise (`mask = (1 << 0) | (1 << 1)`), and
+    K-grouped (`mask = (1 << 0) | (1 << 1) | (1 << 2)`) with group
+    specification are supported. The per-group scale tensor is
+    `[num_groups]`, and the row-wise and K-grouped ones follow the same
+    concatenated layout as src: `[total_M]` or `[total_M, K/gK]`.
+    For the variable-K variant, the row-wise and K-grouped scale tensors are
+    `[num_groups, M]` or `[M, total_K/gK]`, the latter covering all groups
+    along K.
+  - Weight Scales: a single value (`mask = 0`), one value per group
+    (`mask = (1 << 0)`), column-wise (`mask = (1 << 0) | (1 << 2)`), and
     K-grouped or K- and N-grouped (`mask = (1 << 0) | (1 << 1) | (1 << 2)`)
-    with group specification are supported. The scale tensor has size
+    with group specification are supported. The per-group scale tensor is
+    `[num_groups]`, and the column-wise and K-grouped ones have size
     `[num_groups, N]` or `[num_groups, K/gK, N/gN]`.
     For the variable-K variant, the K-grouped scale tensor is
     `[total_K/gK, N/gN]`, covering all groups along K.

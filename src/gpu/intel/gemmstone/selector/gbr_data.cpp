@@ -23,9 +23,41 @@ GEMMSTONE_NAMESPACE_START
 
 namespace gbr {
 
+// Each scorer sI below is a gradient-boosted kernel ranker trained with kkit (github.com/intel-sandbox/kkit,
+// forge.py) for one device gate and one problem class; its candidate kernels are the gbr.db rows of scorer I.
+// Training problem model (the per-scorer comment gives the values):
+//   - layouts: the benchdnn matmul tags A:B:C (stag:wtag:dtag), plain 2D, no batch, no post-ops;
+//   - classes: the datatype classes the scorer serves (its own dt unless run.yaml `serves` lists more);
+//   - shapes: kkit `sample.py CASES` (docs/sample.md):
+//       `llm`            the (N, K) of the GEMM layers of kkit's LLM model table,
+//       `--kinds`        layer kinds kept: dense / head / router / expert,
+//       `--fusion`       fused qkv / gate_up GEMMs, their separate parts, or both,
+//       `--tp T`         tensor-parallel splits (N or K / t) for t in T (`~1`: one t per GEMM),
+//       `--k-div D`      also K / d for d in D (`~1`: one d per (N, K)),
+//       `--nk-align A`   only N, K % A == 0,
+//       `--sample Xnk`   X (N, K) pairs drawn,
+//       `--m R~lC`       C values of M drawn log-uniformly in R per (N, K) (fixed hash: reproducible),
+//       `--max-gflop G`  2MNK <= G GFLOP;
+//     `n` shapes drawn from them (`tune_frac` measured over the kernel pool, the rest over the cover) plus
+//     `holdout` held-out shapes;
+//   - kernels: `pool` (a fixed kernel list; `none` = the gemmstone catalog + a tune.py search on `seek` shapes),
+//     greedy cover of at most `kmax` kernels;
+//   - timing: benchdnn --matmul on the device / driver below, --cold-cache=all, the listed fill, min of a
+//     fixed-time burst (kkit docs/measurement.md);
+//   - model: LightGBM lambdarank, `iters` trees of <= `leaves` leaves over gemmstone strategy + problem features.
+// To retune, start from the kkit selector named below: selectors/NAME/run.yaml holds every knob
+// (`forge.py NEW --base NAME` reuses its measurements on the same device + driver).
+
 static_assert(nFeatures == 46 && same(featureNames[0], "lm") && same(featureNames[1], "ln") && same(featureNames[2], "lk") && same(featureNames[3], "c_wgK") && same(featureNames[4], "lchunkA") && same(featureNames[5], "lchunkB") && same(featureNames[6], "copiesA") && same(featureNames[7], "copiesB") && same(featureNames[8], "lpfA") && same(featureNames[9], "lpfB") && same(featureNames[10], "ldistA") && same(featureNames[11], "ldistB") && same(featureNames[12], "um") && same(featureNames[13], "un") && same(featureNames[14], "larea") && same(featureNames[15], "tai") && same(featureNames[16], "wgM") && same(featureNames[17], "wgN") && same(featureNames[18], "threads") && same(featureNames[19], "wgeff") && same(featureNames[20], "lwgs") && same(featureNames[21], "wgfill") && same(featureNames[22], "lkpt") && same(featureNames[23], "lkit") && same(featureNames[24], "ltraf") && same(featureNames[25], "ltcomp") && same(featureNames[26], "ltmem") && same(featureNames[27], "lslack") && same(featureNames[28], "wfrac") && same(featureNames[29], "gM") && same(featureNames[30], "ctzk") && same(featureNames[31], "kt_chunk") && same(featureNames[32], "f_xaf") && same(featureNames[33], "f_st") && same(featureNames[34], "f_dm") && same(featureNames[35], "f_fx") && same(featureNames[36], "f_rr") && same(featureNames[37], "f_sm") && same(featureNames[38], "f_sn") && same(featureNames[39], "f_bk0") && same(featureNames[40], "f_of") && same(featureNames[41], "f_pfaux") && same(featureNames[42], "f_pt") && same(featureNames[43], "f_bo") && same(featureNames[44], "f_hi") && same(featureNames[45], "f_li"), "feature names");
 
 const int mxKBytes = 32, mxGroup = 32;
+
+// Scorer 0: selector v7_cri_674f_tnn_bf16 (gate ids=0x674f)
+//   device: 0x674f Intel(R) Graphics [0x674f], driver 26.41.40430, timing --memory-compression=off --fill=zero
+//   problem: dt bf16, layouts A:B:C = ab:ba:ab, classes bf16 f16 f8 f4 tf32 s8
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --nk-align 64 --fusion both --tp 1-8*2~1 --m 1-131072~l18 --max-gflop 12000 --k-div 1-4*2
+//   kernels: pool pools/cri_tnn_bf16.txt, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s0Ids[1] = {
     0x674f
 };
@@ -867,6 +899,13 @@ static const uint64_t s0Blob[3313] = {
     0xdab1007840631cfcull, 0x8202530af36c196bull, 0xfe0a4a695f8392adull, 0x35f4eed1af835f18ull, 0x99c0a3d383866ecfull, 0x7ad71407d247fc83ull,
     0x3e1008bull
 };
+
+// Scorer 1: selector v7_cri_674f_tnn_mxf8 (gate ids=0x674f)
+//   device: 0x674f Intel(R) Graphics [0x674f], driver 26.41.40430, timing --memory-compression=off --fill=zero
+//   problem: dt mxf8, layouts A:B:C = ab:ba:ab, classes mxf8
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --nk-align 64 --fusion both --tp 1-8*2~1 --m 1-131072~l18 --max-gflop 12000
+//   kernels: pool pools/cri_tnn_mxf8.txt, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s1Ids[1] = {
     0x674f
 };
@@ -1701,6 +1740,13 @@ static const uint64_t s1Blob[3313] = {
     0x18bc255b0a7808eull, 0x93231ba5e3ab1138ull, 0x293a15b0974e178ull, 0xa0ec21aee020f78ull, 0xd21e840fe30182f4ull, 0x2513aea37968684ull,
     0xa681a47ull
 };
+
+// Scorer 2: selector v7_cri_674f_tnn_mxf4 (gate ids=0x674f)
+//   device: 0x674f Intel(R) Graphics [0x674f], driver 26.41.40430, timing --memory-compression=off --fill=zero
+//   problem: dt mxf4, layouts A:B:C = ab:ba:ab, classes mxf4
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --nk-align 64 --fusion both --tp 1-8*2~1 --m 1-131072~l18 --max-gflop 12000
+//   kernels: pool pools/cri_tnn_mxf4.txt, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s2Ids[1] = {
     0x674f
 };
@@ -2535,6 +2581,14 @@ static const uint64_t s2Blob[3313] = {
     0xd8ef071e46dd059full, 0x6c2b62f629de3c01ull, 0xaf1d2df5e3bfef2ull, 0xd86c4a66d2ad39eeull, 0xe807c760bb0fd403ull, 0x359621842894245cull,
     0x365bc37ull
 };
+
+// Scorer 3: selector v6_cri_674c_tnn_bf16 (gate ids=0x674c)
+//   device: 0x674c Intel(R) Graphics [0x674c], driver 26.44.40863, timing --memory-compression=off --fill=zero
+//   problem: dt bf16, layouts A:B:C = ab:ba:ab, classes bf16 f16 f8 f4 tf32 s8
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --kinds dense,head,router --nk-align 64 --sample 800nk --m 1-1024~l8,1024-131072~l10
+//       --max-gflop 12000 --k-div 1-4*2
+//   kernels: pool pools/cri_tnn_bf16.txt, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s3Ids[1] = {
     0x674c
 };
@@ -3374,6 +3428,14 @@ static const uint64_t s3Blob[3313] = {
     0x972faf5f104b3d18ull, 0x469adf093e8befdbull, 0xde0cc736a4e58060ull, 0x4a94cb3646ea1cc4ull, 0xc7dbb923ea0438e1ull, 0xe26c284b891709a0ull,
     0xb8eb0287ull
 };
+
+// Scorer 4: selector v6_cri_674c_tnn_mxf8 (gate ids=0x674c)
+//   device: 0x674c Intel(R) Graphics [0x674c], driver 26.44.40863, timing --memory-compression=off --fill=zero
+//   problem: dt mxf8, layouts A:B:C = ab:ba:ab, classes mxf8
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --kinds dense,head,router --nk-align 64 --sample 300nk --m 1-1024~l8,1024-131072~l10
+//       --max-gflop 12000
+//   kernels: pool pools/cri_tnn_mxf8.txt, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s4Ids[1] = {
     0x674c
 };
@@ -4205,6 +4267,13 @@ static const uint64_t s4Blob[3313] = {
     0xc827d33b4203477eull, 0xc8f80db8d13364c0ull, 0xa150028553e27069ull, 0x256e1e2bf001bb33ull, 0x8c7240dd9f3f5180ull, 0xa7dc17e414590906ull,
     0xebe09612ull
 };
+
+// Scorer 5: selector v6_cri_674c_tnn_mxf4 (gate ids=0x674c)
+//   device: 0x674c Intel(R) Graphics [0x674c], driver 26.44.40863, timing --memory-compression=off --fill=zero
+//   problem: dt mxf4, layouts A:B:C = ab:ba:ab, classes mxf4
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --nk-align 64 --fusion both --tp 1-8*2~1 --m 1-131072~l18 --max-gflop 12000
+//   kernels: pool pools/cri_tnn_mxf4.txt, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s5Ids[1] = {
     0x674c
 };
@@ -5037,6 +5106,14 @@ static const uint64_t s5Blob[3313] = {
     0x4851d687551f8ba3ull, 0x4f984a960617c461ull, 0x53ab353e33e37480ull, 0x4a5c405bae47575dull, 0x9b69f456a537e4a0ull, 0xa7232276469b1b6cull,
     0xa212568ull
 };
+
+// Scorer 6: selector v10_cri_674c_nnn_bf16 (gate ids=0x674c)
+//   device: 0x674c Intel(R) Graphics [0x674c], driver 26.46.41070, timing --memory-compression=off --fill=zero
+//   problem: dt bf16, layouts A:B:C = ab:ab:ab, classes bf16
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --kinds dense,head,router --nk-align 64 --sample 800nk --m 1-1024~l8,1024-131072~l10
+//       --max-gflop 12000 --k-div 1-4*2
+//   kernels: pool pools/v10_nnn_bf16_seek.txt, seek 0, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s6Ids[1] = {
     0x674c
 };
@@ -5876,6 +5953,14 @@ static const uint64_t s6Blob[3313] = {
     0x24738541468c69ddull, 0x768d3b1b6bf2d696ull, 0xaf4548b7b0814e02ull, 0x280b458c96f048f4ull, 0x91b1e95cb3cc4b81ull, 0x83b7e7982fc2346eull,
     0x42c8e297ull
 };
+
+// Scorer 7: selector v10_cri_674c_nnn_mxf8 (gate ids=0x674c)
+//   device: 0x674c Intel(R) Graphics [0x674c], driver 26.46.41070, timing --memory-compression=off --fill=zero
+//   problem: dt mxf8, layouts A:B:C = ab:ab:ab, classes mxf8
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --kinds dense,head,router --nk-align 64 --sample 300nk --m 1-1024~l8,1024-131072~l10
+//       --max-gflop 12000
+//   kernels: pool none, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s7Ids[1] = {
     0x674c
 };
@@ -6712,6 +6797,14 @@ static const uint64_t s7Blob[3313] = {
     0x8daa436f8d7daaf3ull, 0xbd0aa20540493f08ull, 0x8f40c9cf8cab564cull, 0xea9ce838d2e0605full, 0x15783985a13c184aull, 0x5c09914677524f81ull,
     0xe04b8979ull
 };
+
+// Scorer 8: selector v10_cri_674c_nnn_f8 (gate ids=0x674c)
+//   device: 0x674c Intel(R) Graphics [0x674c], driver 26.46.41070, timing --memory-compression=off --fill=zero
+//   problem: dt f8, layouts A:B:C = ab:ab:ab, classes f8
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --kinds dense,head,router --nk-align 64 --sample 300nk --m 1-1024~l8,1024-131072~l10
+//       --max-gflop 12000
+//   kernels: pool none, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s8Ids[1] = {
     0x674c
 };
@@ -7549,6 +7642,14 @@ static const uint64_t s8Blob[3313] = {
     0xcf490aaee4c86332ull, 0x23c90333cf12a2e6ull, 0xb7143e4250dc99f0ull, 0xa2c0fe80ae6c1d21ull, 0x7e6cda6e140fbfbull, 0xc5009a024f4a9061ull,
     0xd383259eull
 };
+
+// Scorer 9: selector v11_cri_674f_nnn_bf16 (gate ids=0x674f)
+//   device: 0x674f Intel(R) Graphics [0x674f], driver 26.49.41687, timing --memory-compression=off --fill=zero
+//   problem: dt bf16, layouts A:B:C = ab:ab:ab, classes bf16
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --kinds dense,head,router --nk-align 64 --sample 800nk --m 1-1024~l8,1024-131072~l10
+//       --max-gflop 12000 --k-div 1-4*2
+//   kernels: pool pools/v10_nnn_bf16_seek.txt, seek 0, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s9Ids[1] = {
     0x674f
 };
@@ -8387,6 +8488,14 @@ static const uint64_t s9Blob[3313] = {
     0x21c7a07362214e90ull, 0x3ca32fcc07026ec0ull, 0x81e1f230d9e42556ull, 0x1251909b925ef408ull, 0xf741e30e022926eeull, 0x59158eb14f470748ull,
     0xf0e5f237ull
 };
+
+// Scorer 10: selector v11_cri_674f_nnn_mxf8 (gate ids=0x674f)
+//   device: 0x674f Intel(R) Graphics [0x674f], driver 26.49.41687, timing --memory-compression=off --fill=zero
+//   problem: dt mxf8, layouts A:B:C = ab:ab:ab, classes mxf8
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --kinds dense,head,router --nk-align 64 --sample 300nk --m 1-1024~l8,1024-131072~l10
+//       --max-gflop 12000
+//   kernels: pool none, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s10Ids[1] = {
     0x674f
 };
@@ -9225,6 +9334,14 @@ static const uint64_t s10Blob[3313] = {
     0x69752b909aec39a8ull, 0xf25eb1f3421a4a1eull, 0xa408365c40c3364ull, 0xb8550e10296f833dull, 0x2e69e1253c3bb0c1ull, 0x436986c8ac803410ull,
     0x180d11d9ull
 };
+
+// Scorer 11: selector v11_cri_674f_nnn_f8 (gate ids=0x674f)
+//   device: 0x674f Intel(R) Graphics [0x674f], driver 26.49.41687, timing --memory-compression=off --fill=zero
+//   problem: dt f8, layouts A:B:C = ab:ab:ab, classes f8
+//   shapes: n 3000 (tune_frac 0.333), holdout 100, cases:
+//     llm --kinds dense,head,router --nk-align 64 --sample 300nk --m 1-1024~l8,1024-131072~l10
+//       --max-gflop 12000
+//   kernels: pool none, seek 300, kmax 72; model: iters 200, leaves 63, lr 0.35, bits 5
 static const uint32_t s11Ids[1] = {
     0x674f
 };

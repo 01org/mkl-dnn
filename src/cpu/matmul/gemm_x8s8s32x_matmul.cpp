@@ -237,9 +237,9 @@ status_t gemm_x8s8s32x_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
     const int32_t wei_zero_point = wei_zero_points ? wei_zero_points[0] : 0;
     const int32_t dst_zero_point = dst_zero_points ? dst_zero_points[0] : 0;
 
-    if (src_d.has_zero_dim() || weights_d.has_zero_dim()
-            || dst_d.has_zero_dim())
-        return status::success;
+    // With K == 0, src and weights are empty but dst is not: the sum over K
+    // is empty, so dst is computed from a zero accumulator.
+    if (dst_d.has_zero_dim()) return status::success;
 
     int8_t gemm_off_a_int8 = static_cast<int8_t>(src_zero_point);
     uint8_t gemm_off_a_uint8 = static_cast<uint8_t>(src_zero_point);
@@ -396,11 +396,14 @@ status_t gemm_x8s8s32x_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
                     case data_type::s8: {
                         const int8_t *curr_src_ptr
                                 = reinterpret_cast<const int8_t *>(curr_src);
-                        st_thr = gemm_s8s8s32(&transB, &transA, "F", &gemm_N,
-                                &gemm_M, &K, &alpha, curr_weights, &ldb,
-                                &gemm_off_b, curr_src_ptr, &lda,
-                                &gemm_off_a_int8, &beta, curr_acc, &acc_ldc,
-                                &gemm_off_c);
+                        st_thr = K == 0
+                                ? gemm_based::gemm_zero_k(curr_acc, gemm_M,
+                                          gemm_N, acc_ldc, beta)
+                                : gemm_s8s8s32(&transB, &transA, "F", &gemm_N,
+                                          &gemm_M, &K, &alpha, curr_weights,
+                                          &ldb, &gemm_off_b, curr_src_ptr, &lda,
+                                          &gemm_off_a_int8, &beta, curr_acc,
+                                          &acc_ldc, &gemm_off_c);
 
                         if (st_thr != status::success) {
                             st = st_thr;
@@ -422,11 +425,14 @@ status_t gemm_x8s8s32x_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
                     case data_type::u8: {
                         const uint8_t *curr_src_ptr
                                 = reinterpret_cast<const uint8_t *>(curr_src);
-                        st_thr = gemm_s8u8s32(&transB, &transA, "F", &gemm_N,
-                                &gemm_M, &K, &alpha, curr_weights, &ldb,
-                                &gemm_off_b, curr_src_ptr, &lda,
-                                &gemm_off_a_uint8, &beta, curr_acc, &acc_ldc,
-                                &gemm_off_c);
+                        st_thr = K == 0
+                                ? gemm_based::gemm_zero_k(curr_acc, gemm_M,
+                                          gemm_N, acc_ldc, beta)
+                                : gemm_s8u8s32(&transB, &transA, "F", &gemm_N,
+                                          &gemm_M, &K, &alpha, curr_weights,
+                                          &ldb, &gemm_off_b, curr_src_ptr, &lda,
+                                          &gemm_off_a_uint8, &beta, curr_acc,
+                                          &acc_ldc, &gemm_off_c);
 
                         if (st_thr != status::success) {
                             st = st_thr;
@@ -482,15 +488,19 @@ status_t gemm_x8s8s32x_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
         switch (src_d.data_type()) {
             case data_type::s8: {
                 const int8_t *src_ = reinterpret_cast<const int8_t *>(src);
-                st = gemm_s8s8s32(&transB, &transA, "F", &N, &M, &K, &alpha,
-                        weights, &ldb, &gemm_off_b, src_, &lda,
-                        &gemm_off_a_int8, &beta, acc, &acc_ldc, &gemm_off_c);
+                st = K == 0 ? gemm_based::gemm_zero_k(acc, M, N, acc_ldc, beta)
+                            : gemm_s8s8s32(&transB, &transA, "F", &N, &M, &K,
+                                      &alpha, weights, &ldb, &gemm_off_b, src_,
+                                      &lda, &gemm_off_a_int8, &beta, acc,
+                                      &acc_ldc, &gemm_off_c);
             } break;
             case data_type::u8: {
                 const uint8_t *src_ = reinterpret_cast<const uint8_t *>(src);
-                st = gemm_s8u8s32(&transB, &transA, "F", &N, &M, &K, &alpha,
-                        weights, &ldb, &gemm_off_b, src_, &lda,
-                        &gemm_off_a_uint8, &beta, acc, &acc_ldc, &gemm_off_c);
+                st = K == 0 ? gemm_based::gemm_zero_k(acc, M, N, acc_ldc, beta)
+                            : gemm_s8u8s32(&transB, &transA, "F", &N, &M, &K,
+                                      &alpha, weights, &ldb, &gemm_off_b, src_,
+                                      &lda, &gemm_off_a_uint8, &beta, acc,
+                                      &acc_ldc, &gemm_off_c);
             } break;
             default: assert(!"unsupported data type"); break;
         }

@@ -230,9 +230,9 @@ status_t gemm_bf16_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
             src_d.dims()[ndims - 1], dst_d.dims()[ndims - 1], false,
             wei_scale_mask > 0, pd()->attr());
 
-    if (src_d.has_zero_dim() || weights_d.has_zero_dim()
-            || dst_d.has_zero_dim())
-        return status::success;
+    // With K == 0, src and weights are empty but dst is not: the sum over K
+    // is empty, so dst is computed from a zero accumulator.
+    if (dst_d.has_zero_dim()) return status::success;
 
     matmul_helper_t helper(src_d, weights_d, dst_d);
     const int batch_ndims = ndims - 2;
@@ -351,9 +351,12 @@ status_t gemm_bf16_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
                     matrix_offset = cur_n + cur_m * N;
                 }
 
-                status_t st_thr = gemm_bf16bf16f32(&transB, &transA, &gemm_N,
-                        &gemm_M, &K, &alpha, curr_weights, &ldb, curr_src, &lda,
-                        &beta, curr_acc, &acc_ldc);
+                status_t st_thr = K == 0
+                        ? gemm_based::gemm_zero_k(
+                                  curr_acc, gemm_M, gemm_N, acc_ldc, beta)
+                        : gemm_bf16bf16f32(&transB, &transA, &gemm_N, &gemm_M,
+                                  &K, &alpha, curr_weights, &ldb, curr_src,
+                                  &lda, &beta, curr_acc, &acc_ldc);
                 if (st_thr != status::success) {
                     st = st_thr;
                     return;
@@ -391,8 +394,9 @@ status_t gemm_bf16_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
         // collapse batch into M, if weights batch dimensions are broadcasted.
         M = M * batch;
 
-        st = gemm_bf16bf16f32(&transB, &transA, &N, &M, &K, &alpha, weights,
-                &ldb, src, &lda, &beta, acc, &acc_ldc);
+        st = K == 0 ? gemm_based::gemm_zero_k(acc, M, N, acc_ldc, beta)
+                    : gemm_bf16bf16f32(&transB, &transA, &N, &M, &K, &alpha,
+                              weights, &ldb, src, &lda, &beta, acc, &acc_ldc);
 
         if (st == status::success && params.has_pp_kernel_) {
             const bool force_sequential = pp_kernel_->sequential_kernel();

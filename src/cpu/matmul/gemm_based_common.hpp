@@ -174,6 +174,20 @@ inline void book_acc_scratchpad(matmul_pd_t &pd, const params_t &params,
             buffer_size, sizeof_acc_data);
 }
 
+// The gemm routines reject or skip K == 0 without writing C. For that empty
+// sum, compute what they would: C = beta * C, so C is zero unless the sum
+// post-op is applied through beta. C is row-major M x N with row stride ldc.
+template <typename acc_data_t>
+inline status_t gemm_zero_k(
+        acc_data_t *c, dim_t M, dim_t N, dim_t ldc, float beta) {
+    for (dim_t m = 0; m < M; ++m)
+        for (dim_t n = 0; n < N; ++n) {
+            acc_data_t &v = c[m * ldc + n];
+            v = beta == 0.f ? acc_data_t(0) : static_cast<acc_data_t>(beta * v);
+        }
+    return status::success;
+}
+
 } // namespace gemm_based
 } // namespace matmul
 } // namespace cpu

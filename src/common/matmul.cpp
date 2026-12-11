@@ -91,97 +91,50 @@ status_t matmul_wei_quant_mode_check(const primitive_attr_t *attr) {
 #if DNNL_EXPERIMENTAL_GROUPED_MEMORY
 // Currently grouped matmul specific validation function is separated
 // as the coverage of grouped gemm is experimental and limited
-// Supported:
-//     2Dx3D (variable M): src 2D grouped [total_M, K] (idx=0, row-major),
-//                         wei dense 3D [G, K, N],
-//                         dst 2D grouped [total_M, N] (idx=0, row-major)
-//     2Dx2D (variable K): src 2D grouped [M, total_K] (idx=1, col-major),
-//                         wei 2D grouped [total_K, N] (idx=0, row-major),
-//                         dst dense 3D [G, M, N]
+// Supported (`*` is the variable dim):
+//     variable M: src grouped {G, *, K}, wei dense [G, K, N],
+//                 dst grouped {G, *, N}, optional bias [G, 1, N]
+//     variable K: src grouped {G, M, *}, wei grouped {G, *, N},
+//                 dst dense [G, M, N]
 status_t grouped_matmul_desc_init(matmul_desc_t *matmul_desc,
         const memory_desc_t *src_desc, const memory_desc_t *weights_desc,
         const memory_desc_t *bias_desc, const memory_desc_t *dst_desc) {
     using namespace data_type;
 
-    VCHECK_MATMUL(
-            !any_null(src_desc, weights_desc, dst_desc), VERBOSE_NULL_ARG);
-
-    VCHECK_MATMUL(!any_memory_desc_host_scalar(
-                          src_desc, weights_desc, bias_desc, dst_desc),
-            VERBOSE_UNSUPPORTED_FORMAT_KIND);
-
-    auto op_d = matmul_desc_t();
-    op_d.primitive_kind = primitive_kind::matmul;
-
-    op_d.src_desc = *src_desc;
-    op_d.weights_desc = *weights_desc;
-    if (bias_desc) op_d.bias_desc = *bias_desc;
-    op_d.dst_desc = *dst_desc;
+    // Dims agree as in a batched matmul, the variable dims are placeholders
+    CHECK(matmul_desc_init(
+            matmul_desc, src_desc, weights_desc, bias_desc, dst_desc));
+    const auto &op_d = *matmul_desc;
 
     const memory_desc_wrapper src_d(&op_d.src_desc);
     const memory_desc_wrapper wei_d(&op_d.weights_desc);
     const memory_desc_wrapper dst_d(&op_d.dst_desc);
 
-    VCHECK_MATMUL_UNIMPL(
-            src_d.is_grouped_desc(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
+    const bool is_var_M = dst_d.is_grouped_desc() && !wei_d.is_grouped_desc();
+    const bool is_var_K = wei_d.is_grouped_desc() && !dst_d.is_grouped_desc();
 
-    const bool is_2dby3d = dst_d.is_grouped_desc() && !wei_d.is_grouped_desc();
-    const bool is_2dby2d = wei_d.is_grouped_desc() && !dst_d.is_grouped_desc();
+    VCHECK_MATMUL_UNIMPL(is_var_M || is_var_K, VERBOSE_UNSUPPORTED_SPARSE_CFG);
 
-    VCHECK_MATMUL_UNIMPL(
-            is_2dby3d || is_2dby2d, VERBOSE_UNSUPPORTED_SPARSE_CFG);
+    // The tensor split along with src: dst (variable M) or wei (variable K)
+    const memory_desc_wrapper &variant_d = is_var_M ? dst_d : wei_d;
+    const char *variant_name = is_var_M ? "dst" : "weights";
 
-    const auto &src_grouped = src_d.sparse_desc().grouped_desc;
-    const dim_t group_count = src_grouped.group_count;
-
-    // Check variable dim indices/group count for consistency
-    const memory_desc_wrapper &variant_d = is_2dby3d ? dst_d : wei_d;
-    const char *variant_name = is_2dby3d ? "dst" : "weights";
-    const auto &variant_grouped = variant_d.sparse_desc().grouped_desc;
-
-    VCHECK_MATMUL_UNIMPL(src_grouped.variable_dim_idx == (is_2dby3d ? 0 : 1)
-                    && variant_grouped.variable_dim_idx == 0,
-            VERBOSE_INCONSISTENT_DIM, "src_variable_dim_idx",
-            (int)src_grouped.variable_dim_idx, variant_name,
-            (int)variant_grouped.variable_dim_idx);
-
-    VCHECK_MATMUL_UNIMPL(src_grouped.group_count == variant_grouped.group_count,
-            VERBOSE_INCONSISTENT_DIM, "src_group_count",
-            (int)src_grouped.group_count, variant_name,
-            (int)variant_grouped.group_count);
+    VCHECK_MATMUL(src_d.grouped_total() == variant_d.grouped_total(),
+            VERBOSE_INCONSISTENT_DIM, "src", src_d.grouped_variable_dim(),
+            variant_name, variant_d.grouped_variable_dim());
 
     VCHECK_MATMUL_UNIMPL(
             src_d.metadata_type(0) == s32 && variant_d.metadata_type(0) == s32,
             VERBOSE_UNSUPPORTED_SPARSE_CFG);
 
-    // Check number dims for consistency
-    const int ndims_src = src_d.ndims();
-    const int ndims_wei = wei_d.ndims();
-    const int ndims_dst = dst_d.ndims();
-    const int expected_ndims_wei = is_2dby3d ? 3 : 2;
-    const int expected_ndims_dst = is_2dby3d ? 2 : 3;
-    VCHECK_MATMUL_UNIMPL(ndims_src == 2, VERBOSE_BAD_NDIMS, "src", ndims_src);
-    VCHECK_MATMUL_UNIMPL(ndims_wei == expected_ndims_wei, VERBOSE_BAD_NDIMS,
-            "weights", ndims_wei);
-    VCHECK_MATMUL_UNIMPL(ndims_dst == expected_ndims_dst, VERBOSE_BAD_NDIMS,
-            "dst", ndims_dst);
+    // Unlike batch dims, a group dim of 1 is not broadcast
+    VCHECK_MATMUL_UNIMPL(src_d.dims()[0] == wei_d.dims()[0],
+            VERBOSE_INCONSISTENT_DIM, "src", 0, "weights", 0);
+    VCHECK_MATMUL_UNIMPL(src_d.dims()[0] == dst_d.dims()[0],
+            VERBOSE_INCONSISTENT_DIM, "src", 0, "dst", 0);
 
-    // Check dims for consistency
-    const dim_t group_dim = is_2dby3d ? wei_d.dims()[0] : dst_d.dims()[0];
-    VCHECK_MATMUL_UNIMPL(group_dim == group_count, VERBOSE_INCONSISTENT_DIM,
-            is_2dby3d ? "weights_dim[0]" : "dst_dim[0]", (int)group_dim,
-            "src_group_count", (int)group_count);
-    VCHECK_MATMUL_UNIMPL(src_d.dims()[0] == dst_d.dims()[dst_d.ndims() - 2],
-            VERBOSE_INCONSISTENT_DIM, "src", 0, "dst", dst_d.ndims() - 2);
-    VCHECK_MATMUL_UNIMPL(src_d.dims()[1] == wei_d.dims()[wei_d.ndims() - 2],
-            VERBOSE_INCONSISTENT_DIM, "src", 1, "weights", wei_d.ndims() - 2);
-    VCHECK_MATMUL_UNIMPL(
-            dst_d.dims()[dst_d.ndims() - 1] == wei_d.dims()[wei_d.ndims() - 1],
-            VERBOSE_INCONSISTENT_DIM, "dst", dst_d.ndims() - 1, "weights",
-            wei_d.ndims() - 1);
-
-    if (is_2dby3d) {
-        // Bias supported with shape [G, N]
+    if (is_var_M) {
+        // Bias is [G, 1, N]
         const bool with_bias = op_d.bias_desc.ndims != 0;
         if (with_bias) {
             const memory_desc_wrapper bia_d(&op_d.bias_desc);
@@ -190,32 +143,22 @@ status_t grouped_matmul_desc_init(matmul_desc_t *matmul_desc,
             VCHECK_MATMUL_UNIMPL(
                     !bia_d.is_sparse_desc() && !bia_d.is_grouped_desc(),
                     VERBOSE_UNSUPPORTED_BIAS_CFG);
-            VCHECK_MATMUL_UNIMPL(
-                    bia_d.ndims() == 2, VERBOSE_UNSUPPORTED_BIAS_CFG);
-            VCHECK_MATMUL_UNIMPL(
-                    bia_d.dims()[0] == group_count && bia_d.dims()[1] == N,
-                    VERBOSE_INCONSISTENT_DIM, "bias_dim[0]",
-                    (int)bia_d.dims()[0], "dst_group_count", (int)group_count);
+            VCHECK_MATMUL_UNIMPL(bia_d.dims()[0] == dst_d.dims()[0]
+                            && bia_d.dims()[1] == 1 && bia_d.dims()[2] == N,
+                    VERBOSE_UNSUPPORTED_BIAS_CFG);
         }
     } else {
-        // Bias is not supported for the 2Dx2D
+        // Bias is not supported for variable K
         VCHECK_MATMUL_UNIMPL(
                 op_d.bias_desc.ndims == 0, VERBOSE_UNSUPPORTED_BIAS_CFG);
     }
 
-    op_d.accum_data_type = types::default_accum_data_type(src_desc->data_type,
-            weights_desc->data_type, dst_desc->data_type, prop_kind::forward);
-    VCHECK_MATMUL_UNIMPL(op_d.accum_data_type != data_type::undef,
-            VERBOSE_INVALID_DATATYPE, "accumulation");
-    *matmul_desc = op_d;
     return status::success;
 }
 
 // Grouped matmul attribute checks.
 // Separated from regular matmul as grouped gemm coverage is experimental
 // and limited
-//
-// Note: 2Dx2D supports only default attribues for now
 status_t grouped_matmul_attr_check(
         const matmul_desc_t &desc, const primitive_attr_t *attr) {
     using smask_t = primitive_attr_t::skip_mask_t;
@@ -232,16 +175,17 @@ status_t grouped_matmul_attr_check(
         return status::success;
     }
 
-    // Reject 2Dx2D as no support so far
     const memory_desc_wrapper src_d(&desc.src_desc);
     const memory_desc_wrapper wei_d(&desc.weights_desc);
-    const bool is_2dby2d = src_d.is_grouped_desc() && wei_d.is_grouped_desc();
-    VCHECK_MATMUL_UNIMPL(!is_2dby2d, VERBOSE_UNSUPPORTED_ATTR);
+    const bool is_var_K = src_d.is_grouped_desc() && wei_d.is_grouped_desc();
 
-    // Grouped matmul supports scales, zero points, woq, and post-ops
+    // Grouped matmul variable M supports scales, zero points, woq, and post-ops
+    // Variable K supports scales and binary post-ops
     auto allowed_mask = smask_t::scales_data_type | smask_t::scales_groups
-            | smask_t::fpmath_mode | smask_t::zero_points_data_type
-            | smask_t::zero_points_groups | smask_t::post_ops;
+            | smask_t::post_ops;
+    if (!is_var_K)
+        allowed_mask |= smask_t::fpmath_mode | smask_t::zero_points_data_type
+                | smask_t::zero_points_groups;
     VCHECK_MATMUL_UNIMPL(
             attr->has_default_values(allowed_mask, desc.dst_desc.data_type),
             VERBOSE_UNSUPPORTED_ATTR);
@@ -276,8 +220,10 @@ status_t grouped_matmul_attr_check(
             VERBOSE_UNSUPPORTED_DT_CFG);
 
     // Scales and zero points groups are {1, gK} for src and {gK, gN} for wei,
-    // and must divide K and N
-    const dim_t K = src_d.dims()[1];
+    // and must divide K (total_K for variable K) and N. Note, get_group()
+    // returns 1 when no groups were requested
+    const dim_t K = is_var_K ? wei_d.grouped_total()
+                             : src_d.dims()[src_d.ndims() - 1];
     const dim_t N = wei_d.dims()[wei_d.ndims() - 1];
     const dim_t src_gK = sc.get_group(DNNL_ARG_SRC, -1);
     const dim_t wei_gK = sc.get_group(DNNL_ARG_WEIGHTS, -2);
@@ -290,14 +236,29 @@ status_t grouped_matmul_attr_check(
                     && (src_gK % wei_gK == 0 || wei_gK % src_gK == 0),
             VERBOSE_UNSUPPORTED_SCALES_CFG);
 
-    // src per token [total_M] or [total_M, K / gK], wei per expert [G, N] or
-    // [G, K / gK, N / gN], groups go with the K-grouped masks only
-    const int src_rowwise = 1 << 0, src_k_grouped = (1 << 0) | (1 << 1);
+    // Host scalar scales are not supported
+    for (int arg : {DNNL_ARG_SRC, DNNL_ARG_WEIGHTS})
+        VCHECK_MATMUL_UNIMPL(
+                !sc.get(arg).is_host_scalar(), VERBOSE_UNSUPPORTED_SCALES_CFG);
+
+    // Masks are over src {G, M, K} and wei {G, K, N} in both patterns: one
+    // value (0) or one per group, src per row or per K-group, wei per column
+    // or per K-group. A mask covering the variable dim must cover G too,
+    // groups go with K-grouped masks only
+    const int per_group = 1 << 0;
+    const int src_rowwise = (1 << 0) | (1 << 1);
+    const int src_k_grouped = src_rowwise | (1 << 2);
     const int wei_colwise = (1 << 0) | (1 << 2);
     const int wei_k_grouped = (1 << 0) | (1 << 1) | (1 << 2);
+    // Bit of the variable dim, dense wei (variable M) has none
+    const int src_qmask_var = is_var_K ? (1 << 2) : (1 << 1);
+    const int wei_qmask_var = is_var_K ? (1 << 1) : 0;
     if (!sc.has_default_values(DNNL_ARG_SRC)) {
         const int mask = sc.get_mask(DNNL_ARG_SRC);
-        VCHECK_MATMUL_UNIMPL(utils::one_of(mask, src_rowwise, src_k_grouped)
+        VCHECK_MATMUL(IMPLICATION(mask & src_qmask_var, mask & (1 << 0)),
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
+        VCHECK_MATMUL_UNIMPL(
+                utils::one_of(mask, 0, per_group, src_rowwise, src_k_grouped)
                         && (mask == src_k_grouped
                                         ? src_gK > 1
                                         : sc.has_default_groups(DNNL_ARG_SRC)),
@@ -305,7 +266,10 @@ status_t grouped_matmul_attr_check(
     }
     if (!sc.has_default_values(DNNL_ARG_WEIGHTS)) {
         const int mask = sc.get_mask(DNNL_ARG_WEIGHTS);
-        VCHECK_MATMUL_UNIMPL(utils::one_of(mask, wei_colwise, wei_k_grouped)
+        VCHECK_MATMUL(IMPLICATION(mask & wei_qmask_var, mask & (1 << 0)),
+                VERBOSE_UNSUPPORTED_SCALES_CFG);
+        VCHECK_MATMUL_UNIMPL(
+                utils::one_of(mask, 0, per_group, wei_colwise, wei_k_grouped)
                         && (mask == wei_k_grouped ? wei_gK > 1
                                                   : sc.has_default_groups(
                                                             DNNL_ARG_WEIGHTS)),
@@ -329,6 +293,8 @@ status_t grouped_matmul_attr_check(
             VERBOSE_UNSUPPORTED_ZP_CFG);
     if (!zp.has_default_values(DNNL_ARG_SRC)) {
         const int mask = zp.get_mask(DNNL_ARG_SRC);
+        VCHECK_MATMUL(IMPLICATION(mask & src_qmask_var, mask & (1 << 0)),
+                VERBOSE_UNSUPPORTED_ZP_CFG);
         VCHECK_MATMUL_UNIMPL(types::is_integral_dt(src_dt)
                         && utils::one_of(mask, src_rowwise, src_k_grouped)
                         && (mask == src_k_grouped
@@ -355,13 +321,13 @@ status_t grouped_matmul_attr_check(
             VERBOSE_INCONSISTENT_DIM, "wei_scale_group_k", (int)wei_gK,
             "wei_zp_group_k", (int)wei_zp_gK);
 
-    // Post-ops: only eltwise and binary_mul are supported
+    // Post-ops: only eltwise (variable M) and binary_mul are supported
     const memory_desc_wrapper dst_d(&desc.dst_desc);
     const auto &po = attr->post_ops_;
     for (int i = 0; i < po.len(); ++i) {
         const auto &e = po.entry_[i];
-        VCHECK_MATMUL_UNIMPL(
-                e.is_eltwise() || e.is_binary(), VERBOSE_UNSUPPORTED_POSTOP);
+        VCHECK_MATMUL_UNIMPL((e.is_eltwise() && !is_var_K) || e.is_binary(),
+                VERBOSE_UNSUPPORTED_POSTOP);
 
         if (e.is_binary()) {
             VCHECK_MATMUL_UNIMPL(e.binary.alg == alg_kind::binary_mul,
@@ -372,29 +338,31 @@ status_t grouped_matmul_attr_check(
                     VERBOSE_INCONSISTENT_NDIMS_WITH_VALS, "dst", "bin_po src1",
                     dst_d.ndims(), src1_d.ndims());
 
+            const dim_t G = dst_d.dims()[0];
+            const dim_t bin_N = src1_d.dims()[src1_d.ndims() - 1];
+            VCHECK_MATMUL_UNIMPL(utils::one_of(bin_N, 1, N),
+                    VERBOSE_INCONSISTENT_MDS, "binary post-op", "dst");
             if (src1_d.is_grouped_desc()) {
-                // Validate grouped binary post-op descriptor:
-                // group_count and variable_dim_idx must match dst
-                const auto &bin_g = src1_d.sparse_desc().grouped_desc;
-                const auto &dst_g = dst_d.sparse_desc().grouped_desc;
-                VCHECK_MATMUL_UNIMPL(bin_g.group_count == dst_g.group_count
-                                && bin_g.variable_dim_idx
-                                        == dst_g.variable_dim_idx,
+                // Validate grouped binary post-op descriptor: dst is grouped
+                // too (variable M), with the same G, variable dim and total
+                VCHECK_MATMUL_UNIMPL(!is_var_K && src1_d.dims()[0] == G
+                                && src1_d.grouped_variable_dim()
+                                        == dst_d.grouped_variable_dim()
+                                && src1_d.grouped_total()
+                                        == dst_d.grouped_total(),
                         VERBOSE_INCONSISTENT_MDS, "binary post-op", "dst");
-            } else {
-                // Validate dense binary post-op descriptor:
-                // only per-group (e.g., NVFP4 with [G, 1])
-                // or per-row shapes are allowed
-                const dim_t bin_M = src1_d.dims()[0];
-                const dim_t bin_N = src1_d.dims()[src1_d.ndims() - 1];
-                const dim_t total_M = dst_d.dims()[0];
-                const dim_t gc = dst_d.sparse_desc().grouped_desc.group_count;
-                VCHECK_MATMUL_UNIMPL(
-                        bin_N == 1 || src1_d.matches_one_of_tag(format_tag::ab),
+                // Without padding, N contiguous is the default layout
+                VCHECK_MATMUL_UNIMPL(src1_d.strides()[src1_d.ndims() - 1] == 1,
                         VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "binary post-op");
-                VCHECK_MATMUL_UNIMPL(utils::one_of(bin_M, gc, total_M)
-                                && IMPLICATION(bin_M == gc, bin_N == 1),
+            } else {
+                // Validate dense binary post-op descriptor: constant along M
+                // (the variable dim for variable M), e.g., [G, 1, 1] (NVFP4)
+                // or [1, 1, N]
+                VCHECK_MATMUL_UNIMPL(utils::one_of(src1_d.dims()[0], 1, G)
+                                && src1_d.dims()[src1_d.ndims() - 2] == 1,
                         VERBOSE_INCONSISTENT_MDS, "binary post-op", "dst");
+                VCHECK_MATMUL_UNIMPL(src1_d.format_any() || src1_d.is_plain(),
+                        VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "binary post-op");
             }
         }
     }

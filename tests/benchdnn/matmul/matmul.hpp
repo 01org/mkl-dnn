@@ -98,7 +98,18 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         , bia_mask(bia_mask)
         , rt_dims_masks(rt_dims_masks)
         , sparse_options(sparse_options)
-        , gpu_kernel(gpu_kernel) {
+        , gpu_kernel(gpu_kernel)
+        , user_vdims(prb_vdims) {
+
+        // Drop the groups from 3D grouped shapes: the problem is src [M, K]
+        // and wei [G, K, N] (variable M) or [K, N] (variable K)
+        if (this->sparse_options.is_grouped(DNNL_ARG_SRC)) {
+            auto vdims_2d = vdims;
+            vdims_2d[0].erase(vdims_2d[0].begin());
+            if (this->sparse_options.is_var_K())
+                vdims_2d[1].erase(vdims_2d[1].begin());
+            static_cast<prb_vdims_t &>(*this) = prb_vdims_t(vdims_2d, name);
+        }
 
         // Broadcast data types if needed
         broadcast_vector(this->dt, dt[0], 3);
@@ -114,7 +125,9 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         if (this->sparse_options.has_deferred_profile()) {
             const int vdi
                     = this->sparse_options.get_variable_dim_idx(DNNL_ARG_SRC);
-            SAFE_V(this->sparse_options.resolve_profile(srcdims[vdi]));
+            // var_K group sizes follow the scales K group
+            SAFE_V(this->sparse_options.resolve_profile(
+                    srcdims[vdi], vdi == 1 ? scales_k_group() : 1));
         }
 
         dst_dims[ndims - 2] = m;
@@ -139,6 +152,8 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
     std::vector<dims_mask_t> rt_dims_masks;
     sparse_options_t sparse_options;
     std::string gpu_kernel;
+    // Shapes as given, grouped ones keep the groups
+    prb_vdims_t user_vdims;
     double ops;
 
     const dims_t &src_dims() const { return vdims[0]; }
@@ -167,6 +182,17 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         return prb_vdims_t::get_broadcast_mask(1);
     }
     int bias_broadcast_mask() const { return bia_mask; }
+
+    // The coarsest of the src and wei scales K groups (1 if there are none),
+    // every var_K group size must be a multiple of it
+    int64_t scales_k_group() const {
+        const auto &sg = attr.scales.get(DNNL_ARG_SRC).groups;
+        const auto &wg = attr.scales.get(DNNL_ARG_WEIGHTS).groups;
+        int64_t gK = 1;
+        if (!sg.empty()) gK = std::max<int64_t>(gK, sg[1]);
+        if (!wg.empty()) gK = std::max<int64_t>(gK, wg[0]);
+        return gK;
+    }
 
     bool weights_decompression() const {
         return src_dt() != dnnl_s8 && src_dt() != dnnl_u8
@@ -238,9 +264,7 @@ struct perf_report_t : public base_perf_report_t {
         , wtag_(normalize_tag(p_->wtag, p_->ndims))
         , dtag_(normalize_tag(p_->dtag, p_->ndims)) {}
 
-    void dump_desc(std::ostream &s) const override {
-        s << static_cast<const prb_vdims_t &>(*p_);
-    }
+    void dump_desc(std::ostream &s) const override { s << p_->user_vdims; }
 
     double ops() const override { return p_->ops; }
     const attr_t *attr() const override { return &p_->attr; }

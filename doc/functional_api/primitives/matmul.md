@@ -329,19 +329,25 @@ and the contraction size of group \f$g\f$.
 
 Two variants are supported depending on which dimension varies across groups.
 Grouped tensors use the [grouped memory format](@ref dev_guide_grouped_mem):
-values are stored as concatenated buffers with an offsets array marking group
+3D descriptors with the number of groups in dimension 0 and
+#DNNL_VARIABLE_DIM_VAL, written as `*`, at the dimension that varies. Values
+are stored as concatenated buffers with an offsets array marking group
 boundaries. The concatenated size of the variable dimension is denoted
 `total_M` \f$= \sum_g M_g\f$ or `total_K` \f$= \sum_g K_g\f$.
 
 - **Variable-M variant** (e.g., MoE forward pass).
-  The number of rows varies per group, so source `[total_M, K]` and destination
-  `[total_M, N]` use grouped (row-major) layouts with matching partitions,
+  The number of rows varies per group, so source `{num_groups, *, K}` and
+  destination `{num_groups, *, N}` are grouped with matching partitions,
   while weights are represented as a regular dense 3D tensor `[num_groups, K, N]`.
 - **Variable-K variant** (e.g., MoE weight gradient).
-  The contraction dimension varies per group, so source `[M, total_K]` (col-major)
-  and weights `[total_K, N]` use grouped layouts with matching partitions,
+  The contraction dimension varies per group, so source `{num_groups, M, *}`
+  and weights `{num_groups, *, N}` are grouped with matching partitions,
   while the destination is represented as a regular dense 3D tensor
-  `[num_groups, M, N]`.
+  `[num_groups, M, N]`. An empty group (\f$K_g = 0\f$) still writes its
+  `[M, N]` block of the destination, which is all zeros.
+
+Grouped source, weights, and destination accept any layout of the grouped
+memory format.
 
 In MoE workloads, the variable dimension is the token dimension in both
 variants: `total_M` and `total_K` are the total number of tokens routed to all
@@ -362,11 +368,11 @@ const memory::dim K = 512, N = 256;
 const memory::dim total_M = 2350;  // Sum of all token counts
 
 // Source: grouped encoding for variable M dimension
-// Descriptor: [total_M, K] with grouped encoding
+// Descriptor: {num_groups, *, K} with total_M rows in all groups
 // Memory layout: [expert0_tokens | expert1_tokens | expert2_tokens | expert3_tokens]
 auto src_md = memory::desc::grouped(
-    {total_M, K}, memory::data_type::f32,
-    0, num_groups);  // dimension 0 (M) varies per group
+    {num_groups, DNNL_VARIABLE_DIM_VAL, K}, memory::data_type::f32,
+    total_M);  // dimension 1 (M) varies per group
 
 // Weights: standard 3D dense tensor [num_groups, K, N]
 // Each expert has its own K by N weight matrix
@@ -375,8 +381,8 @@ auto weights_md = memory::desc({num_groups, K, N},
 
 // Destination: grouped encoding matching source structure
 auto dst_md = memory::desc::grouped(
-    {total_M, N}, memory::data_type::f32,
-    0, num_groups);
+    {num_groups, DNNL_VARIABLE_DIM_VAL, N}, memory::data_type::f32,
+    total_M);
 
 auto matmul_pd = matmul::primitive_desc(engine, src_md, weights_md, dst_md);
 
@@ -399,19 +405,23 @@ For more details on how to set attributes, refer to the @ref dev_guide_attribute
 
 Scales and zero points for grouped GEMM follow the same API as regular matmul.
 Tensors must use dense memory descriptors.
-The data in the scales/zero points tensor must follow the same flat concatenated
-order as the grouped source/weights.
+Masks are over the 3D source `{num_groups, M, K}` and weights
+`{num_groups, K, N}` in both variants. A mask that covers the variable
+dimension must also cover the group dimension, and the data in the scales/zero
+points tensor then follows the same flat concatenated order as the grouped
+source/weights along that dimension.
 
 Row-wise source scales:
 ~~~cpp
-attr.set_scales_mask(DNNL_ARG_SRC, (1 << 0));  // Varies along M dimension
+attr.set_scales_mask(DNNL_ARG_SRC, (1 << 0) | (1 << 1));  // Varies along M
 // Scale tensor: [total_M] - one scale per row
 // Layout: concatenated like source data, uses same offsets
 ~~~
 
 K-grouped source scales with group size of 128:
 ~~~cpp
-attr.set_scales(DNNL_ARG_SRC, (1 << 0) | (1 << 1), {1, 128}, memory::data_type::f16);
+attr.set_scales(DNNL_ARG_SRC, (1 << 0) | (1 << 1) | (1 << 2), {1, 128},
+    memory::data_type::f16);
 // Scale tensor: [total_M, K/128] - one scale per (row, K-block)
 // Layout: concatenated like source data, uses same offsets
 ~~~
@@ -432,29 +442,46 @@ attr.set_scales(DNNL_ARG_WEIGHTS, (1 << 0) | (1 << 1) | (1 << 2),
 // Layout: standard abc layout
 ~~~
 
+K-grouped source and weight scales for the variable-K variant (e.g., MXFP8
+or MXFP4 with block size 32):
+~~~cpp
+// Source {num_groups, M, *} and weights {num_groups, *, N} are grouped along K
+attr.set_scales(DNNL_ARG_SRC, (1 << 0) | (1 << 1) | (1 << 2), {1, 32},
+    memory::data_type::e8m0);
+attr.set_scales(DNNL_ARG_WEIGHTS, (1 << 0) | (1 << 1) | (1 << 2), {32, 1},
+    memory::data_type::e8m0);
+// Scale tensors: [M, total_K/32] and [total_K/32, N] - dense 2D tensors
+// Layout: standard ab layout, blocks run over the concatenated K dimension
+~~~
+
 Bias per expert:
 ~~~cpp
-// Bias: [num_groups, N] - dense 2D tensor
-auto bias_md = memory::desc({num_groups, N},
-    memory::data_type::f32, memory::format_tag::ab);
-// Layout: standard ab layout
+// Bias: [num_groups, 1, N] - dense 3D tensor
+auto bias_md = memory::desc({num_groups, 1, N},
+    memory::data_type::f32, memory::format_tag::abc);
+// Layout: standard abc layout
 ~~~
 
 #### Post-ops Support
 
 Post-ops for grouped GEMM follow the same API as regular matmul.
-Any eltwise algorithm and binary multiplication post-ops are supported.
+Any eltwise algorithm and binary multiplication post-ops are supported for the
+variable-M variant. The variable-K variant supports binary multiplication
+post-ops with dense tensors only.
 
-Binary post-op tensors accept both dense and grouped memory descriptors.
-Note that when a grouped descriptor is provided, we use the binary tensor's
-own per-group offsets for addressing, but they must describe the same grouped
-partition as the grouped destination tensor.
+Binary post-op tensors are 3D as the destination and accept both dense and
+grouped memory descriptors. A tensor that varies along the variable dimension
+is grouped, `{num_groups, *, N}` or `{num_groups, *, 1}`, with the default
+layout. It has the destination total and is addressed like the destination,
+so its offsets must be equal to the destination offsets. A dense tensor is
+constant along M, the variable dimension of the variable-M variant:
+`[num_groups, 1, N]`, or with `num_groups` or `N` replaced by 1.
 
 SiLU and element-wise matrix multiplication as post-op:
 ~~~cpp
-// [total_M, N] tensor, that could be either grouped or dense with
-// memory::format_tag::ab
-auto binary_md = /*...*/;
+// Grouped {num_groups, *, N} tensor with the partition of the destination
+auto binary_md = memory::desc::grouped(
+    {num_groups, DNNL_VARIABLE_DIM_VAL, N}, memory::data_type::f32, total_M);
 
 post_ops po;
 po.append_eltwise(algorithm::eltwise_swish, 1.0f, 0.f);  // SiLU first
@@ -462,25 +489,24 @@ po.append_binary(algorithm::binary_mul, binary_md);      // then mul
 attr.set_post_ops(po);
 ~~~
 
-Note that the dense tensor must follow the same flat concatenated order as the grouped dst.
-
 Binary multiply with per-row broadcast:
 ~~~cpp
-// [total_M, 1] tensor, that is one scalar per row
-// in the same flat concatenated order as the grouped destination
-auto routing_md = memory::desc({total_M, 1},
-    memory::data_type::f32, memory::format_tag::ab);
+// Grouped {num_groups, *, 1} tensor, that is one scalar per row
+// with the partition of the destination
+auto routing_md = memory::desc::grouped(
+    {num_groups, DNNL_VARIABLE_DIM_VAL, 1}, memory::data_type::f32, total_M);
 
 post_ops po;
 po.append_binary(algorithm::binary_mul, routing_md);
 attr.set_post_ops(po);
 ~~~
 
-Binary multiply with per-group broadcast (one value per expert):
+Binary multiply with per-group broadcast (one value per expert), e.g., the
+NVFP4 per-group global scale in both variants:
 ~~~cpp
-// [num_groups, 1] tensor, one scalar per expert
-auto scale_md = memory::desc({num_groups, 1},
-    memory::data_type::f32, memory::format_tag::ab);
+// [num_groups, 1, 1] tensor, one scalar per expert
+auto scale_md = memory::desc({num_groups, 1, 1},
+    memory::data_type::f32, memory::format_tag::abc);
 
 post_ops po;
 po.append_binary(algorithm::binary_mul, scale_md);
@@ -517,14 +543,27 @@ responsibility to ensure the hint is a valid upper bound.
 The following are supported:
 - Scales attribute for source and weights tensors:
 
-  - Source Scales: row-wise (`mask = (1 << 0)`) and K-grouped
-    (`mask = (1 << 0) | (1 << 1)`) with group specification are supported.
-    The scale tensor follows the same concatenated layout as src, with total
-    size `[total_M, K/gK]`.
-  - Weight Scales: column-wise (`mask = (1 << 0) | (1 << 2)`) and
+  - Source Scales: a single value (`mask = 0`), one value per group
+    (`mask = (1 << 0)`), row-wise (`mask = (1 << 0) | (1 << 1)`), and
+    K-grouped (`mask = (1 << 0) | (1 << 1) | (1 << 2)`) with group
+    specification are supported. The per-group scale tensor is
+    `[num_groups]`, and the row-wise and K-grouped ones follow the same
+    concatenated layout as src: `[total_M]` or `[total_M, K/gK]`.
+    For the variable-K variant, the row-wise and K-grouped scale tensors are
+    `[num_groups, M]` or `[M, total_K/gK]`, the latter covering all groups
+    along K.
+  - Weight Scales: a single value (`mask = 0`), one value per group
+    (`mask = (1 << 0)`), column-wise (`mask = (1 << 0) | (1 << 2)`), and
     K-grouped or K- and N-grouped (`mask = (1 << 0) | (1 << 1) | (1 << 2)`)
-    with group specification are supported. The scale tensor has size
-    `[num_groups, K/gK, N/gN]`.
+    with group specification are supported. The per-group scale tensor is
+    `[num_groups]`, and the column-wise and K-grouped ones have size
+    `[num_groups, N]` or `[num_groups, K/gK, N/gN]`.
+    For the variable-K variant, the K-grouped scale tensor is
+    `[total_K/gK, N/gN]`, covering all groups along K.
+
+    @warning For the variable-K variant, every group size must be a multiple of
+    the source and weights scales K group sizes.
+
   - Supported scales and tensor data type combinations:
 
     | Tensor data type           | Scale data type           |
@@ -543,24 +582,18 @@ The following are supported:
   [scales applied before zero-points](@ref dgaq_sbzp) (`static_sbzp`) for the
   variable-M variant only. A common weights zero point is not supported in this
   mode.
-- Post-ops (variable-M variant only): eltwise and binary multiplication
-  post-ops are supported. Binary post-op
-  tensors accept both dense and grouped memory descriptors.
+- Post-ops: eltwise (variable-M variant only) and binary multiplication
+  post-ops are supported. Binary post-op tensors accept both dense and grouped
+  (variable-M variant only) memory descriptors.
   Common patterns include `eltwise_swish` (SiLU) or
   `eltwise_gelu_tanh` / `eltwise_gelu_erf` (GELU) for the gate activation,
-  `binary_mul` with a `[total_M, N]` grouped or dense tensor,
-  `binary_mul` with a `[total_M, 1]` dense tensor,
-  and `[num_groups, 1]` for a per-group global scale (e.g. NVFP4).
-  Scalar `[1, 1]` binary post-ops are not supported for grouped matmul.
-  For grouped binary tensors, the per-group offsets must match the grouped dst
-  partition.
+  `binary_mul` with a grouped `{num_groups, *, N}` or `{num_groups, *, 1}`
+  tensor, and a dense `[num_groups, 1, 1]` tensor for a per-group global scale
+  (e.g. NVFP4). Dense tensors must be constant along M.
+  For grouped binary tensors, the total and the per-group offsets must match
+  the grouped dst, and the layout must be the default one.
 
- @warning The GPU implementation supports at most one dense binary multiplication
-  post-op and at most one grouped binary multiplication post-op. Providing more
-  than one of either kind is not supported on GPU.
-
-- Bias (variable-M variant only) supports per-group shape `[num_groups, N]`.
-- Only default attributes are supported for the variable-K variant.
+- Bias (variable-M variant only) supports per-group shape `[num_groups, 1, N]`.
 - Supported on CPU and GPU engines.
 
 #### Supported Data Types
@@ -574,6 +607,9 @@ The following combinations of data types for source, destination, weights, and b
 | f4_e2m1          | f4_e2m1                | f32, bf16, f16 |                |
 | f32, bf16, f16   | u8, s8, s4, u4, u3 (1) | f32, bf16, f16 | f32, bf16, f16 |
 | u8, s8           | u8, s8, s4, u4         | f32, bf16, f16 | f32, bf16, f16 |
+
+The variable-K variant supports the first three rows only, with source,
+weights, and destination of the same type in the first row, and no bias.
 
 Footnotes:
 1. Weight-Only Quantization (WOQ): floating-point source with integer weights

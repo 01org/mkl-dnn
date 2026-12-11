@@ -1,6 +1,9 @@
 # Grouped GEMM MoE / frameworks harness (nightly)
 # grouped_mm:        bf16/f16, mat2 row-major (abc) and col-major (acb)
-# scaled_grouped_mm: mat2 col-major (acb), mat1 row-major (default stag)
+# scaled_grouped_mm: variable M mat2 col-major (acb), mat1 row-major (default
+#                    stag), variable K K-major mat1 (abc) and mat2 (acb) as
+#                    PyTorch takes them, MxFP8 and DeepSeek Wgrad also in the
+#                    default grouped layouts (mat1 col-major, mat2 row-major)
 
 --reset
 
@@ -23,7 +26,7 @@
 --reset
 --dt=f8_e5m2:f8_e5m2:bf16,f8_e4m3:f8_e4m3:bf16
 --wtag=acb
---attr-scales=src:1:f32+wei:5:f32
+--attr-scales=src:3:f32+wei:5:f32
 --batch=shapes_grouped_moe
 --batch=shapes_grouped_moe_large
 
@@ -36,7 +39,7 @@
 --reset
 --dt=f8_e4m3:f8_e4m3:bf16
 --wtag=acb
---attr-scales=src:3:e8m0:1x32+wei:7:e8m0:32x1
+--attr-scales=src:7:e8m0:1x32+wei:7:e8m0:32x1
 --batch=shapes_grouped_moe
 --batch=shapes_grouped_moe_large
 
@@ -49,7 +52,7 @@
 --reset
 --dt=f4_e2m1:f4_e2m1:bf16
 --wtag=acb
---attr-scales=src:3:e8m0:1x32+wei:7:e8m0:32x1
+--attr-scales=src:7:e8m0:1x32+wei:7:e8m0:32x1
 --batch=shapes_grouped_moe
 
 ########################################
@@ -62,9 +65,95 @@
 --reset
 --dt=f4_e2m1:f4_e2m1:bf16
 --wtag=acb
---attr-scales=src:3:f8_e4m3:1x16+wei:7:f8_e4m3:16x1
---attr-post-ops=mul:f32:0
+--attr-scales=src:7:f8_e4m3:1x16+wei:7:f8_e4m3:16x1
+--attr-post-ops=mul:f32:1
 --batch=shapes_grouped_moe
+
+########################################
+# scaled_grouped_mm: blockwise FP8     #
+# (DeepSeek forward and data gradient) #
+# scale_a: f32 block (M, K/128)        #
+# scale_b: f32 block (E, K/128, N/128) #
+########################################
+
+--reset
+--dt=f8_e4m3:f8_e4m3:bf16
+--wtag=acb
+--attr-scales=src:7:f32:1x128+wei:7:f32:128x128
+--match=gs128
+--batch=shapes_grouped_moe
+--batch=shapes_grouped_moe_large
+
+########################################
+# scaled_grouped_mm variable K wgrad:  #
+# FP8 row-wise, K-major mat1 and mat2  #
+# scale_a: row-wise f32 (E, M)         #
+# scale_b: col-wise f32 (E, N)         #
+########################################
+
+--reset
+--dt=f8_e4m3:f8_e4m3:bf16
+--stag=abc --wtag=acb
+--attr-scales=src:3:f32+wei:5:f32
+--batch=shapes_grouped_moe_k_axis
+
+########################################
+# scaled_grouped_mm variable K wgrad:  #
+# MxFP8, default and K-major layouts   #
+# scale_a: e8m0 block (M, total_K/32)  #
+# scale_b: e8m0 block (total_K/32, N)  #
+########################################
+
+--reset
+--dt=f8_e4m3:f8_e4m3:bf16
+--attr-scales=src:7:e8m0:1x32+wei:7:e8m0:32x1
+--batch=shapes_grouped_moe_k_axis
+--stag=abc --wtag=acb
+--batch=shapes_grouped_moe_k_axis
+
+########################################
+# DeepSeek Wgrad (variable K), default #
+# and K-major layouts                  #
+# scale_a: f32 block (M, total_K/128)  #
+# scale_b: f32 block (total_K/128, N)  #
+########################################
+
+--reset
+--dt=f8_e4m3:f8_e4m3:f32
+--attr-scales=src:7:f32:1x128+wei:7:f32:128x1
+--batch=shapes_grouped_moe_k_axis
+--stag=abc --wtag=acb
+--batch=shapes_grouped_moe_k_axis
+
+########################################
+# scaled_grouped_mm variable K wgrad:  #
+# MxFP4, K-major mat1 and mat2         #
+# scale_a: e8m0 block (M, total_K/32)  #
+# scale_b: e8m0 block (total_K/32, N)  #
+########################################
+
+--reset
+--dt=f4_e2m1:f4_e2m1:bf16
+--stag=abc --wtag=acb
+--attr-scales=src:7:e8m0:1x32+wei:7:e8m0:32x1
+--batch=shapes_grouped_moe_k_axis
+
+########################################
+# scaled_grouped_mm variable K wgrad:  #
+# NvFP4, K-major mat1 and mat2         #
+# scale_a: f8_e4m3 block               #
+#          (M, total_K/16)             #
+# scale_b: f8_e4m3 block               #
+#          (total_K/16, N)             #
+# + per-group global f32 scale         #
+########################################
+
+--reset
+--dt=f4_e2m1:f4_e2m1:bf16
+--stag=abc --wtag=acb
+--attr-scales=src:7:f8_e4m3:1x16+wei:7:f8_e4m3:16x1
+--attr-post-ops=mul:f32:1
+--batch=shapes_grouped_moe_k_axis
 
 ########################################
 # WoQ F16/U4/F16                       #

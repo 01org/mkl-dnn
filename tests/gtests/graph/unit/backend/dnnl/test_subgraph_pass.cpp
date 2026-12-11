@@ -139,6 +139,24 @@ TEST(test_subgraph_pass, MatmulUnsqueezeShiftsScaleMask) {
             6);
 }
 
+TEST(test_subgraph_pass, BinaryCanonicalizationRejectsHigherRankSelectCond) {
+    auto select = std::make_shared<op_t>(0, op_kind::_binary, "select");
+    select->set_attr<int64_t>(op_attr::alg_kind,
+            static_cast<int64_t>(dnnl::algorithm::binary_select));
+    select->add_input(logical_tensor_init(0, {1}, graph::data_type::f32));
+    select->add_input(
+            logical_tensor_init(1, {1, 12, 128, 128}, graph::data_type::f32));
+    select->add_input(
+            logical_tensor_init(2, {1, 1, 1, 1, 128}, graph::data_type::s8));
+    select->add_output(
+            logical_tensor_init(3, {1, 12, 128, 128}, graph::data_type::f32));
+    auto subgraph = std::make_shared<dnnl_impl::subgraph_t>(
+            std::vector<op_ptr> {select});
+
+    ASSERT_EQ(dnnl_impl::binary_canonicalization(subgraph),
+            status::invalid_shape);
+}
+
 TEST(test_subgraph_pass, LargerPartitionKernelCreator) {
     ASSERT_NO_THROW(graph::dnnl_impl::large_partition_kernel_creator());
 }

@@ -2593,6 +2593,14 @@ status_t binary_canonicalization(std::shared_ptr<subgraph_t> &sg) {
         } else {
             shape_check_ok
                     = binary_doable(ltw(src0_lt).vdims(), ltw(src1_lt).vdims());
+            // The Select condition is only unsqueezed to the output rank and
+            // can't be squeezed when it has more dims than `src0` and `src1`.
+            if (cur_op->num_inputs() == 3) {
+                const auto cond_ndims
+                        = cur_op->get_input_logical_tensor(2).ndims;
+                shape_check_ok = shape_check_ok
+                        && cond_ndims <= std::max(src0_lt.ndims, src1_lt.ndims);
+            }
         }
 
         VCHECK_TRANSFORM(shape_check_ok, status::invalid_shape,

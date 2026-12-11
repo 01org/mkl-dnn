@@ -1,9 +1,9 @@
 # Grouped GEMM MoE / frameworks harness (nightly)
 # grouped_mm:        bf16/f16, mat2 row-major (abc) and col-major (acb)
 # scaled_grouped_mm: variable M mat2 col-major (acb), mat1 row-major (default
-#                    stag), variable K default grouped layouts (mat1
-#                    col-major, mat2 row-major), K-major ones (mat1 abc,
-#                    mat2 acb) for fp4
+#                    stag), variable K K-major mat1 (abc) and mat2 (acb) as
+#                    PyTorch takes them, MxFP8 and DeepSeek Wgrad also in the
+#                    default grouped layouts (mat1 col-major, mat2 row-major)
 
 --reset
 
@@ -70,8 +70,36 @@
 --batch=shapes_grouped_moe
 
 ########################################
+# scaled_grouped_mm: blockwise FP8     #
+# (DeepSeek forward and data gradient) #
+# scale_a: f32 block (M, K/128)        #
+# scale_b: f32 block (E, K/128, N/128) #
+########################################
+
+--reset
+--dt=f8_e4m3:f8_e4m3:bf16
+--wtag=acb
+--attr-scales=src:7:f32:1x128+wei:7:f32:128x128
+--match=gs128
+--batch=shapes_grouped_moe
+--batch=shapes_grouped_moe_large
+
+########################################
 # scaled_grouped_mm variable K wgrad:  #
-# MxFP8                                #
+# FP8 row-wise, K-major mat1 and mat2  #
+# scale_a: row-wise f32 (E, M)         #
+# scale_b: col-wise f32 (E, N)         #
+########################################
+
+--reset
+--dt=f8_e4m3:f8_e4m3:bf16
+--stag=abc --wtag=acb
+--attr-scales=src:3:f32+wei:5:f32
+--batch=shapes_grouped_moe_k_axis
+
+########################################
+# scaled_grouped_mm variable K wgrad:  #
+# MxFP8, default and K-major layouts   #
 # scale_a: e8m0 block (M, total_K/32)  #
 # scale_b: e8m0 block (total_K/32, N)  #
 ########################################
@@ -80,9 +108,12 @@
 --dt=f8_e4m3:f8_e4m3:bf16
 --attr-scales=src:7:e8m0:1x32+wei:7:e8m0:32x1
 --batch=shapes_grouped_moe_k_axis
+--stag=abc --wtag=acb
+--batch=shapes_grouped_moe_k_axis
 
 ########################################
-# DeepSeek Wgrad (variable K):         #
+# DeepSeek Wgrad (variable K), default #
+# and K-major layouts                  #
 # scale_a: f32 block (M, total_K/128)  #
 # scale_b: f32 block (total_K/128, N)  #
 ########################################
@@ -90,6 +121,8 @@
 --reset
 --dt=f8_e4m3:f8_e4m3:f32
 --attr-scales=src:7:f32:1x128+wei:7:f32:128x1
+--batch=shapes_grouped_moe_k_axis
+--stag=abc --wtag=acb
 --batch=shapes_grouped_moe_k_axis
 
 ########################################

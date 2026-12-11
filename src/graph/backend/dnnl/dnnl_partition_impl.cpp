@@ -138,8 +138,10 @@ status_t dnnl_partition_impl_t::compile(
     // Dispatch to fake kernel if one of the output dimensions is zero.
     const std::vector<std::shared_ptr<op_t>> &fused_op = part->get_ops();
     auto agraph = graph_t(fused_op, get_engine_kind(), get_attr());
-    agraph.set_user_inputs_outputs(inputs, outputs);
-    agraph.infer_shape();
+    CHECK(agraph.set_user_inputs_outputs(inputs, outputs));
+    // Backend passes infer shapes on lowered ops that don't carry all spec
+    // checks of the user ops, so an invalid graph must be rejected here.
+    CHECK(agraph.infer_shape());
     for (const auto &val : agraph.get_output_values()) {
         if (logical_tensor_wrapper_t(val->get_logical_tensor())
                         .has_zero_dim()) {

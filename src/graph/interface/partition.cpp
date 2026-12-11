@@ -689,8 +689,10 @@ status_t dnnl_graph_partition::compile(compiled_partition_t *cp,
         if (fused_op.empty()) return status::invalid_arguments;
         auto agraph = graph_t(fused_op, get_engine_kind(), get_attr());
         // set user given logical tensors and infer shape
-        agraph.set_user_inputs_outputs(tmp_inputs, tmp_outputs);
-        agraph.infer_shape();
+        // An invalid graph is not dumped as compilation rejects it anyway, and
+        // its dump would carry incomplete shapes.
+        CHECK(agraph.set_user_inputs_outputs(tmp_inputs, tmp_outputs));
+        CHECK(agraph.infer_shape());
         // hash logical tensors to generate unique filename
         partition_hashing::key_t key(this, aengine, inputs, outputs);
         size_t seed = 0;

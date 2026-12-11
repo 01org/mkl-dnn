@@ -223,7 +223,7 @@ status_t ref_bwd_t::execute(const exec_ctx_t &ctx) const {
     memory_storage_t &diff_shift = CTX_OUT_STORAGE(DNNL_ARG_DIFF_SHIFT);
 
     // diff_scale and diff_shift: per channel
-    if (pd()->use_scale() || pd()->use_shift()) {
+    if (pd()->is_bwd_wei()) {
         compute::kernel_arg_list_t wei_arg_list;
         wei_arg_list.append(src);
         wei_arg_list.append(mean);

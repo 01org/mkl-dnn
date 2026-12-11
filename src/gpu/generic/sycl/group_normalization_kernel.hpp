@@ -390,10 +390,9 @@ struct group_norm_bwd_t {
 
 private:
     inline float get_gamma(dim_t channel) const {
-        return conf_.scale_diff_required
-                ? load_float_value(
-                          data_type::f32, scales.get_pointer(), channel)
-                : 1.0f;
+        return conf_.use_scale ? load_float_value(data_type::f32,
+                                         scales.get_pointer(), channel)
+                               : 1.0f;
     }
 
     inline void get_spatial_logical_index(const sycl_dims_t &dims,

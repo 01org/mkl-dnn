@@ -522,6 +522,7 @@ struct sycl_gnorm_bwd_conf_t {
     xpu::sycl::md_t diff_dst_desc;
     int32_t num_groups;
     int32_t num_channels_per_group;
+    bool use_scale;
     bool scale_diff_required;
     bool bias_diff_required;
     bool used_global_stats;

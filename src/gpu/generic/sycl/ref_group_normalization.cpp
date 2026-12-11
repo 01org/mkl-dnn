@@ -156,8 +156,10 @@ status_t ref_group_normalization_bwd_t::pd_t::init(
     conf_.diff_dst_desc = xpu::sycl::md_t(arg_md(DNNL_ARG_DIFF_DST));
     conf_.num_groups = desc()->groups;
     conf_.num_channels_per_group = src_mdw.dims()[1] / desc()->groups;
-    conf_.scale_diff_required = use_scale();
-    conf_.bias_diff_required = use_shift();
+    const bool is_backward = desc()->prop_kind == prop_kind::backward;
+    conf_.use_scale = use_scale();
+    conf_.scale_diff_required = is_backward && use_scale();
+    conf_.bias_diff_required = is_backward && use_shift();
     conf_.used_global_stats = stats_is_src();
     conf_.eta = desc()->group_norm_epsilon;
     return status::success;

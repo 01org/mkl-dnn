@@ -87,6 +87,11 @@ struct ref_bwd_t : public primitive_t {
         // to compute diff_scale and diff_shift
         compute::dispatch_t dispatch;
         compute::dispatch_t dispatch_wei;
+
+        bool is_bwd_wei() const {
+            return desc()->prop_kind == prop_kind::backward
+                    && (use_scale() || use_shift());
+        }
     };
 
     status_t init(impl::engine_t *engine) override {
@@ -98,7 +103,7 @@ struct ref_bwd_t : public primitive_t {
         if (!kernel_) return status::runtime_error;
 
         // diff_scale/diff_shift kernel is needed only when either is computed
-        if (pd()->use_scale() || pd()->use_shift()) {
+        if (pd()->is_bwd_wei()) {
             compute::kernel_ctx_t kernel_wei_ctx;
             CHECK(pd()->init_kernel_ctx(kernel_wei_ctx, true));
             CHECK(create_kernel(

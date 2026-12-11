@@ -18,6 +18,8 @@
 #define CPU_X64_INJECTORS_JIT_UNI_ELTWISE_INJECTOR_HPP
 
 #include <assert.h>
+#include <utility>
+#include <vector>
 #include <type_traits>
 
 #include "common/c_types_map.hpp"
@@ -141,11 +143,17 @@ struct jit_uni_eltwise_injector_t {
     // `aux_vecs_count()` of them, and the algorithm is applied to none of
     // them. The injector writes them and never saves them. Otherwise it picks
     // them itself and saves them as `save_state` and `preserve_vmm` say.
+    //
+    // `table_vmm_idxs[i]` is the vmm that holds table entry `i`, loaded by
+    // `load_table_entry()`. The algorithm reads these vmms instead of the
+    // table and never writes them. The size is at most
+    // `n_preloadable_table_entries()`.
     void compute_vector_range(int start_compute_idx, int end_compute_idx,
             const injector_utils::vmm_index_set_t &vmm_aux_indices = {});
     void compute_vector_range(
             const injector_utils::vmm_index_set_t &vmm_compute_idxs,
-            const injector_utils::vmm_index_set_t &vmm_aux_indices = {});
+            const injector_utils::vmm_index_set_t &vmm_aux_indices = {},
+            const std::vector<int> &table_vmm_idxs = {});
     void compute_vector(int compute_idx,
             const injector_utils::vmm_index_set_t &vmm_aux_indices = {}) {
         compute_vector_range({compute_idx}, vmm_aux_indices);
@@ -159,6 +167,20 @@ struct jit_uni_eltwise_injector_t {
     // and `isa` comes as an argument since there's no host to query yet.
     static int aux_vecs_count(
             cpu_isa_t isa, alg_kind_t alg, bool is_fwd, float alpha);
+
+    // Returns the number of table entries the algorithm reads once for every
+    // vector and can read from a vmm instead (see `compute_vector_range()`).
+    // The entries are numbered from 0. Each one saves a load per vector. The
+    // ones that take a vmm copy instead of the load come last, so a caller
+    // with fewer vmms loads the first ones. `static` for the same reason as
+    // `aux_vecs_count()`.
+    static int n_preloadable_table_entries(
+            cpu_isa_t isa, alg_kind_t alg, bool is_fwd);
+
+    // Loads table entry `entry`, below `n_preloadable_table_entries()`, into
+    // `Vmm(vmm_idx)`. Reads the table relative to rip, so `p_table` is not
+    // needed.
+    void load_table_entry(int entry, int vmm_idx);
 
 private:
     const alg_kind_t alg_;
@@ -208,6 +230,8 @@ private:
     // `injector_postamble()` restores them. `injector_preamble()` sets it when
     // `save_state_` and `preserve_vmm_` are set and the call picks its vmms.
     bool save_vmm_aux_ = false;
+    // `table_vmm_idxs` of the current `compute_vector_range()` call.
+    std::vector<int> table_vmm_idxs_;
     bool need_vmm_mask_register_ = false;
     // Default initialization will put zeros. Putting any value to trigger a
     // potential error to Xbyak is not working as Xbyak cycles vmm indices
@@ -369,6 +393,36 @@ private:
     Xbyak::Address table_val(key_t key, dim_t key_off_val_shift = 0) {
         auto off = table_off(key, key_off_val_shift);
         return h->ptr[p_table_ + off];
+    }
+
+    // The entries `n_preloadable_table_entries()` counts, in entry order, as
+    // the arguments of `table_val()`.
+    static std::vector<std::pair<key_t, dim_t>> preloadable_table_entries(
+            cpu_isa_t isa, alg_kind_t alg, bool is_fwd);
+
+    // Returns the vmm that holds the table entry, or -1 when it is read from
+    // the table.
+    int table_vmm_idx(key_t key, dim_t key_off_val_shift = 0) const;
+
+    // A table entry as an instruction operand: the vmm that holds it, or its
+    // location in the table.
+    class table_operand_t {
+    public:
+        table_operand_t(const Xbyak::Address &addr, int vmm_idx)
+            : addr_(addr), vmm_(nstl::max(vmm_idx, 0)), in_vmm_(vmm_idx >= 0) {}
+        operator const Xbyak::Operand &() const {
+            if (in_vmm_) return vmm_;
+            return addr_;
+        }
+
+    private:
+        Xbyak::Address addr_;
+        Vmm vmm_;
+        bool in_vmm_;
+    };
+    table_operand_t table_op(key_t key, dim_t key_off_val_shift = 0) {
+        return table_operand_t(table_val(key, key_off_val_shift),
+                table_vmm_idx(key, key_off_val_shift));
     }
 
     // we accept only 32bit hexadecimal table values to avoid any rounding

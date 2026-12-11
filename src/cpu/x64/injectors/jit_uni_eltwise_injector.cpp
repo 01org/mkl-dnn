@@ -14,6 +14,8 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
+
 #include "common/c_types_map.hpp"
 #include "common/dnnl_thread.hpp"
 #include "common/math_utils.hpp"
@@ -105,6 +107,10 @@ void jit_uni_eltwise_injector_t<Wmm>::injector_preamble(
 
     const auto start_idx = *(vmm_compute_idxs.begin());
     const auto end_idx = *(vmm_compute_idxs.rbegin()) + 1;
+    const auto holds_table_entry = [&](int idx) {
+        return std::find(table_vmm_idxs_.begin(), table_vmm_idxs_.end(), idx)
+                != table_vmm_idxs_.end();
+    };
     for (int idx = n_vregs_preserved_; idx < n_vregs_; idx++) {
         // Once reserved enough vmm registers, break the loop.
         if (n_vregs_preserved_ >= n_vregs_to_preserve_) break;
@@ -126,12 +132,14 @@ void jit_uni_eltwise_injector_t<Wmm>::injector_preamble(
         // be preserved.
         if (vmm_aux_indices.empty()) {
             // When injector decides on indices to preserve, it skips those to
-            // compute alg on...
+            // compute alg on and those that hold table entries...
             if (start_idx <= preserve_idx && preserve_idx < end_idx) continue;
+            if (holds_table_entry(preserve_idx)) continue;
         } else {
             // ... but when indices are passed, it secures that external indices
-            // don't overlap with those to compute alg on.
+            // don't overlap with those to compute alg on or with table entries.
             assert(vmm_compute_idxs.count(preserve_idx) == 0);
+            assert(!holds_table_entry(preserve_idx));
         }
 
         preserve(preserve_idx);
@@ -143,7 +151,8 @@ void jit_uni_eltwise_injector_t<Wmm>::injector_preamble(
         for (int idx = start_idx;
                 idx < end_idx && n_vregs_preserved_ < n_vregs_to_preserve_;
                 idx++)
-            if (vmm_compute_idxs.count(idx) == 0) preserve(idx);
+            if (vmm_compute_idxs.count(idx) == 0 && !holds_table_entry(idx))
+                preserve(idx);
     }
 
     // The mask vmm must come from outside the set. Both rounds share it, so a
@@ -1177,42 +1186,47 @@ void jit_uni_eltwise_injector_t<
     Vmm vmm_indices = vmm_aux(2);
     Vmm vmm_tmp = vmm_aux(3); // this is for immediate read after write
 
-    auto coeffs_address = [&](int coeff_off, int off = 0) {
+    auto coeffs_operand = [&](int coeff_off, int off = 0) {
         // we actually have 25 polynomials but pad to avoid unaligned accesses/
         int gelu_erf_n_polynomials = 32;
-        return table_val(
+        return table_op(
                 gelu_erf_minimax_pol, coeff_off * gelu_erf_n_polynomials + off);
     };
     auto gather_coefficient
             = [&](Vmm vmm_coeff, int coeff_idx, Vmm vmm_pol_idx) {
         Zmm zmm_coeff(vmm_coeff.getIdx());
         Zmm zmm_pol_idx(vmm_pol_idx.getIdx());
-        h->uni_vmovups(zmm_coeff, coeffs_address(coeff_idx, 0));
-        h->vpermt2ps(zmm_coeff, zmm_pol_idx, coeffs_address(coeff_idx, 16));
+        h->uni_vmovups(zmm_coeff, coeffs_operand(coeff_idx, 0));
+        h->vpermt2ps(zmm_coeff, zmm_pol_idx, coeffs_operand(coeff_idx, 16));
     };
 
     // we use the erf function symmetry erf(-x) = -erf(x)
     // So we make x positive, we will reapply the sign after erf evaluation
     h->uni_vmovups(vmm_src_pos, vmm_src);
-    h->uni_vandps(vmm_src_pos, vmm_src_pos, table_val(positive_mask));
+    h->uni_vandps(vmm_src_pos, vmm_src_pos, table_op(positive_mask));
 
     // we compute indices for table lookup.
     h->uni_vmovups(vmm_indices, vmm_src_pos);
-    h->uni_vpaddd(vmm_indices, vmm_indices, table_val(gelu_erf_idx_bias));
+    h->uni_vpaddd(vmm_indices, vmm_indices, table_op(gelu_erf_idx_bias));
     // An arithmetic shift is needed to properly map denormals to
     // their polynomial. we shift by 21 as we use 2 bits of mantissa
     // for indexing.
     h->vpsrad(vmm_indices, vmm_indices, 21);
 
     // we need to apply special rules
-    h->uni_vpmaxsd(vmm_indices, vmm_indices, table_val(gelu_erf_one));
-    h->uni_vpminsd(vmm_indices, vmm_indices, table_val(gelu_erf_twenty_four));
+    h->uni_vpmaxsd(vmm_indices, vmm_indices, table_op(gelu_erf_one));
+    h->uni_vpminsd(vmm_indices, vmm_indices, table_op(gelu_erf_twenty_four));
     // We have to check
     //     index = x_pos > rbound ? 23 : index;
     // for erf to return -1/1 when we should.
-    h->uni_vmovups(vmm_tmp, table_val(gelu_erf_rbound));
-    compute_cmp_mask(vmm_tmp, vmm_src_pos, _cmp_lt_os);
-    blend_with_mask(vmm_indices, table_val(gelu_erf_twenty_three));
+    const int rbound_vmm_idx = table_vmm_idx(gelu_erf_rbound);
+    if (rbound_vmm_idx >= 0) {
+        compute_cmp_mask(Vmm(rbound_vmm_idx), vmm_src_pos, _cmp_lt_os);
+    } else {
+        h->uni_vmovups(vmm_tmp, table_val(gelu_erf_rbound));
+        compute_cmp_mask(vmm_tmp, vmm_src_pos, _cmp_lt_os);
+    }
+    blend_with_mask(vmm_indices, table_op(gelu_erf_twenty_three));
 
     // we can now evaluate the polynomial
     gather_coefficient(vmm_pol, 5, vmm_indices);
@@ -1222,13 +1236,13 @@ void jit_uni_eltwise_injector_t<
     }
 
     // we set the sign of vmm_pol properly
-    h->uni_vandps(vmm_tmp, vmm_src, table_val(sign_mask));
+    h->uni_vandps(vmm_tmp, vmm_src, table_op(sign_mask));
     h->uni_vxorps(vmm_pol, vmm_pol, vmm_tmp);
 
     // we compute the final output
-    h->uni_vaddps(vmm_pol, vmm_pol, table_val(one));
+    h->uni_vaddps(vmm_pol, vmm_pol, table_op(one));
     h->uni_vmulps(vmm_src, vmm_src, vmm_pol);
-    h->uni_vmulps(vmm_src, vmm_src, table_val(half));
+    h->uni_vmulps(vmm_src, vmm_src, table_op(half));
 }
 
 template <typename Wmm>
@@ -1986,8 +2000,13 @@ void jit_uni_eltwise_injector_t<Wmm>::compute_vector_range(
 template <typename Wmm>
 void jit_uni_eltwise_injector_t<Wmm>::compute_vector_range(
         const injector_utils::vmm_index_set_t &vmm_compute_idxs,
-        const injector_utils::vmm_index_set_t &vmm_aux_indices) {
+        const injector_utils::vmm_index_set_t &vmm_aux_indices,
+        const std::vector<int> &table_vmm_idxs) {
     if (vmm_compute_idxs.empty()) return;
+
+    assert(table_vmm_idxs.size() <= static_cast<size_t>(
+                   n_preloadable_table_entries(isa_, alg_, is_fwd_)));
+    table_vmm_idxs_ = table_vmm_idxs;
 
     const auto &start_idx_it = vmm_compute_idxs.begin();
     const auto &end_idx_it = vmm_compute_idxs.end();
@@ -2008,6 +2027,60 @@ void jit_uni_eltwise_injector_t<Wmm>::compute_vector_range(
     injector_preamble_tail(start_idx_tail_it, n_vregs_not_preserved);
     compute_body(start_idx_it, start_idx_tail_it);
     injector_postamble();
+    table_vmm_idxs_.clear();
+}
+
+template <typename Wmm>
+std::vector<std::pair<typename jit_uni_eltwise_injector_t<Wmm>::key_t, dim_t>>
+jit_uni_eltwise_injector_t<Wmm>::preloadable_table_entries(
+        cpu_isa_t isa, alg_kind_t alg, bool is_fwd) {
+    std::vector<std::pair<key_t, dim_t>> entries;
+    if (!is_fwd || alg != alg_kind::eltwise_gelu_erf
+            || !is_superset(isa, avx512_core))
+        return entries;
+
+    // See gelu_erf_minimax_approx_compute_vector_fwd(). First the entries it
+    // reads as a memory operand or loads to compare, then the coefficient
+    // halves vpermt2ps reads as a memory operand, last the halves vpermt2ps
+    // overwrites, which take a vmm copy instead of the load.
+    for (const auto key : {positive_mask, gelu_erf_idx_bias, gelu_erf_one,
+                 gelu_erf_twenty_four, gelu_erf_rbound, gelu_erf_twenty_three,
+                 sign_mask, one, half})
+        entries.emplace_back(key, 0);
+    const int gelu_erf_n_polynomials = 32;
+    for (int coeff = 5; coeff >= 0; coeff--)
+        entries.emplace_back(
+                gelu_erf_minimax_pol, coeff * gelu_erf_n_polynomials + 16);
+    for (int coeff = 5; coeff >= 0; coeff--)
+        entries.emplace_back(
+                gelu_erf_minimax_pol, coeff * gelu_erf_n_polynomials);
+    return entries;
+}
+
+template <typename Wmm>
+int jit_uni_eltwise_injector_t<Wmm>::n_preloadable_table_entries(
+        cpu_isa_t isa, alg_kind_t alg, bool is_fwd) {
+    return static_cast<int>(preloadable_table_entries(isa, alg, is_fwd).size());
+}
+
+template <typename Wmm>
+void jit_uni_eltwise_injector_t<Wmm>::load_table_entry(int entry, int vmm_idx) {
+    const auto entries = preloadable_table_entries(isa_, alg_, is_fwd_);
+    assert(0 <= entry && entry < static_cast<int>(entries.size()));
+    const auto &e = entries[entry];
+    h->uni_vmovups(Vmm(vmm_idx),
+            h->ptr[h->rip + l_table_ + table_off(e.first, e.second)]);
+}
+
+template <typename Wmm>
+int jit_uni_eltwise_injector_t<Wmm>::table_vmm_idx(
+        key_t key, dim_t key_off_val_shift) const {
+    const auto entries = preloadable_table_entries(isa_, alg_, is_fwd_);
+    const size_t n = nstl::min(entries.size(), table_vmm_idxs_.size());
+    for (size_t i = 0; i < n; i++)
+        if (entries[i].first == key && entries[i].second == key_off_val_shift)
+            return table_vmm_idxs_[i];
+    return -1;
 }
 
 template <typename Wmm>

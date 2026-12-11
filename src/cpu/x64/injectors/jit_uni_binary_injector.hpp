@@ -395,15 +395,23 @@ private:
             const injector_utils::vmm_index_set_t &vmm_idxs,
             int max_vmm_idx) const;
     /*
+     * Returns gprs that should be preserved. The cache register is saved
+     * whenever offset conversions may run, regardless of preserve_gpr_helpers.
+     */
+    std::vector<Xbyak::Reg64> get_gpr_to_preserve(
+            broadcasting_strategy_t rhs_broadcasting_strategy,
+            bool use_offset_conversions, bool only_rhs_addr_reg_used) const;
+    /*
      * Taking into account rhs_broadcasting_strategy and information from user
      * about tensor slice (rhs_arg_params) stored in Vmm(vmm_idx) calculates
      * address of rhs tensor slice needed for binary operation and returns
      * ptr to it.
      */
     Xbyak::Address prepare_rhs_arg_addr(int vmm_idx, int rhs_arg_idx,
-            const dnnl_post_ops::entry_t &post_op,
             const rhs_arg_dynamic_params_t &rhs_arg_params,
-            const broadcasting_strategy_t rhs_broadcasting_strategy,
+            broadcasting_strategy_t rhs_broadcasting_strategy,
+            const Xbyak::Reg64 &rhs_addr_reg,
+            const Xbyak::Reg64 &rhs_addr_cache_reg, const memory_desc_t &rhs_md,
             bool is_first, bool is_ternary_input) const;
     /*
      * Loads data and applies particular binary operation.
@@ -419,13 +427,19 @@ private:
             Vmm dst, const Xbyak::Address &rhs_addr, Vmm tmp_vmm,
             bool with_tail, const tail_lode_mode_t tail_load_mode) const;
     /*
+     * Helper that loads rhs as f32, executes broadcast if needed.
+     */
+    void load_rhs_as_f32(Vmm dst, const Xbyak::Address &rhs_addr,
+            data_type_t data_type, bool with_tail,
+            tail_lode_mode_t tail_load_mode) const;
+    /*
      * Helper functions responsible for preparing rhs tensor slice address.
      */
     void append_no_broadcast_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
-            bool cache_addr) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first, bool cache_addr) const;
     void calculate_no_broadcast_base(
             const Xbyak::Reg64 &out_reg, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_no_broadcast_partial(const dim_t offset,
@@ -434,8 +448,8 @@ private:
     void append_oc_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
-            bool is_first) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_oc_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_oc_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -456,8 +470,8 @@ private:
     void append_oc_d_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
-            bool is_first) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_oc_d_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_oc_d_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -466,7 +480,8 @@ private:
     void append_mb_sp_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first,
             const memory_desc_wrapper &rhs_d) const;
     void calculate_mb_sp_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
@@ -497,8 +512,8 @@ private:
     void append_mb_w_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
-            bool is_first) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_mb_w_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_mb_w_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -520,8 +535,8 @@ private:
     void append_w_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
-            bool is_first) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_w_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_w_blocked_base(
@@ -534,8 +549,8 @@ private:
     void append_mb_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
-            bool is_first) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_mb_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_mb_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -552,8 +567,8 @@ private:
     void append_oc_spatial_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
-            bool is_first) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_oc_spatial_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_oc_spatial_ncsp_partial(const dim_t *strides,
@@ -573,8 +588,8 @@ private:
     void append_hw_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
-            bool is_first) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_hw_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_hw_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -583,8 +598,8 @@ private:
     void append_mb_oc_offset(const Xbyak::Reg64 &out_reg,
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
-            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes,
-            bool is_first) const;
+            const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_mb_oc_ncsp_base(
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_mb_oc_ncsp_partial(const dim_t *strides, const dim_t offset,
@@ -627,8 +642,8 @@ private:
             const Vmm &tmp_reg, const Xbyak::Address &rhs_addr) const;
     void load_rhs_tail_dynamically_with_opmask(const data_type_t &data_type,
             const Vmm &tmp_vmm, const Xbyak::Address &rhs_addr) const;
-    void load_rhs_tail_dynamically_with_gpr(
-            const data_type_t &data_type, const Vmm &tmp_vmm) const;
+    void load_rhs_tail_dynamically_with_gpr(const data_type_t &data_type,
+            const Vmm &tmp_vmm, const Xbyak::Address &rhs_addr) const;
     void load_rhs_tail_statically(const data_type_t &data_type,
             const Vmm &tmp_vmm, const Xbyak::Address &rhs_addr) const;
     void execute_broadcast_no_tail(const data_type_t &data_type,

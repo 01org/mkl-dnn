@@ -462,7 +462,7 @@ private:
             broadcasting_strategy_t rhs_broadcasting_strategy,
             const Xbyak::Reg64 &rhs_addr_reg,
             const Xbyak::Reg64 &rhs_addr_cache_reg, const memory_desc_t &rhs_md,
-            bool is_first, bool is_ternary_input) const;
+            bool is_first) const;
     /*
      * Loads data and applies particular binary operation.
      */
@@ -474,8 +474,10 @@ private:
      * Loads data and applies binary operation that require ternary inputs.
      */
     void inject_binary_with_ternary_op(const dnnl_post_ops::entry_t &post_op,
-            Vmm dst, const Xbyak::Address &rhs_addr, Vmm tmp_vmm,
-            bool with_tail, const tail_lode_mode_t tail_load_mode) const;
+            Vmm dst, const Xbyak::Address &rhs1_addr,
+            const Xbyak::Address &rhs2_addr, const data_type_t &rhs1_data_type,
+            const data_type_t &rhs2_data_type, bool rhs1_with_tail,
+            bool rhs2_with_tail, const tail_lode_mode_t tail_load_mode) const;
     /*
      * Helper that loads rhs as f32, executes broadcast if needed.
      */
@@ -489,7 +491,7 @@ private:
             const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
             int vmm_idx, const Xbyak::Reg64 &addr_reg,
             const Xbyak::Reg64 &addr_cache_reg, const Xbyak::Reg64 &tmp_reg,
-            dim_t elem_size_bytes, bool is_first, bool cache_addr) const;
+            dim_t elem_size_bytes, bool is_first) const;
     void calculate_no_broadcast_base(
             const Xbyak::Reg64 &out_reg, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_no_broadcast_partial(const dim_t offset,

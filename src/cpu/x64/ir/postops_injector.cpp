@@ -70,6 +70,28 @@ bool matches_preloadable_rhs(
 
 } // namespace
 
+std::vector<data_type_t> preloaded_rhs_dts(
+        const postops_config_t &cfg, int max_regs) {
+    static_assert(!use_exact_tail_scalar_bcast,
+            "an exact tail makes the injector read every argument itself");
+    assert(cfg.post_ops && cfg.dst_md);
+
+    const memory_desc_wrapper dst_d(*cfg.dst_md);
+    std::vector<data_type_t> dts = binary_injector::get_preloadable_rhs_arg_dts(
+            *cfg.post_ops, dst_d, cfg.bcast_set);
+
+    // The first `max_regs` arguments the injector can take in registers.
+    int n_loaded = 0;
+    for (data_type_t &dt : dts) {
+        if (dt == data_type::undef) continue;
+        if (n_loaded < max_regs)
+            n_loaded++;
+        else
+            dt = data_type::undef;
+    }
+    return dts;
+}
+
 int n_inject_postops_workspace_vecs(cpu_isa_t isa, const post_ops_t &post_ops) {
     // The eltwise static params of `postops_injector_t` keep the default
     // `is_fwd`, true.
@@ -79,31 +101,23 @@ int n_inject_postops_workspace_vecs(cpu_isa_t isa, const post_ops_t &post_ops) {
 
 std::vector<vreg_t> preload_inject_postops_rhs(
         ir_t &ir, const postops_config_t &cfg, int max_regs) {
-    static_assert(!use_exact_tail_scalar_bcast,
-            "an exact tail makes the injector read every argument itself");
-    assert(cfg.post_ops && cfg.dst_md);
-
-    const std::vector<data_type_t> dts
-            = binary_injector::get_preloadable_rhs_arg_dts(*cfg.post_ops,
-                    memory_desc_wrapper(*cfg.dst_md), cfg.bcast_set);
-    const bool any_preloadable = std::any_of(dts.begin(), dts.end(),
+    const std::vector<data_type_t> dts = preloaded_rhs_dts(cfg, max_regs);
+    const bool any_loaded = std::any_of(dts.begin(), dts.end(),
             [](data_type_t dt) { return dt != data_type::undef; });
-    if (max_regs <= 0 || !any_preloadable) return {};
+    if (!any_loaded) return {};
 
     // The argument array holds a pointer to each argument.
     const vreg_t args = ir.new_gpr();
     ir.load_param(args, cfg.rhs_arg_offset);
 
     std::vector<vreg_t> rhs(dts.size(), vreg_t::none);
-    int n_loaded = 0;
-    for (size_t i = 0; i < dts.size() && n_loaded < max_regs; i++) {
+    for (size_t i = 0; i < dts.size(); i++) {
         if (dts[i] == data_type::undef) continue;
 
         const vreg_t ptr = ir.new_gpr();
         ir.load(ptr, args, (dim_t)(i * sizeof(const void *)));
         rhs[i] = ir.new_vec(data_type::f32);
         ir.vload_bcast(rhs[i], ptr, 0, dts[i]);
-        n_loaded++;
     }
     return rhs;
 }

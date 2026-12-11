@@ -86,8 +86,9 @@ struct tmul_compute_path_t : public compute_path_t {
     }
 
     // Stores each tile to the start of `ptr_buf` and passes it to
-    // `output_path` `store_bd_step` rows at a time, before the next tile is
-    // stored. One place for every tile is faster than a place per tile.
+    // `output_path` `rows_per_output_path_call` rows at a time, before the
+    // next tile is stored. One place for every tile is faster than a place per
+    // tile.
     void pass_accumulators_to_output_path(ir::ir_t &ir, const conf_t &cfg,
             const out_block_t &blk, const std::vector<ir::vreg_t> &acc,
             const std::function<void(const out_block_t &rows_blk,
@@ -95,6 +96,7 @@ struct tmul_compute_path_t : public compute_path_t {
             const override {
 
         const data_type_t dt_acc = cfg.compute_path.dt_acc;
+        const int rows_per_call = cfg.compute_path.rows_per_output_path_call;
         const int n_m = m_tiles(cfg, blk);
         const int n_n = blk.ld_block2;
 
@@ -110,8 +112,8 @@ struct tmul_compute_path_t : public compute_path_t {
                         : ir::vreg_t::none;
                 const int rows = c_tile_shape(cfg, blk, m, n).rows;
 
-                for (int bd = 0; bd < rows; bd += store_bd_step) {
-                    const int bd_block = std::min(store_bd_step, rows - bd);
+                for (int bd = 0; bd < rows; bd += rows_per_call) {
+                    const int bd_block = std::min(rows_per_call, rows - bd);
                     std::vector<ir::vreg_t> row_regs(bd_block);
 
                     for (int r = 0; r < bd_block; r++) {
@@ -247,9 +249,6 @@ private:
     // Number of `tmma` after the last `tmma` into an accumulator before its
     // store, when another block follows (`acc_stores_t::next_block`).
     static constexpr int store_delay = 2;
-
-    // Rows of a tile per output path call (the uker's `store_bd_step()`).
-    static constexpr int store_bd_step = 3;
 
     // Row strides of the A, B, and C tiles in memory, in bytes. They are set
     // once for the whole kernel.
@@ -433,8 +432,6 @@ private:
                 * (dim_t)types::data_type_size(cfg.compute_path.dt_acc);
     }
 };
-
-constexpr int tmul_compute_path_t::store_bd_step;
 
 } // namespace
 

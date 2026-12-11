@@ -606,6 +606,15 @@ void emit_loop_reg(ir_t &ir, vreg_t count_reg, body_t body) {
 // from an IR it has built, without building that IR.
 dim_t n_ops_unrolled(const ir_t &ir, int n_levels);
 
+// Returns the number of `inject_postops` operations `ir` would have with every
+// loop of its `n_levels` innermost nesting levels unrolled, as
+// `n_ops_unrolled()` counts operations.
+//
+// A builder uses it to predict the size of the `inject_postops` operations
+// apart from the other operations, since one of them emits far more code than
+// an average operation.
+dim_t n_inject_postops_unrolled(const ir_t &ir, int n_levels);
+
 } // namespace ir
 } // namespace x64
 } // namespace cpu

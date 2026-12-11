@@ -622,12 +622,24 @@ ir::vreg_t load_per_n(ir::ir_t &ir, const out_block_t &blk, int ld,
     return v;
 }
 
+// Returns the inputs of the post-ops injector of the kernel.
+ir::postops_config_t postops_config(const conf_t &cfg) {
+    ir::postops_config_t postops;
+    postops.post_ops = &cfg.output.post_ops;
+    postops.dst_md = &cfg.output.dst_md;
+    postops.rhs_arg_offset = GET_OFF(post_ops_binary_rhs_arg_vec);
+    postops.dst_orig_off = GET_OFF(data_C_ptr_);
+    return postops;
+}
+
 // Loads what `stage` reads for the rows of `blk`, one f32 register for each N
-// register of `blk`. A common value is the same register for each. Returns no
-// register for `injector_postops`, which loads its own arguments.
+// register of `blk`. A common value is the same register for each. For
+// `injector_postops`, the list holds one entry for each right-hand-side
+// argument instead of each N register, as `ir::preload_inject_postops_rhs()`
+// returns it with `store_cfg.max_postops_rhs_regs`.
 std::vector<ir::vreg_t> load_stage_regs(ir::ir_t &ir, const conf_t &cfg,
-        const m_loop_input_regs_t &regs, const out_block_t &blk,
-        output_stage_t stage) {
+        const store_conf_t &store_cfg, const m_loop_input_regs_t &regs,
+        const out_block_t &blk, output_stage_t stage) {
 
     const output_conf_t &output = cfg.output;
     const ir::vreg_t src_scale_ptr = regs.invariant.src_scale_ptr;
@@ -671,7 +683,10 @@ std::vector<ir::vreg_t> load_stage_regs(ir::ir_t &ir, const conf_t &cfg,
                         regs.advancing.bias_ptr, off, output.dt_bias));
             }
             break;
-        case output_stage_t::injector_postops: break;
+        case output_stage_t::injector_postops:
+            stage_regs = ir::preload_inject_postops_rhs(
+                    ir, postops_config(cfg), store_cfg.max_postops_rhs_regs);
+            break;
         case output_stage_t::dst_scale: {
             // The caller passes the destination scale as f32.
             const ir::vreg_t v = load_common(
@@ -684,8 +699,7 @@ std::vector<ir::vreg_t> load_stage_regs(ir::ir_t &ir, const conf_t &cfg,
 }
 
 // One stage of a post-ops call, applied to the rows of `blk` in `acc`.
-// `stage_regs` holds what the stage reads for each N register of `blk`
-// (`load_stage_regs()`).
+// `stage_regs` holds what the stage reads (`load_stage_regs()`).
 void emit_post_ops_stage(ir::ir_t &ir, const conf_t &cfg,
         const store_conf_t &store_cfg, const m_loop_input_regs_t &regs,
         const out_block_t &blk, const std::vector<ir::vreg_t> &acc,
@@ -738,7 +752,8 @@ void emit_post_ops_stage(ir::ir_t &ir, const conf_t &cfg,
             const int n_elems = blk.ld_tail_mask != ir::vreg_t::none
                     ? cfg.blocking.ldb_tail
                     : cfg.blocking.ld_block;
-            ir.inject_postops(acc, blk_ptr, out_byte_off, n_elems);
+            ir.inject_postops(acc, blk_ptr, out_byte_off, n_elems, stage_regs,
+                    store_cfg.use_workspace);
             break;
         }
     }
@@ -783,7 +798,7 @@ void emit_output_path(ir::ir_t &ir, const conf_t &cfg,
     for (size_t i = 0; i < store_cfg.stages.size(); i++) {
         const output_stage_t stage = store_cfg.stages[i];
         const std::vector<ir::vreg_t> stage_regs = blk_stage_regs.empty()
-                ? load_stage_regs(ir, cfg, regs, blk, stage)
+                ? load_stage_regs(ir, cfg, store_cfg, regs, blk, stage)
                 : blk_stage_regs[i];
         emit_post_ops_stage(
                 ir, cfg, store_cfg, regs, blk, acc, stage, stage_regs);
@@ -814,11 +829,12 @@ bool uses_output_path(const compute_path_t &cp, const store_conf_t &store_cfg) {
             || store_cfg.convert_acc;
 }
 
-// Returns what each output stage reads for the rows `rows_blk` of `blk`, out of
-// `blk_stage_regs`, which holds what it reads for all of `blk`. Empty when
-// `blk_stage_regs` is.
+// Returns what each output stage of `store_cfg` reads for the rows `rows_blk`
+// of `blk`, out of `blk_stage_regs`, which holds what it reads for all of
+// `blk`. Empty when `blk_stage_regs` is.
 std::vector<std::vector<ir::vreg_t>> rows_stage_regs(const conf_t &cfg,
-        const out_block_t &blk, const out_block_t &rows_blk,
+        const store_conf_t &store_cfg, const out_block_t &blk,
+        const out_block_t &rows_blk,
         const std::vector<std::vector<ir::vreg_t>> &blk_stage_regs) {
 
     // The rows start at N register `ld_first` of the block.
@@ -827,8 +843,12 @@ std::vector<std::vector<ir::vreg_t>> rows_stage_regs(const conf_t &cfg,
     std::vector<std::vector<ir::vreg_t>> stage_regs(blk_stage_regs.size());
 
     for (size_t i = 0; i < blk_stage_regs.size(); i++) {
-        // `injector_postops` reads no register.
-        if (blk_stage_regs[i].empty()) continue;
+        // The list of `injector_postops` holds one entry for each argument,
+        // not for each N register, so the rows get all of it.
+        if (store_cfg.stages[i] == output_stage_t::injector_postops) {
+            stage_regs[i] = blk_stage_regs[i];
+            continue;
+        }
 
         const auto first = blk_stage_regs[i].begin() + ld_first;
         stage_regs[i].assign(first, first + rows_blk.ld_block2);
@@ -902,7 +922,7 @@ prev_block_t emit_block(ir::ir_t &ir, const conf_t &cfg,
         if (cp.passes_block_in_parts()) {
             for (const output_stage_t stage : store_cfg.stages) {
                 blk_stage_regs.push_back(
-                        load_stage_regs(ir, cfg, regs, blk, stage));
+                        load_stage_regs(ir, cfg, store_cfg, regs, blk, stage));
             }
         }
 
@@ -910,7 +930,8 @@ prev_block_t emit_block(ir::ir_t &ir, const conf_t &cfg,
                 [&](const out_block_t &rows_blk,
                         const std::vector<ir::vreg_t> &row_regs) {
             emit_output_path(ir, cfg, store_cfg, regs, rows_blk, row_regs,
-                    rows_stage_regs(cfg, blk, rows_blk, blk_stage_regs));
+                    rows_stage_regs(
+                            cfg, store_cfg, blk, rows_blk, blk_stage_regs));
         });
     } else if (acc_stores == acc_stores_t::none) {
         cp.store_accumulators(ir, cfg, blk, acc, regs.advancing.store_ptr);
@@ -1155,12 +1176,14 @@ void set_level_forms(
 // the nest alone with no loop unrolled.
 //
 // From `looped_ir`, `ir::n_ops_unrolled()` predicts the op count with the `n`
-// innermost levels that have a loop unrolled, and `n` grows while that count
-// times `code_bytes_per_op()` fits in half of L1i. The prediction still counts
-// the pointer steps of the levels it unrolls, so the nest built with `n` levels
-// unrolled is never larger than predicted.
-int n_levels_to_unroll(
-        const conf_t &cfg, nest_conf_t nest_cfg, ir::ir_t &looped_ir) {
+// innermost levels that have a loop unrolled, and
+// `ir::n_inject_postops_unrolled()` how many of them are `inject_postops`
+// operations. `n` grows while those at `inject_postops_bytes` each and the
+// other ops at `code_bytes_per_op()` fit in half of L1i. The prediction still
+// counts the pointer steps of the levels it unrolls, so the nest built with
+// `n` levels unrolled is never larger than predicted.
+int n_levels_to_unroll(const conf_t &cfg, nest_conf_t nest_cfg,
+        size_t inject_postops_bytes, ir::ir_t &looped_ir) {
 
     set_level_forms(nest_cfg, cfg.blocking, 0);
     const std::unique_ptr<compute_path_t> cp
@@ -1177,10 +1200,37 @@ int n_levels_to_unroll(
     int n = 0;
     while (n < n_loop_levels) {
         const dim_t n_ops = ir::n_ops_unrolled(looped_ir, n + 1);
-        if ((double)n_ops * bytes_per_op > budget) break;
+        const dim_t n_inject_postops
+                = ir::n_inject_postops_unrolled(looped_ir, n + 1);
+        const double bytes = (double)(n_ops - n_inject_postops) * bytes_per_op
+                + (double)n_inject_postops * (double)inject_postops_bytes;
+        if (bytes > budget) break;
         n++;
     }
     return n;
+}
+
+// Returns the size in bytes of the code of the largest `inject_postops`
+// operation of the nest of `nest_cfg` for `isa`, the one on
+// `rows_per_output_path_call` rows of a tile. 0 when the nest has no
+// `injector_postops` stage.
+size_t max_inject_postops_bytes(
+        cpu_isa_t isa, const conf_t &cfg, const nest_conf_t &nest_cfg) {
+    const store_conf_t &store_cfg = nest_cfg.store;
+    if (!store_cfg.has_stage(output_stage_t::injector_postops)) return 0;
+
+    // The rows of a tile, one register each, as `emit_post_ops_stage()` gives
+    // them to the injector.
+    const int n_rows = cfg.compute_path.rows_per_output_path_call;
+    std::vector<dim_t> out_byte_off(n_rows);
+    for (int bd = 0; bd < n_rows; bd++) {
+        out_byte_off[bd] = cfg.store_off(store_cfg, bd, 0);
+    }
+    const int n_workspace_vecs = store_cfg.use_workspace
+            ? ir::n_inject_postops_workspace_vecs(isa, cfg.output.post_ops)
+            : 0;
+    return ir::inject_postops_bytes(isa, postops_config(cfg), out_byte_off,
+            store_cfg.max_postops_rhs_regs, n_workspace_vecs);
 }
 
 // Builds the IR of `cfg` with as many innermost levels of each nest unrolled
@@ -1189,11 +1239,14 @@ int n_levels_to_unroll(
 // A call runs one nest, so `n_levels_to_unroll()` sizes each nest on its own,
 // and each nest can use the whole budget. The kernel is then built with the
 // level forms of each nest. A kernel with one nest that unrolls no level is
-// the IR that sized its nest, and is not built again.
-void build_unrolled_ir(conf_t cfg, ir::ir_t &ir) {
+// the IR that sized its nest, and is not built again. `inject_postops_bytes`
+// is the size of the largest `inject_postops` operation
+// (`max_inject_postops_bytes()`).
+void build_unrolled_ir(conf_t cfg, size_t inject_postops_bytes, ir::ir_t &ir) {
     ir::ir_t looped_ir_without_post_ops;
-    const int n_without_post_ops = n_levels_to_unroll(
-            cfg, cfg.nest_without_post_ops, looped_ir_without_post_ops);
+    const int n_without_post_ops
+            = n_levels_to_unroll(cfg, cfg.nest_without_post_ops,
+                    inject_postops_bytes, looped_ir_without_post_ops);
 
     if (!cfg.are_post_ops_applicable() && n_without_post_ops == 0) {
         ir = std::move(looped_ir_without_post_ops);
@@ -1204,8 +1257,9 @@ void build_unrolled_ir(conf_t cfg, ir::ir_t &ir) {
 
     if (cfg.are_post_ops_applicable()) {
         ir::ir_t looped_ir_with_post_ops;
-        const int n_with_post_ops = n_levels_to_unroll(
-                cfg, cfg.nest_with_post_ops, looped_ir_with_post_ops);
+        const int n_with_post_ops
+                = n_levels_to_unroll(cfg, cfg.nest_with_post_ops,
+                        inject_postops_bytes, looped_ir_with_post_ops);
         set_level_forms(cfg.nest_with_post_ops, cfg.blocking, n_with_post_ops);
     }
 
@@ -1387,6 +1441,9 @@ status_t init_tmul_conf(compute_path_conf_t &compute_path,
         compute_path.b_tile[is_n_tail] = shapes[brg.get_B_tensor(0, is_n_tail)];
     }
 
+    // The uker's `store_bd_step()`.
+    compute_path.rows_per_output_path_call = 3;
+
     if (brg.load_nt_A) compute_path.a_load_hint |= ir::mem_hint_t::non_temporal;
     if (brg.load_nt_B) compute_path.b_load_hint |= ir::mem_hint_t::non_temporal;
 
@@ -1555,6 +1612,25 @@ status_t init_nest_confs(
         stages.push_back(output_stage_t::injector_postops);
     if (brg.with_dst_scales) stages.push_back(output_stage_t::dst_scale);
 
+    // The TMUL compute path passes a block in parts, so `emit_block()` loads
+    // the right-hand-side arguments of the post-ops once, before the first
+    // part, into the vector registers that the rows of an output path call
+    // and the workspace of the injector leave. With the workspace, the
+    // injector borrows no vector registers, so it stores and reloads none on
+    // each part. On the vector compute path the stage runs once per block,
+    // and the accumulators take the registers the arguments would need
+    // (`calculate_max_bcast_block()`). The injector reads the arguments
+    // itself there. It borrows vector registers and saves them once per
+    // block.
+    conf.nest_with_post_ops.store.use_workspace = is_tmul;
+    const int n_workspace_vecs = ir::n_inject_postops_workspace_vecs(
+            brg.isa_impl, conf.output.post_ops);
+    conf.nest_with_post_ops.store.max_postops_rhs_regs = is_tmul
+            ? isa_num_vregs(brg.isa_impl)
+                    - conf.compute_path.rows_per_output_path_call
+                    - n_workspace_vecs
+            : 0;
+
     // `jit_brgemm_kernel_t` ignores `prfC`, and the uker emits nothing for its
     // distances other than `dist0`. In a kernel with a post-ops call, the uker
     // prefetches nothing on a call without post-ops.
@@ -1576,17 +1652,19 @@ status_t init_nest_confs(
             IMPLICATION(is_tmul, !conf.nest_with_post_ops.store.convert_acc),
             VERBOSE_UNSUPPORTED_FEATURE, "D conversion on tiles");
 
+    // TODO: accept the post-ops on the TMUL compute path with
+    // `use_interleave_stores` once their row work is spread over the tile
+    // multiplications of the next block, as the uker does. Without that the
+    // uker is faster.
+    VCONDCHECK_BRGEMM_IR(IMPLICATION(is_tmul && brgattr.use_interleave_stores,
+                                 !conf.nest_with_post_ops.store.has_stage(
+                                         output_stage_t::injector_postops)),
+            VERBOSE_UNSUPPORTED_FEATURE, "post-ops with interleaved stores");
+
     // Only the TMUL compute path takes a bf16 bias so far.
     VCONDCHECK_BRGEMM_IR(IMPLICATION(!is_tmul && brg.with_bias,
                                  brg.dt_bias == data_type::f32),
             VERBOSE_UNSUPPORTED_BIAS_CFG);
-
-    // TODO: accept the post-ops on the TMUL compute path after testing them on
-    // the rows of its tiles.
-    VCONDCHECK_BRGEMM_IR(IMPLICATION(is_tmul,
-                                 !conf.nest_with_post_ops.store.has_stage(
-                                         output_stage_t::injector_postops)),
-            VERBOSE_UNSUPPORTED_FEATURE, "post-ops on tiles");
     return status::success;
 }
 
@@ -1683,14 +1761,20 @@ struct jit_brgemm_ir_kernel_t : public brgemm_kernel_t {
         : brgemm_kernel_t(jit_name(), isa), conf_(conf), tiles_(tiles) {}
 
     void generate() override {
-        ir::ir_t ir;
+        ir::ir_t ir(ir::n_inject_postops_workspace_vecs(
+                max_cpu_isa(), conf_.output.post_ops));
 
         // TMUL kernels pick the `level_form_t` of their levels to fit in L1i.
         // The others keep the ones that `init_conf()` sets.
         // TODO: give vector kernels a code size budget too, after measuring
         // them. Their compute path then needs `code_bytes_per_op()`.
         if (conf_.compute_path.kind == compute_path_kind_t::tmul) {
-            build_unrolled_ir(conf_, ir);
+            // An `inject_postops` operation emits far more code than an
+            // average op, so the largest one is measured before the levels are
+            // sized.
+            const size_t inject_postops_bytes = max_inject_postops_bytes(
+                    max_cpu_isa(), conf_, conf_.nest_with_post_ops);
+            build_unrolled_ir(conf_, inject_postops_bytes, ir);
         } else {
             const std::unique_ptr<compute_path_t> cp
                     = make_compute_path(ir, conf_);
@@ -1700,11 +1784,7 @@ struct jit_brgemm_ir_kernel_t : public brgemm_kernel_t {
         ir::codegen_config_t codegen_cfg;
         if (conf_.nest_with_post_ops.store.has_stage(
                     output_stage_t::injector_postops)) {
-            ir::postops_config_t &postops = codegen_cfg.postops;
-            postops.post_ops = &conf_.output.post_ops;
-            postops.dst_md = &conf_.output.dst_md;
-            postops.rhs_arg_offset = GET_OFF(post_ops_binary_rhs_arg_vec);
-            postops.dst_orig_off = GET_OFF(data_C_ptr_);
+            codegen_cfg.postops = postops_config(conf_);
         }
         codegen_cfg.tiles = tiles_;
 

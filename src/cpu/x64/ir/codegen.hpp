@@ -58,6 +58,20 @@ struct codegen_config_t {
 void generate_kernel(
         jit_generator_t &gen, const ir_t &ir, const codegen_config_t &cfg = {});
 
+// Returns the size in bytes of the code of one `inject_postops` operation of a
+// kernel that `generate_kernel()` generates for `isa` with the post-ops of
+// `cfg`. The operation applies them to one full accumulator for each offset in
+// `out_byte_off` from its base, with the right-hand-side arguments that
+// `preload_inject_postops_rhs()` loads with `max_rhs_regs` in registers, and
+// with `n_workspace_vecs` workspace vecs, 0 for an operation without
+// `use_workspace` (see `ir_t::inject_postops()`).
+//
+// A builder uses it to predict the size of a kernel before it builds the IR.
+// The size depends on the registers only through their encoding.
+size_t inject_postops_bytes(cpu_isa_t isa, const postops_config_t &cfg,
+        const std::vector<dim_t> &out_byte_off, int max_rhs_regs,
+        int n_workspace_vecs);
+
 } // namespace ir
 } // namespace x64
 } // namespace cpu

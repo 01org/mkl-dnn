@@ -1945,7 +1945,16 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     setupAddr(state.B_addrs,  state.effB,  state.B_layout,  state.inputs.ldb, strategy, state, B_params,  state.ldbMultiples);
 
     // 2D quantization address setup.
-    auto i0q = state.i0, j0q = state.j0;
+    bool lateOffsetA = bg2D;
+    bool lateOffsetB = ag2D;
+
+    // i0q/j0q (early, possibly SLM-adjusted) and i0qLate/j0qLate (late,
+    // never SLM-adjusted) are owned registers, allocated only when the
+    // offset is actually modified and invalid otherwise. Consumers read
+    // through the *Use views below, which fall back to state.i0/j0
+    // read-only. state.i0/j0 are never written or released here.
+    Subregister i0q, j0q, i0qLate, j0qLate;
+
     Subregister A_h0q, B_h0q;
 
     if (state.h0.isValid()) {
@@ -1959,14 +1968,13 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
         }
     }
 
-    bool lateOffsetA = bg2D;
-    bool lateOffsetB = ag2D;
-
-    auto i0qLate = i0q, j0qLate = j0q;
     auto A_h0qLate = A_h0q, B_h0qLate = B_h0q;
-    auto cMX_i0q = i0q, cMX_j0q = j0q;
 
-    if (slmA && (((ao2D || aoTo2D) && !lateOffsetA) || (as2D && !state.lateScale2DA))) {
+    // 0D/1D offsets promoted to 2D only index by i0/j0 when they are vectors.
+    bool aoTo2DVec = aoTo2D && problem.aoPtrDims == 1;
+    bool boTo2DVec = boTo2D && problem.boPtrDims == 1;
+
+    if (slmA && (((ao2D || aoTo2DVec) && !lateOffsetA) || (as2D && !state.lateScale2DA))) {
         if (state.ma_slm < unrollM) {
             if (state.ma_slm * strategy.wg[LoopN] != unrollM) stub();
             i0q = state.ra.alloc_sub<uint32_t>();
@@ -1982,7 +1990,7 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
             addScaled(1, A_h0q, A_h0q, state.lidN, state.ka_slm, problem.aqGroupK, state, true);
         }
     }
-    if (slmB && (((bo2D || boTo2D) && !lateOffsetB) || (bs2D && !state.lateScale2DB))) {
+    if (slmB && (((bo2D || boTo2DVec) && !lateOffsetB) || (bs2D && !state.lateScale2DB))) {
         if (state.nb_slm < unrollN) {
             if (state.nb_slm * strategy.wg[LoopM] != unrollN) stub();
             j0q = state.ra.alloc_sub<uint32_t>();
@@ -1999,25 +2007,47 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
         }
     }
 
-    if (problem.aqGroupM > 1 && (ao2D || as2D)) {
-        auto inI0Q = i0q, inI0S = i0qLate;
-        if (i0q == state.i0) i0q = state.ra.alloc_sub<uint32_t>();
-        divDown(i0q, inI0Q, problem.aqGroupM, strategy, state);
-        if (inI0S == inI0Q)
-            i0qLate = i0q;
-        else
-            divDown(i0qLate, i0qLate, problem.aqGroupM, strategy, state);
+    // The late offset only differs from the early one when the early one
+    // was SLM-adjusted; otherwise the late view reads the early register.
+    bool i0qSLM = i0q.isValid(), j0qSLM = j0q.isValid();
+
+    // Whether any 2D quantization pointer is set up from the late offset.
+    bool needLateA = (ao2D && lateOffsetA) || (as2D && state.lateScale2DA) || ag2D;
+    bool needLateB = (bo2D && lateOffsetB) || (bs2D && state.lateScale2DB) || bg2D;
+
+    if (problem.aqGroupM > 1 && (ao2D || as2D || ag2D)) {
+        bool divEarly = ao2D || as2D;
+        if (divEarly) {
+            auto src = i0qSLM ? i0q : state.i0;
+            if (!i0qSLM) i0q = state.ra.alloc_sub<uint32_t>();
+            divDown(i0q, src, problem.aqGroupM, strategy, state);
+        }
+        // A separate late offset is only needed if the early one differs
+        // from it (SLM-adjusted) or was not divided at all.
+        if (needLateA && (i0qSLM || !divEarly)) {
+            i0qLate = state.ra.alloc_sub<uint32_t>();
+            divDown(i0qLate, state.i0, problem.aqGroupM, strategy, state);
+        }
     }
 
-    if (problem.bqGroupN > 1 && (bo2D || bs2D)) {
-        auto inJ0Q = j0q, inJ0S = j0qLate;
-        if (j0q == state.j0) j0q = state.ra.alloc_sub<uint32_t>();
-        divDown(j0q, inJ0Q, problem.bqGroupN, strategy, state);
-        if (inJ0S == inJ0Q)
-            j0qLate = j0q;
-        else
-            divDown(j0qLate, j0qLate, problem.bqGroupN, strategy, state);
+    if (problem.bqGroupN > 1 && (bo2D || bs2D || bg2D)) {
+        bool divEarly = bo2D || bs2D;
+        if (divEarly) {
+            auto src = j0qSLM ? j0q : state.j0;
+            if (!j0qSLM) j0q = state.ra.alloc_sub<uint32_t>();
+            divDown(j0q, src, problem.bqGroupN, strategy, state);
+        }
+        if (needLateB && (j0qSLM || !divEarly)) {
+            j0qLate = state.ra.alloc_sub<uint32_t>();
+            divDown(j0qLate, state.j0, problem.bqGroupN, strategy, state);
+        }
     }
+
+    // Read-only views; never written or released.
+    auto i0qUse     = i0q.isValid()     ? i0q     : state.i0;
+    auto j0qUse     = j0q.isValid()     ? j0q     : state.j0;
+    auto i0qLateUse = i0qLate.isValid() ? i0qLate : (i0qSLM ? state.i0 : i0qUse);
+    auto j0qLateUse = j0qLate.isValid() ? j0qLate : (j0qSLM ? state.j0 : j0qUse);
 
     auto setupQAddr = [&](Type T, vector<RegisterRange> &addrs, const RegisterLayout &layout,
                           Subregister ptr, Subregister r0, Subregister c0, Subregister ld,
@@ -2034,7 +2064,7 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     };
 
     if (ao2D) {
-        auto &i0o   = lateOffsetA ? i0qLate   : i0q;
+        auto &i0o   = lateOffsetA ? i0qLateUse : i0qUse;
         auto &A_h0o = lateOffsetA ? A_h0qLate : A_h0q;
         setupQAddr(Tao, state.A_offsetAddrs, state.A_offsetLayout, state.inputs.aoPtr,
                    i0o, A_h0o, state.inputs.ldao, state.offsetAo);
@@ -2043,7 +2073,7 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
                        i0o, A_h0o, state.inputs.ldao, state.offsetAo);
     }
     if (as2D) {
-        auto &i0s   = state.lateScale2DA ? i0qLate : i0q;
+        auto &i0s   = state.lateScale2DA ? i0qLateUse : i0qUse;
         auto &A_h0s = state.lateScale2DA ? A_h0qLate : A_h0q;
         setupQAddr(Ta_scale, state.A_scaleAddrs, state.A_scaleLayout, state.inputs.aScalePtr,
                    i0s, A_h0s, state.inputs.ldaScale, state.offsetAs);
@@ -2053,13 +2083,13 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     }
     if (ag2D) {
         setupQAddr(Tag, state.Ag_addrs, state.Ag_layout, state.inputs.agPtr,
-                   i0qLate, A_h0qLate, state.inputs.ldag, state.inputs.offsetAg);
+                   i0qLateUse, A_h0qLate, state.inputs.ldag, state.inputs.offsetAg);
         if (strategy.pfaux && strategy.prefetchA)
             setupQAddr(Tag, state.Agp_addrs, state.Agp_layout, state.inputs.agPtr,
-                       i0qLate, A_h0qLate, state.inputs.ldag, state.inputs.offsetAg);
+                       i0qLateUse, A_h0qLate, state.inputs.ldag, state.inputs.offsetAg);
     }
     if (bo2D) {
-        auto &j0o   = lateOffsetB ? j0qLate   : j0q;
+        auto &j0o   = lateOffsetB ? j0qLateUse : j0qUse;
         auto &B_h0o = lateOffsetB ? B_h0qLate : B_h0q;
         setupQAddr(Tbo, state.B_offsetAddrs, state.B_offsetLayout, state.inputs.boPtr,
                    B_h0o, j0o, state.inputs.ldbo, state.offsetBo);
@@ -2068,7 +2098,7 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
                        B_h0o, j0o, state.inputs.ldbo, state.offsetBo);
     }
     if (bs2D) {
-        auto &j0s   = state.lateScale2DB ? j0qLate   : j0q;
+        auto &j0s   = state.lateScale2DB ? j0qLateUse : j0qUse;
         auto &B_h0s = state.lateScale2DB ? B_h0qLate : B_h0q;
         setupQAddr(Tb_scale, state.B_scaleAddrs, state.B_scaleLayout, state.inputs.bScalePtr,
                    B_h0s, j0s, state.inputs.ldbScale, state.offsetBs);
@@ -2078,25 +2108,27 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     }
     if (bg2D) {
         setupQAddr(Tbg, state.Bg_addrs, state.Bg_layout, state.inputs.bgPtr,
-                   B_h0qLate, j0qLate, state.inputs.ldbg, state.inputs.offsetBg);
+                   B_h0qLate, j0qLateUse, state.inputs.ldbg, state.inputs.offsetBg);
         if (strategy.pfaux && strategy.prefetchB)
             setupQAddr(Tbg, state.Bgp_addrs, state.Bgp_layout, state.inputs.bgPtr,
-                       B_h0qLate, j0qLate, state.inputs.ldbg, state.inputs.offsetBg);
+                       B_h0qLate, j0qLateUse, state.inputs.ldbg, state.inputs.offsetBg);
     }
 
     if (problem.hasCMXScale()) {
-        auto i0qs = state.ra.alloc_sub(cMX_j0q.getType(), getHint(HintType::LongTerm, strategy));
-        divDown(i0qs, cMX_i0q, problem.cqGroupM, strategy, state);
+        // Read-only use of the unadjusted offsets; i0qs is owned here.
+        auto i0qs = state.ra.alloc_sub(state.j0.getType(), getHint(HintType::LongTerm, strategy));
+        divDown(i0qs, state.i0, problem.cqGroupM, strategy, state);
         setupQAddr(Type::u8, state.C_scaleAddrs, state.C_scaleLayout, state.inputs.cScalePtr,
-               i0qs, cMX_j0q, state.inputs.ldcScale, state.offsetCs);
+               i0qs, state.j0, state.inputs.ldcScale, state.offsetCs);
+        state.ra.safeRelease(i0qs);
     }
 
-    if (i0qLate != state.i0) state.ra.safeRelease(i0qLate);
-    if (j0qLate != state.j0) state.ra.safeRelease(j0qLate);
+    state.ra.safeRelease(i0qLate);
+    state.ra.safeRelease(j0qLate);
+    if (A_h0qLate != A_h0q) state.ra.safeRelease(A_h0qLate);
+    if (B_h0qLate != B_h0q) state.ra.safeRelease(B_h0qLate);
     state.ra.safeRelease(A_h0q);
     state.ra.safeRelease(B_h0q);
-    state.ra.safeRelease(A_h0qLate);
-    state.ra.safeRelease(B_h0qLate);
 
     // Load and convert 0D/1D offsets for 2D dequantization.
     if (aoTo2D) {
@@ -2109,9 +2141,9 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
             auto aoBase = state.ra.alloc_sub<uint64_t>();
             if (problem.batch == BatchMode::Strided) {
                 eadd(1, aoBase, state.inputs.aoPtr, state.offsetAo, strategy, state);
-                eaddScaled(1, aoBase, aoBase, slmAO ? i0q : state.i0, problem.Tao, strategy, state);
+                eaddScaled(1, aoBase, aoBase, slmAO ? i0qUse : state.i0, problem.Tao, strategy, state);
             } else {
-                eaddScaled(1, aoBase, state.inputs.aoPtr, slmAO ? i0q : state.i0, problem.Tao, strategy, state);
+                eaddScaled(1, aoBase, state.inputs.aoPtr, slmAO ? i0qUse : state.i0, problem.Tao, strategy, state);
             }
             auto rem = slmAO ? state.remaindersCoop[LoopM] : state.remainders[LoopM];
             auto r = slmAO ? state.ma_slm : strategy.unroll[LoopM];
@@ -2148,9 +2180,9 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
             auto c = slmBO ? state.nb_slm : strategy.unroll[LoopN];
             if (problem.batch == BatchMode::Strided) {
                 eadd(1, boBase, state.inputs.boPtr, state.offsetBo, strategy, state);
-                eaddScaled(1, boBase, boBase, slmBO ? j0q : state.j0, Tbo, strategy, state);
+                eaddScaled(1, boBase, boBase, slmBO ? j0qUse : state.j0, Tbo, strategy, state);
             } else {
-                eaddScaled(1, boBase, state.inputs.boPtr, slmBO ? j0q : state.j0, Tbo, strategy, state);
+                eaddScaled(1, boBase, state.inputs.boPtr, slmBO ? j0qUse : state.j0, Tbo, strategy, state);
             }
             boLoad = loadVector(problem.Tbo, problem.Tbo, boBase, c, rem, strategy, state);
             B_offsetLayout = RegisterLayout(hw, problem.Tbo, 1, c, false);
@@ -2173,8 +2205,8 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
         if (!strategy.persistentLoop())
             state.ra.safeRelease(state.inputs.boPtr);
     }
-    if (i0q != state.i0) state.ra.safeRelease(i0q);
-    if (j0q != state.j0) state.ra.safeRelease(j0q);
+    state.ra.safeRelease(i0q);
+    state.ra.safeRelease(j0q);
 
     // Free unneeded registers after address setup.
     if (!state.isNested) {

@@ -239,6 +239,7 @@ status_t post_ops_t::validate_binary(alg_kind_t alg,
     bool is_ternary_op = (alg == binary_select);
 
     VCHECK_ATTR(alg_ok, VERBOSE_BAD_ALGORITHM);
+    VCHECK_ATTR(user_src1_desc != nullptr, VERBOSE_NULL_ARG);
     CHECK(memory_desc_sanity_check(*user_src1_desc));
 
     // A sub-byte src1 with `any` format gets its strides resolved from
@@ -258,6 +259,7 @@ status_t post_ops_t::validate_binary(alg_kind_t alg,
 
     // Additional checks if the algorithm involves ternary inputs
     if (is_ternary_op) {
+        VCHECK_ATTR(user_src2_desc != nullptr, VERBOSE_NULL_ARG);
         CHECK(memory_desc_sanity_check(*user_src2_desc));
         VCHECK_ATTR(
                 IMPLICATION(user_src2_desc->format_kind == format_kind::any,

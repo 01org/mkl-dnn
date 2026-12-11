@@ -634,6 +634,20 @@ TEST_F(attr_test_t, TestPostOpsPreluExpectFailure) {
     ASSERT_EQ(mask, prelu_mask);
 }
 
+TEST_F(attr_test_t, TestPostOpsAppendBinaryNullDesc) {
+    dnnl::post_ops ops;
+    dnnl_status_t status = dnnl_post_ops_append_binary_v2(
+            ops.get(), dnnl_binary_add, nullptr, nullptr);
+    ASSERT_EQ(status, dnnl_invalid_arguments);
+    ASSERT_EQ(dnnl_post_ops_len(ops.get()), 0);
+
+    memory::desc src1_md({1}, data_type::s8, {1});
+    status = dnnl_post_ops_append_binary_v2(
+            ops.get(), dnnl_binary_select, src1_md.get(), nullptr);
+    ASSERT_EQ(status, dnnl_invalid_arguments);
+    ASSERT_EQ(dnnl_post_ops_len(ops.get()), 0);
+}
+
 TEST_F(attr_test_t, TestPostOpsCheckLimit) {
     dnnl::post_ops ops_sum, ops_eltwise, ops_binary, ops_prelu;
 

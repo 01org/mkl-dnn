@@ -304,12 +304,12 @@ bool jit_uni_postops_injector_t<Vmm>::compute_vector_range_per_oc(
             first_row_off = nstl::min(first_row_off, acc.second);
 
         binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
+        rhs_arg_params.out_reg = out_reg;
         injector_utils::vmm_index_set_t acc_idxs;
         for (const auto &acc : group.acc_idx_to_out_off) {
             // Whole rows apart, so the channel position is the same.
             assert((acc.second - first_row_off) % row_size == 0);
             acc_idxs.insert(acc.first);
-            rhs_arg_params.vmm_idx_to_out_reg.emplace(acc.first, out_reg);
             rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                     acc.first, acc.second);
             if (group.with_tail)

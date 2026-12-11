@@ -159,6 +159,7 @@ void jit_uni_binary_kernel_t<Vmm>::apply_postops(int unroll, bool tail) {
     // a binary post-op, so they have to be filled for either one.
     if (conf_.with_binary || conf_.do_sum) {
         binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
+        rhs_arg_params.out_reg = reg_tmp1_;
         const Reg64 &reg_offt_dst
                 = conf_.is_i8 ? reg_offt_dst_ : reg_offt_src0_;
 
@@ -174,7 +175,6 @@ void jit_uni_binary_kernel_t<Vmm>::apply_postops(int unroll, bool tail) {
             const auto vmm_l_off = (vmm_idx - vmm_start_idx_) * simd_w_;
             const int dst_dt_size
                     = static_cast<int>(types::data_type_size(conf_.dst_type));
-            rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, reg_tmp1_);
             rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                     vmm_idx, vmm_l_off * dst_dt_size);
             if (tail) rhs_arg_params.vmm_tail_idx_.emplace(vmm_idx);

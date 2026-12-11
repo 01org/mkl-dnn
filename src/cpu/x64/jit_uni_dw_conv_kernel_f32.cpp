@@ -288,6 +288,7 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_postops(
         if (jcp.with_binary) {
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params,
                     rhs_arg_params_tail;
+            rhs_arg_params_tail.out_reg = reg_output;
             const auto dst_layout_nxc = is_dst_layout_nxc();
             const auto ch_blk = jcp.ch_block;
             const auto ocb_stride
@@ -311,8 +312,6 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_postops(
                         r * ur_ch_blocks * ur_w + ch * ur_w + ow);
                 vmm_idxs.emplace(vmm_idx);
 
-                rhs_arg_params_tail.vmm_idx_to_out_reg.emplace(
-                        vmm_idx, reg_output);
                 rhs_arg_params_tail.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_idx, o_off);
                 if (mask_flag_blocked_layout || is_tail_load)

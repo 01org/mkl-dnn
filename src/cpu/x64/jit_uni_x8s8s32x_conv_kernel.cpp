@@ -137,6 +137,7 @@ void jit_uni_x8s8s32x_fwd_kernel_vmm_t<isa, Vmm>::apply_postops(
         // Sum post-op requires binary parameters to be set.
         if (jcp.with_binary || jcp.with_sum) {
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
+            rhs_arg_params.out_reg = reg_out;
             const bool oc_blk_is_smaller_than_vmm = oc_block < isa_simd_width_;
             iterate(nb_oc_block, ur_w, last_oc_block_flag,
                     oc_blk_is_smaller_than_vmm,
@@ -147,7 +148,6 @@ void jit_uni_x8s8s32x_fwd_kernel_vmm_t<isa, Vmm>::apply_postops(
                 const auto vmm_idx = vmm_out_idx(j, k);
                 vmm_idxs.emplace(vmm_idx);
 
-                rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, reg_out);
                 rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_idx, aux_output_offset);
 

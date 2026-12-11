@@ -211,6 +211,7 @@ void jit_avx512_dw_conv_fwd_kernel_bf16_t::apply_postops(
         if (jcp.with_binary) {
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params,
                     rhs_arg_params_tail;
+            rhs_arg_params_tail.out_reg = reg_output;
             const auto mask_tail = jcp.oc_without_padding % jcp.ch_block;
             const auto dst_layout_nxc = is_dst_layout_nxc();
             const auto ch_blk = jcp.ch_block;
@@ -226,8 +227,6 @@ void jit_avx512_dw_conv_fwd_kernel_bf16_t::apply_postops(
                 const auto vmm_idx = get_acc_reg_idx(ch * ur_w + ow);
                 vmm_idxs.emplace(vmm_idx);
 
-                rhs_arg_params_tail.vmm_idx_to_out_reg.emplace(
-                        vmm_idx, reg_output);
                 rhs_arg_params_tail.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_idx, aux_output_l_off);
                 if (mask_flag)

@@ -159,6 +159,7 @@ void jit_avx2_1x1_conv_kernel_f32_t::apply_postops(
         if (jcp.with_binary) {
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params,
                     rhs_arg_params_tail;
+            rhs_arg_params_tail.out_reg = aux_reg_output_data;
 
             iterate(load_loop_blk, ur, load_dim_tail,
                     [&](const bool mask_flag, const int i, const int j) {
@@ -169,8 +170,6 @@ void jit_avx2_1x1_conv_kernel_f32_t::apply_postops(
                 const auto vmm_idx = vreg_accum_idx(load_loop_blk, i, j);
                 vmm_idxs.emplace(vmm_idx);
 
-                rhs_arg_params_tail.vmm_idx_to_out_reg.emplace(
-                        vmm_idx, aux_reg_output_data);
                 rhs_arg_params_tail.vmm_idx_to_out_elem_off_val.emplace(
                         vmm_idx, aux_output_offset);
                 if (mask_flag)

@@ -193,13 +193,13 @@ void dnnl::impl::cpu::x64::jit_brgemm_kernel_post_ops_t<
 
     // Sum post-op requires binary parameters to be set.
     if (with_binary_non_scalar_bcast_ || brg_.with_sum) {
+        rhs_arg_params.out_reg = aux_reg_out;
         for_(int m = 0; m < m_block; m++)
         for (int n = 0; n < n_block; n++) {
             const auto vmm_idx = vector(m, n, n_block).getIdx();
             const size_t aux_output_offset
                     = out_typesize_ * (m * brg_.LDD + n * brg_.ld_block);
 
-            rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, aux_reg_out);
             rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(
                     vmm_idx, aux_output_offset);
             if (tail) rhs_arg_params.vmm_tail_idx_.emplace(vmm_idx);

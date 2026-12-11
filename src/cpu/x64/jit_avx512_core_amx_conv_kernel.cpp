@@ -1399,7 +1399,7 @@ void jit_avx512_core_amx_fwd_kernel_t::apply_postops(
         // Sum post-op requires binary parameters to be set.
         if (jcp.with_binary || is_sum_via_postops()) {
             binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
-            rhs_arg_params.vmm_idx_to_out_reg.emplace(vmm_idx, reg_out_ptr);
+            rhs_arg_params.out_reg = reg_out_ptr;
             rhs_arg_params.vmm_idx_to_out_elem_off_val.emplace(vmm_idx, off);
             if (mask_flag) rhs_arg_params.vmm_tail_idx_.emplace(vmm_idx);
 

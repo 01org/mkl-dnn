@@ -92,14 +92,13 @@ void jit_uni_sum_injector_t<Vmm>::compute_vector_range(
 
     const Vmm prev(tmp_idx);
 
+    assert(rhs_arg_params.out_reg
+            && "native sum needs the destination base-address register");
+    const auto &out_reg = *rhs_arg_params.out_reg;
+
     for (const auto vmm_idx : vmm_idxs) {
         const int idx = (int)vmm_idx;
         const Vmm acc(idx);
-
-        const auto reg_it = rhs_arg_params.vmm_idx_to_out_reg.find(idx);
-        assert(reg_it != rhs_arg_params.vmm_idx_to_out_reg.end()
-                && "native sum needs the destination base-address register per "
-                   "accumulator");
 
         const auto off_it
                 = rhs_arg_params.vmm_idx_to_out_elem_off_val.find(idx);
@@ -111,7 +110,7 @@ void jit_uni_sum_injector_t<Vmm>::compute_vector_range(
         const bool with_tail = rhs_arg_params.vmm_tail_idx_.count(idx) > 0;
 
         binary_injector_->load_acc_as_f32(
-                prev, reg_it->second, off, sum_dt_, with_tail);
+                prev, out_reg, off, sum_dt_, with_tail);
 
         if (has_zp_)
             host_->uni_vsubps(prev, prev, host_->ptr[host_->rip + zp_lbl_]);

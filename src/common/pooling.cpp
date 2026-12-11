@@ -111,6 +111,7 @@ status_t pooling_desc_init(pooling_desc_t *pool_desc, prop_kind_t prop_kind,
         const dim_t pad_l = padding_l[i - 2];
         const dim_t pad_r = padding_r[i - 2];
         const dim_t str = strides[i - 2];
+        VCHECK_POOLING(ker > 0, VERBOSE_BAD_DIM, "kernel", i - 2);
         const dim_t ker_range = 1 + (ker - 1) * (dil + 1);
 
         VCHECK_POOLING(str > 0, VERBOSE_BAD_DIM, "strides", i - 2);

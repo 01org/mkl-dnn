@@ -574,7 +574,6 @@ status_t brgemm_blocking_tmm(brgemm_desc_t *brg) {
         const size_t eff_K = static_cast<size_t>(
                 static_cast<float>(brg->reduce_dim * brg->typesize_A)
                 * brg->brgattr.K_koef);
-        const auto low_K = (L1 - 4 * 1024) / (6 * 16);
 
         // TODO: if rdb_tail != 0 then we should limit
         // blocking because we need extra tiles for A and B to load rdb_tail
@@ -587,8 +586,13 @@ status_t brgemm_blocking_tmm(brgemm_desc_t *brg) {
         if (everyone_is(false, bdb_block_tail, ldb_tail_16)) {
             // try to use 1x(4|5) or (4|5)x1 decomposition for specific
             // range of K
-            const auto upper_K5 = (L1 - 5 * 1024) / (5 * 16);
-            const auto upper_K4 = (L1 - 4 * 1024) / (4 * 16);
+            constexpr auto reserve_4 = 4 * brgemm_desc_t::tilesize;
+            constexpr auto reserve_5 = 5 * brgemm_desc_t::tilesize;
+            const auto available_L1_4 = L1 > reserve_4 ? L1 - reserve_4 : 0;
+            const auto available_L1_5 = L1 > reserve_5 ? L1 - reserve_5 : 0;
+            const auto low_K = available_L1_4 / (6 * 16);
+            const auto upper_K5 = available_L1_5 / (5 * 16);
+            const auto upper_K4 = available_L1_4 / (4 * 16);
             const bool K5_fit_L1 = (low_K <= eff_K && eff_K < upper_K5);
             const bool K4_fit_L1 = (low_K <= eff_K && eff_K < upper_K4);
             const bool bd_big = (BD > 32);

@@ -232,11 +232,15 @@ private:
     bool may_load_accumulators_ = false;
 
     bool handle_binary_po_offset_ = false;
-    // First zmm of the per-channel binary post-op RHS values, -1 when they are
-    // read from memory. They are loaded per ld block with bias and scales.
-    int po_rhs_per_oc_start_ = -1;
+    // Zmms of the per-channel binary post-op RHS values, `n_po_rhs_per_oc_`
+    // for each ld block, empty when they are read from memory. They are loaded
+    // per ld block with bias and scales.
+    std::vector<int> po_rhs_per_oc_vmms_;
     int n_po_rhs_per_oc_ = 0;
     std::vector<binary_injector::preloaded_rhs_t> po_rhs_per_oc_;
+    // Zmms holding table entries of the eltwise post-ops, loaded once per
+    // kernel call.
+    injector::preloaded_table_t preloaded_po_table_;
     bool prepare_post_ops_registers_once_ = false;
 
     const char *bd_mask_buffer_ptr_ = nullptr;
@@ -561,6 +565,22 @@ private:
     Xbyak::Zmm zmm_po_rhs(int i) const {
         assert(0 <= i && i < n_zmm_po_rhs());
         return Xbyak::Zmm(20 + i);
+    }
+
+    // Zmms that hold no value of the uker while post-ops are applied:
+    // zmm_po_rhs(), the zmm_bias() of ld blocks from ld_block2 on, or of all
+    // ld blocks without bias, and the zmm_scales() of ld blocks from
+    // ld_block2 on. Empty on ACE.
+    injector_utils::vmm_index_set_t po_free_vmms() const {
+        injector_utils::vmm_index_set_t vmm_idxs;
+        if (brg.is_ace()) return vmm_idxs;
+        for (int i = 0; i < n_zmm_po_rhs(); i++)
+            vmm_idxs.insert(zmm_po_rhs(i).getIdx());
+        for (int ldb = brg.with_bias ? brg.ld_block2 : 0; ldb < 5; ldb++)
+            vmm_idxs.insert(zmm_bias(ldb).getIdx());
+        for (int ldb = brg.ld_block2; ldb < 5; ldb++)
+            vmm_idxs.insert(zmm_scales(ldb).getIdx());
+        return vmm_idxs;
     }
 
     // ACE rd steps = ZMM count used per A/B block in the micro-kernel.
@@ -1478,7 +1498,7 @@ void jit_brgemm_amx_uker_t::apply_post_ops_to_range(
         brgemm_iteration_t &bi, int bd_start, int bd_finish, int bdb, int ldb) {
     binary_injector::rhs_arg_dynamic_params_t rhs_arg_params;
     rhs_arg_params.preloaded_rhs = bi.preloaded_po_rhs;
-    if (po_rhs_per_oc_start_ >= 0) {
+    if (!po_rhs_per_oc_vmms_.empty()) {
         assert(ldb < static_cast<int>(po_rhs_per_oc_.size()));
         rhs_arg_params.preloaded_rhs.insert(
                 po_rhs_per_oc_[ldb].begin(), po_rhs_per_oc_[ldb].end());
@@ -1507,12 +1527,11 @@ void jit_brgemm_amx_uker_t::apply_post_ops_to_range(
         }
     }
 
-    // Using knowledge how "accm" assign zmm registers.
-    // TODO: make this code more clear
-    const auto finish_idx = accm(bd_start).getIdx() + 1;
-    const auto start_idx = accm(bd_finish - 1).getIdx();
+    injector_utils::vmm_index_set_t vmm_idxs;
+    for (auto bd = bd_start; bd < bd_finish; bd++)
+        vmm_idxs.insert(accm(bd).getIdx());
     postops_injector_->compute_vector_range(
-            start_idx, finish_idx, rhs_arg_params);
+            vmm_idxs, rhs_arg_params, {}, preloaded_po_table_);
 }
 
 void jit_brgemm_amx_uker_t::maybe_saturation(
@@ -1631,14 +1650,13 @@ void jit_brgemm_amx_uker_t::prepare_post_ops_registers(brgemm_iteration_t &bi) {
         }
     }
 
-    if (po_rhs_per_oc_start_ >= 0) {
+    if (!po_rhs_per_oc_vmms_.empty()) {
         po_rhs_per_oc_.assign(ldi->block2(), {});
-        int vmm_idx = po_rhs_per_oc_start_;
+        auto vmm_it = po_rhs_per_oc_vmms_.cbegin();
         for (int ldb = 0; ldb < ldi->block2(); ldb++) {
             injector_utils::vmm_index_set_t vmm_idxs;
             for (int i = 0; i < n_po_rhs_per_oc_; i++)
-                vmm_idxs.insert(vmm_idx++);
-            assert(vmm_idx <= zmm_po_rhs(n_zmm_po_rhs() - 1).getIdx() + 1);
+                vmm_idxs.insert(*vmm_it++);
             // The channel position does not depend on the row, see generate().
             po_rhs_per_oc_[ldb]
                     = postops_injector_->preload_per_oc_vector_range(vmm_idxs,
@@ -4272,26 +4290,42 @@ void jit_brgemm_amx_uker_t::generate() {
         cmp(reg_do_post_ops, 0);
         jz(label_store_without_post_ops, T_NEAR);
         bi.apply_postops = true;
+        // Values the post-ops read for every vector are kept in the free
+        // zmms, in the order of the loads one zmm saves. A scalar RHS and an
+        // eltwise table entry are read by every vector. A per-channel RHS is
+        // read only by the vectors of its ld block, so it needs ld_block2
+        // zmms for the same loads. The eltwise injector takes its aux vmms
+        // from zmm0 up, below these.
+        auto free_vmms = po_free_vmms();
+        const auto take = [&](size_t n) {
+            assert(n <= free_vmms.size());
+            free_vmms.erase(free_vmms.begin(), std::next(free_vmms.begin(), n));
+        };
         if (brg.with_binary) {
             // Scalar RHS values don't change within a call. Load them once
             // for both post-ops loops below instead of per stored group.
-            injector_utils::vmm_index_set_t po_rhs_vmm_idxs;
-            for (int i = 0; i < n_zmm_po_rhs(); i++)
-                po_rhs_vmm_idxs.insert(zmm_po_rhs(i).getIdx());
             bi.preloaded_po_rhs
-                    = postops_injector_->preload_scalar_vector_range(
-                            po_rhs_vmm_idxs);
-
+                    = postops_injector_->preload_scalar_vector_range(free_vmms);
+            take(bi.preloaded_po_rhs.size());
+        }
+        if (brg.with_eltwise) {
+            preloaded_po_table_
+                    = postops_injector_->preload_table_vector_range(free_vmms);
+            for (const auto &table : preloaded_po_table_)
+                take(table.second.size());
+        }
+        if (brg.with_binary) {
             // A per-channel RHS is the same for all rows of an ld block when
             // a row shift keeps the channel, so it is loaded once per ld
-            // block into the registers the scalar values left free. The
-            // eltwise injector takes its aux vmms from zmm0 up, below these.
-            const int n_scalar = static_cast<int>(bi.preloaded_po_rhs.size());
+            // block.
             n_po_rhs_per_oc_ = postops_injector_->n_per_oc_preloadable(brg.LDD);
-            if (n_po_rhs_per_oc_ > 0
-                    && n_scalar + n_po_rhs_per_oc_ * brg.ld_block2
-                            <= n_zmm_po_rhs())
-                po_rhs_per_oc_start_ = zmm_po_rhs(0).getIdx() + n_scalar;
+            const size_t n_per_oc
+                    = static_cast<size_t>(n_po_rhs_per_oc_ * brg.ld_block2);
+            if (n_po_rhs_per_oc_ > 0 && n_per_oc <= free_vmms.size()) {
+                po_rhs_per_oc_vmms_.assign(free_vmms.begin(),
+                        std::next(free_vmms.begin(), n_per_oc));
+                take(n_per_oc);
+            }
         }
         if (brg.brgattr.generate_skip_accumulation) {
             brgemm_iteration_t bi1;

@@ -1113,8 +1113,13 @@ int check_total_size(res_t *res, dnnl_primitive_t prim_ref) {
     // it didn't work even at 0.80 point due to mentioned reorder peculiarity,
     // and the way RNN allocates memory for ref computations.
     // Use same limit for combined cpu and pure cpu cases.
-    const double benchdnn_cpu_limit = capacity_factor * cpu_device_capacity;
-    assert(benchdnn_device_limit > 0 && benchdnn_cpu_limit > 0);
+    double benchdnn_cpu_limit = capacity_factor * cpu_device_capacity;
+    size_t cpu_free = 0;
+    const bool has_cpu_free = get_cpu_free_ram_size(cpu_free);
+    if (has_cpu_free)
+        benchdnn_cpu_limit
+                = std::min(benchdnn_cpu_limit, capacity_factor * cpu_free);
+    assert(benchdnn_device_limit > 0);
 
     auto dir_c_str = [&res]() {
         // TODO: always reports BWD when fwd-for-bwd case runs as the check
@@ -1266,6 +1271,10 @@ int check_total_size(res_t *res, dnnl_primitive_t prim_ref) {
             "[CHECK_MEM][%s]: benchdnn_CPU_limit: %s; CPU_RAM_capacity: %s;\n",
             dir_c_str(), smart_bytes(benchdnn_cpu_limit).c_str(),
             smart_bytes(cpu_device_capacity).c_str());
+    if (has_cpu_free)
+        BENCHDNN_PRINT((!fits_cpu_ram ? 1 : 6),
+                "[CHECK_MEM][%s]: CPU_RAM_free: %s;\n", dir_c_str(),
+                smart_bytes(cpu_free).c_str());
 
     std::string sizes_str;
     for (const auto sz : check_mem_size_args.sizes) {
@@ -2146,6 +2155,13 @@ int create_primitive(benchdnn_dnnl_wrapper_t<dnnl_primitive_t> &primw,
     SAFE(collect_mem_size(res->mem_size_args, pdw, dir,
                  /* need_skip = */ !is_graph_ref),
             WARN);
+
+#ifdef __linux__
+    if (!is_graph_ref && !is_service_prim) {
+        SAFE(check_total_size(res), WARN);
+        if (res->state == SKIPPED) return OK;
+    }
+#endif
 
     // The library scratchpad is allocated at create_primitive stage. The memory
     // check is moved after the creation stage. It's necessary to check the

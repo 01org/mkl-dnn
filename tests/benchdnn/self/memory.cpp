@@ -17,6 +17,12 @@
 #include "dnnl_memory.hpp"
 
 #include "self/self.hpp"
+#include "utils/system.hpp"
+
+#ifdef __linux__
+#include <limits>
+#include <sys/sysinfo.h>
+#endif
 
 namespace self {
 
@@ -76,9 +82,32 @@ static int check_init_md_status() {
     return OK;
 }
 
+#ifdef __linux__
+static int check_free_ram_from_sysinfo() {
+    struct sysinfo info {};
+    size_t free = 0;
+    info.freeram = 123;
+    info.mem_unit = 1024;
+    SELF_CHECK(cpu_free_ram_from_sysinfo(info, free));
+    SELF_CHECK_EQ(free, 123 * 1024);
+    info.freeram = 0;
+    SELF_CHECK(cpu_free_ram_from_sysinfo(info, free));
+    SELF_CHECK_EQ(free, 0);
+    info.mem_unit = 0;
+    SELF_CHECK(!cpu_free_ram_from_sysinfo(info, free));
+    info.freeram = std::numeric_limits<decltype(info.freeram)>::max();
+    info.mem_unit = 1024;
+    SELF_CHECK(!cpu_free_ram_from_sysinfo(info, free));
+    return OK;
+}
+#endif
+
 void memory() {
     RUN(check_bool_operator());
     RUN(check_init_md_status());
+#ifdef __linux__
+    RUN(check_free_ram_from_sysinfo());
+#endif
 }
 
 } // namespace self

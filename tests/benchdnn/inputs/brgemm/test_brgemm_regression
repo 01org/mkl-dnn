@@ -33,3 +33,8 @@
 --reset --dt=bf16,u8:s8:s32 --bs=1,3
 --brgemm-attr=use_ace:1+use_uker:1+var_bs:1
 32x64:64x256 16x128:128x512
+
+# binary post-op with per_mb broadcast (mask=1)
+--reset --dt=f32
+--attr-post-ops=add:f32:1
+64x64:64x64

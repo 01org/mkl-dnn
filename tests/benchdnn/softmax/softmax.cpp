@@ -192,6 +192,12 @@ int fill_data_fwd(int exec_arg, const prb_t *prb, dnn_mem_t &mem_dt,
                     n_top[i]--;
                     if (n_top[i] == 0) i++;
                 }
+                // A fully masked slice must turn into zeros for this alg. The
+                // last slice is picked so strided kernels process it together
+                // with non-masked slices in a single vector.
+                if (prb->alg == SOFTMAX_INF_AS_ZERO && idx == outer_size - 1
+                        && in == inner_size - 1)
+                    value = -INFINITY;
                 mem_fp.set_f32_elem(offset,
                         round_to_nearest_representable(mem_dt.dt(), value));
             }
@@ -309,6 +315,12 @@ void setup_cmp(compare::compare_t &cmp, const base_prb_t *base_prb,
             ? (axis_size - 1)
             : MAX2(0, axis_size - 8);
     float zero_trust_percent = 100.f * n_zeros / axis_size;
+    if (prb->alg == SOFTMAX_INF_AS_ZERO) {
+        // The fully masked slice from the filling is all zeros.
+        int64_t outer_size {0}, inner_size {0}, axis_size_unused {0};
+        get_sizes(prb, outer_size, inner_size, axis_size_unused);
+        zero_trust_percent += 100.f / (outer_size * inner_size);
+    }
     // Note:
     // * Logsoftmax over axis of size `1` does not make any sense.
     // * Logsoftmax for u8 dst does not make any sense either.

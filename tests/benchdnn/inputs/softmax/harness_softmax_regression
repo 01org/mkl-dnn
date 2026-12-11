@@ -10,3 +10,6 @@
 
 # Padded blocked layout with diff_src smaller than diff_dst
 --reset --dir=BWD_D --sdt=bf16 --ddt=f32 --stag=aBx4b 1x5x2
+
+# Fully masked slice processed in a single vector with non-masked ones
+--reset --dir=FWD_I --sdt=f32 --ddt=f32 --stag=abx --dtag=abx --alg=SOFTMAX_INF_AS_ZERO --axis=2 1x1x4x6

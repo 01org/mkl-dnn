@@ -1416,17 +1416,13 @@ struct jit_softmax_strided_kernel_t : jit_softmax_kernel_base_t,
             Vmm vsum = get_vsum(vreg_tmp_src, unroll_inner);
 
             if (pd_->alg_kind() == alg_kind::softmax_accurate_inf_as_zero) {
-                Xbyak::Label skip_div;
-                // `vptest` sets the `ZF` flag if all bits in the result are 0
-                // of the bitwise AND of source operands.
-                // Note: using Vmm(1) is an ugly workaround EVEX versus VEX
-                // encoding as `vsum` uses index `30` on avx512_core. `Vmm(1)`
-                // is a tmp vreg used to read data just above. Should be safe.
-                uni_vmovups(Vmm(1), vsum);
-                uni_vptest(Xmm(1), Xmm(1));
-                jz(skip_div, T_NEAR); // Check if ZF is set.
+                // Lanes are independent slices, so a zero sum must be handled
+                // per lane. A sum is either zero for a fully masked slice or
+                // at least one, as the max element contributes `exp(0)`.
+                // Clamping to one keeps valid sums intact and turns masked
+                // slices into zeros instead of `0 * inf`.
+                uni_vmaxps(vsum, vsum, vone);
                 uni_vdivps(vsum, vone, vsum, vtmp);
-                L(skip_div);
             } else if (is_softmax_) {
                 uni_vdivps(vsum, vone, vsum, vtmp);
             } else if (is_logsoftmax_) {

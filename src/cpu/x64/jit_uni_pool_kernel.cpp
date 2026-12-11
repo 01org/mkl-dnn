@@ -196,6 +196,8 @@ static bool has_large_buffers(const pooling_pd_t *ppd) {
         auto &e = post_ops.entry_[i];
         if (e.is_binary()) {
             if (is_large(e.binary.src1_desc)) return true;
+            if (e.is_binary_with_ternary_op() && is_large(e.binary.src2_desc))
+                return true;
         }
     }
     return false;

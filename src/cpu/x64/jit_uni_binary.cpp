@@ -528,14 +528,25 @@ bool jit_uni_binary_t::post_ops_ok(const primitive_attr_t *attr,
     // no prelu support
     if (p.find(primitive_kind::prelu) != -1) return false;
 
-    const auto is_binary = [&](int idx) { return p.entry_[idx].is_binary(); };
     const bool is_avx512_core = mayiuse(avx512_core);
     const bool is_avx512_core_fp16 = mayiuse(avx512_core_fp16);
     const bool is_i8 = utils::one_of(dst_d.data_type(), s8, u8);
 
-    for (int i = 0; i < p.len(); i++) {
-        if (is_binary(i)) {
-            const auto &post_ops_mem = p.entry_[i].binary.src1_desc;
+    // TODO: eliminate in favor of check in injectors::post_ops_ok
+    // (conditions are slightly different, need to check corner cases)
+    const auto no_broadcast_ok = [&](const memory_desc_t &src_desc) {
+        if (get_rhs_arg_broadcasting_strategy(
+                    src_desc, dst_d, supported_strategies)
+                == broadcasting_strategy_t::no_broadcast) {
+            const memory_desc_wrapper post_op_mem_d(src_desc);
+            if (!post_op_mem_d.similar_to(dst_d, true, false)) return false;
+        }
+        return true;
+    };
+
+    for (const auto &e : p.entry_) {
+        if (e.is_binary()) {
+            const auto &post_ops_mem = e.binary.src1_desc;
             const bool is_src1_bf16 = post_ops_mem.data_type == data_type::bf16;
             const bool is_src1_f16 = post_ops_mem.data_type == data_type::f16;
             // TODO: set conf_.isa so that these checks are handled by injector
@@ -543,14 +554,11 @@ bool jit_uni_binary_t::post_ops_ok(const primitive_attr_t *attr,
             if (is_i8 && (is_src1_bf16 || is_src1_f16)) return false;
             if (!IMPLICATION(is_src1_bf16, is_avx512_core)) return false;
             if (!IMPLICATION(is_src1_f16, is_avx512_core_fp16)) return false;
-            // TODO: eliminate in favor of check in injectors::post_ops_ok
-            // (conditions are slightly different, need to check corner cases)
-            if (get_rhs_arg_broadcasting_strategy(
-                        post_ops_mem, dst_d, supported_strategies)
-                    == broadcasting_strategy_t::no_broadcast) {
-                const memory_desc_wrapper post_op_mem_d(post_ops_mem);
-                if (!post_op_mem_d.similar_to(dst_d, true, false)) return false;
-            }
+
+            if (!no_broadcast_ok(post_ops_mem)
+                    || (e.is_binary_with_ternary_op()
+                            && !no_broadcast_ok(e.binary.src2_desc)))
+                return false;
         }
     }
 

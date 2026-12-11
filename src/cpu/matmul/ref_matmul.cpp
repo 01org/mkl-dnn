@@ -93,9 +93,8 @@ status_t ref_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
     const auto dst_d = ctx.memory_mdw(DNNL_ARG_DST, pd()->dst_md());
     const auto bia_d = ctx.memory_mdw(DNNL_ARG_BIAS, pd()->weights_md(1));
 
-    if (src_d.has_zero_dim() || weights_d.has_zero_dim()
-            || dst_d.has_zero_dim())
-        return status::success;
+    // With K = 0 the product is a zero matrix, so dst still gets written.
+    if (dst_d.has_zero_dim()) return status::success;
 
     const bool non_default_attrs = !pd()->attr()->has_default_values();
 
@@ -183,7 +182,7 @@ status_t ref_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
 
     // For compute kernel, the minimal group is picked.
     const auto ngroups_k = std::max(src_scale_ngroups_k, wei_scale_ngroups_k);
-    const auto group_k = K / ngroups_k;
+    const auto group_k = ngroups_k > 0 ? K / ngroups_k : 0;
 
     auto dst_rnd_mode = pd()->attr()->rounding_mode_.get(DNNL_ARG_DST);
 
@@ -317,7 +316,7 @@ status_t ref_matmul_t::execute_ref(const exec_ctx_t &ctx) const {
                 utils::l_dims_by_l_offset(
                         dst_dims_idx, offset, dst_d.dims(), ndims);
 
-                float d = ker(dst_dims_idx, m, n);
+                float d = K > 0 ? ker(dst_dims_idx, m, n) : 0.f;
                 if (bias) d += ker_bias(dst_dims_idx);
 
                 const auto dst_off = dst_d.off_v(dst_dims_idx);

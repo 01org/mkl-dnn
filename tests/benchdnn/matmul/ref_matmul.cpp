@@ -480,12 +480,12 @@ void compute_ref_grouped_matmul(const prb_t *prb, const args_t &args) {
 }
 
 void compute_ref_matmul(const prb_t *prb, const args_t &args) {
-    // Fast return if any dim is zero. Common logic doesn't apply because of
-    // broadcast semantics.
+    // Fast return if dst is empty. With K = 0, dst is not empty and gets
+    // zeros, plus bias and post-ops.
     {
         const dnn_mem_t &dst_m = args.find(DNNL_ARG_DST);
         for (int d = 0; d < dst_m.ndims(); d++) {
-            if (prb->src_dims()[d] == 0 || prb->weights_dims()[d] == 0) return;
+            if (prb->dst_dims[d] == 0) return;
         }
     }
 

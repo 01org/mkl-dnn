@@ -70,6 +70,7 @@ status_t acl_lowp_matmul_sq_t::init(engine_t *engine) {
 status_t acl_lowp_matmul_sq_t::pd_t::init(const engine_t *engine) {
     VDISPATCH_MATMUL(DNNL_CPU_THREADING_RUNTIME != DNNL_RUNTIME_THREADPOOL,
             VERBOSE_UNSUPPORTED_THREADPOOL_RUNTIME);
+    VDISPATCH_MATMUL(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "");
 
     VDISPATCH_MATMUL(set_default_formats(), "failed to set default formats");
     using smask_t = primitive_attr_t::skip_mask_t;

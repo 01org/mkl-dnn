@@ -19,7 +19,9 @@
 
 #include "oneapi/dnnl/dnnl.hpp"
 
+#include <functional>
 #include <vector>
+#include <unordered_map>
 
 namespace dnnl {
 
@@ -522,6 +524,164 @@ static auto cases_zd = [](memory::data_type dt) {
     return ::testing::ValuesIn(cases);
 };
 INSTANTIATE_TEST_SUITE_P(ZeroDim_f32, iface, cases_zd(data_type::f32));
+
+// With K = 0 the reduction is empty, so a non-empty dst holds only the bias,
+// with post-ops applied, whatever it held before.
+static void zero_k_fill(
+        memory &m, const std::function<float(memory::dim)> &value) {
+    const memory::dim nelems
+            = (memory::dim)(m.get_desc().get_size() / sizeof(float));
+    auto ptr = map_memory<float>(m);
+    GTEST_EXPECT_NE(ptr, nullptr);
+    for (memory::dim i = 0; i < nelems; ++i)
+        ptr[i] = value(i);
+}
+
+// dst is {MB, M, N} (MB = 0 means 2D); bias, if any, is broadcast over
+// everything but N; `expected` gets the bias value of the column.
+// With `runtime_k`, K is DNNL_RUNTIME_DIM_VAL at creation and 0 only at
+// execution. `src_dt` is f32, bf16 or u8 (with bf16 or s8 weights); dst and
+// bias are f32.
+static void zero_k_run_case(memory::dim MB, bool with_bias, const post_ops &po,
+        const std::function<float(float)> &expected,
+        const memory::desc &binary_md = memory::desc(), bool runtime_k = false,
+        memory::data_type src_dt = memory::data_type::f32) {
+    // These two return early when any of src, weights or dst is empty.
+    SKIP_IF_CUDA(true, "dst is not written for K = 0 for CUDA");
+    SKIP_IF_HIP(true, "dst is not written for K = 0 for HIP");
+
+    const memory::dim M = 3, N = 4, K = 0;
+    auto eng = get_test_engine();
+    auto strm = make_stream(eng);
+
+    const bool is_3d = MB > 0;
+    const auto dt = memory::data_type::f32;
+    const auto wei_dt
+            = src_dt == memory::data_type::u8 ? memory::data_type::s8 : src_dt;
+    const auto t = is_3d ? tag::abc : tag::ab;
+    auto dims = [&](memory::dim d0, memory::dim d1) {
+        return is_3d ? memory::dims {MB, d0, d1} : memory::dims {d0, d1};
+    };
+    const memory::dim pd_K = runtime_k ? DNNL_RUNTIME_DIM_VAL : K;
+    memory::desc src_md(dims(M, K), src_dt, t);
+    memory::desc wei_md(dims(K, N), wei_dt, t);
+    memory::desc dst_md(dims(M, N), dt, t);
+    memory::desc bia_md = with_bias
+            ? memory::desc(is_3d ? memory::dims {1, 1, N} : memory::dims {1, N},
+                      dt, t)
+            : memory::desc();
+
+    primitive_attr attr;
+    attr.set_post_ops(po);
+    auto pd = matmul::primitive_desc(eng,
+            memory::desc(dims(M, pd_K), src_dt, t),
+            memory::desc(dims(pd_K, N), wei_dt, t), bia_md, dst_md, attr);
+
+    auto src_m = test::make_memory(src_md, eng);
+    auto wei_m = test::make_memory(wei_md, eng);
+    auto dst_m = test::make_memory(dst_md, eng);
+    // Garbage that a primitive leaving dst untouched would show.
+    zero_k_fill(dst_m, [](memory::dim) { return 3.f; });
+
+    std::unordered_map<int, memory> args = {{DNNL_ARG_SRC, src_m},
+            {DNNL_ARG_WEIGHTS, wei_m}, {DNNL_ARG_DST, dst_m}};
+    if (with_bias) {
+        auto bia_m = test::make_memory(bia_md, eng);
+        zero_k_fill(bia_m, [](memory::dim n) { return (float)(n + 1); });
+        args.insert({DNNL_ARG_BIAS, bia_m});
+    }
+    if (binary_md.get_ndims() > 0) {
+        auto bin_m = test::make_memory(binary_md, eng);
+        zero_k_fill(bin_m, [](memory::dim) { return 10.f; });
+        args.insert(
+                {DNNL_ARG_ATTR_MULTIPLE_POST_OP(0) | DNNL_ARG_SRC_1, bin_m});
+    }
+
+    matmul(pd).execute(strm, args);
+    strm.wait();
+
+    const memory::dim nelems = (is_3d ? MB : 1) * M * N;
+    auto dst = map_memory<float>(dst_m);
+    GTEST_EXPECT_NE(dst, nullptr);
+    for (memory::dim i = 0; i < nelems; ++i) {
+        const float bias = with_bias ? (float)(i % N + 1) : 0.f;
+        ASSERT_EQ(dst[i], expected(bias)) << "at dst element " << i;
+    }
+}
+
+class matmul_zero_dim_k_test_t : public ::testing::Test {};
+
+HANDLE_EXCEPTIONS_FOR_TEST(matmul_zero_dim_k_test_t, DstIsZeroed) {
+    zero_k_run_case(0, false, post_ops(), [](float) { return 0.f; });
+    zero_k_run_case(2, false, post_ops(), [](float) { return 0.f; });
+}
+
+HANDLE_EXCEPTIONS_FOR_TEST(matmul_zero_dim_k_test_t, DstIsBias) {
+    zero_k_run_case(0, true, post_ops(), [](float b) { return b; });
+    zero_k_run_case(2, true, post_ops(), [](float b) { return b; });
+}
+
+HANDLE_EXCEPTIONS_FOR_TEST(matmul_zero_dim_k_test_t, DstIsBiasWithPostOps) {
+    // dst = 2 * (bias + 0.5 * old dst) - 1, with old dst = 3.
+    post_ops po;
+    po.append_sum(0.5f);
+    po.append_eltwise(algorithm::eltwise_linear, 2.f, -1.f);
+    auto expected = [](float b) { return 2.f * (b + 0.5f * 3.f) - 1.f; };
+    zero_k_run_case(0, true, po, expected);
+    zero_k_run_case(2, true, po, expected);
+}
+
+HANDLE_EXCEPTIONS_FOR_TEST(
+        matmul_zero_dim_k_test_t, DstIsBiasWithBinaryPostOp) {
+    SKIP_IF(is_amd_gpu(get_test_engine()),
+            "Binary post-ops are not supported for HIP");
+    memory::desc bin_md(
+            {1, 1, 1}, memory::data_type::f32, memory::format_tag::abc);
+    post_ops po;
+    po.append_binary(algorithm::binary_add, bin_md);
+    zero_k_run_case(2, true, po, [](float b) { return b + 10.f; }, bin_md);
+}
+
+// K known only at execution: the gemm-based implementations call a gemm
+// that returns without writing C when K = 0.
+HANDLE_EXCEPTIONS_FOR_TEST(matmul_zero_dim_k_test_t, RuntimeKDstIsBias) {
+    SKIP_IF(get_test_engine_kind() != engine::kind::cpu,
+            "Runtime dimensions are tested on CPU only");
+    for (auto src_dt : {memory::data_type::f32, memory::data_type::bf16,
+                 memory::data_type::u8}) {
+        if (unsupported_data_type(src_dt)) continue;
+        for (memory::dim MB : {0, 2}) {
+            zero_k_run_case(MB, false, post_ops(), [](float) { return 0.f; },
+                    memory::desc(), true, src_dt);
+            zero_k_run_case(MB, true, post_ops(), [](float b) { return b; },
+                    memory::desc(), true, src_dt);
+        }
+    }
+}
+
+HANDLE_EXCEPTIONS_FOR_TEST(
+        matmul_zero_dim_k_test_t, RuntimeKDstIsBiasWithPostOps) {
+    SKIP_IF(get_test_engine_kind() != engine::kind::cpu,
+            "Runtime dimensions are tested on CPU only");
+    // dst = 2 * (bias + 0.5 * old dst) - 1, with old dst = 3.
+    post_ops po;
+    po.append_sum(0.5f);
+    po.append_eltwise(algorithm::eltwise_linear, 2.f, -1.f);
+    auto expected = [](float b) { return 2.f * (b + 0.5f * 3.f) - 1.f; };
+    // A sum alone is applied through the gemm beta in f32 and bf16.
+    post_ops sum_only;
+    sum_only.append_sum(2.f);
+    for (auto src_dt : {memory::data_type::f32, memory::data_type::bf16,
+                 memory::data_type::u8}) {
+        if (unsupported_data_type(src_dt)) continue;
+        for (memory::dim MB : {0, 2}) {
+            zero_k_run_case(
+                    MB, true, po, expected, memory::desc(), true, src_dt);
+            zero_k_run_case(MB, false, sum_only, [](float) { return 6.f; },
+                    memory::desc(), true, src_dt);
+        }
+    }
+}
 
 static auto cases_f = [](memory::data_type dt) {
     std::vector<matmul_test_params_t> cases;

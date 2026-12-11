@@ -39,6 +39,12 @@ change the dimensions of \dst by broadcasting. In other words, for every
 dimension, the following constraint must hold true:
 `dimension(bias) == dimension(dst) || dimension(bias) == 1`.
 
+When the reduction dimension \f$K\f$ is zero, the sum above is empty and
+equals zero, as in BLAS `gemm` (where \f$K = 0\f$ gives \f$C = \beta C\f$)
+and NumPy `matmul`. If \dst is not empty, it is still written: each element is
+the bias value (zero without a bias), with destination scales, zero points
+and post-ops applied as usual.
+
 ## Execution Arguments
 
 When executed, the inputs and outputs should be mapped to an execution

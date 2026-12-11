@@ -71,11 +71,11 @@ bool is_data_supported(cpu_isa_t isa, data_type_t data_type) {
     }
 }
 
-static bool src1_desc_layout_same_as_dst_d(
-        const dnnl::impl::memory_desc_t &src1_desc,
+static bool src_desc_layout_same_as_dst_d(
+        const dnnl::impl::memory_desc_t &src_desc,
         const memory_desc_wrapper &dst_d) {
     if (dst_d.md_ == nullptr) return false;
-    const auto &lhs = src1_desc;
+    const auto &lhs = src_desc;
     const auto &rhs = *(dst_d.md_);
 
     using namespace dnnl::impl::utils;
@@ -94,16 +94,16 @@ static bool src1_desc_layout_same_as_dst_d(
             && lhs.offset0 == rhs.offset0;
 }
 
-bool is_bcast_supported(const dnnl::impl::memory_desc_t &src1_desc,
+bool is_bcast_supported(const dnnl::impl::memory_desc_t &src_desc,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
     const auto bcast_type = get_rhs_arg_broadcasting_strategy(
-            src1_desc, dst_d, supported_strategy_set);
+            src_desc, dst_d, supported_strategy_set);
 
     if (bcast_type == broadcasting_strategy_t::no_broadcast) {
-        // in case of no broadcast data layout of dst and src1 have to be the same
-        VCHECK_BIN_INJ_BOOL(src1_desc_layout_same_as_dst_d(src1_desc, dst_d),
-                "Dst and src1 layout are not the same");
+        // in case of no broadcast data layout of dst and src have to be the same
+        VCHECK_BIN_INJ_BOOL(src_desc_layout_same_as_dst_d(src_desc, dst_d),
+                "Dst and src layout are not the same");
         return true;
     }
 
@@ -112,17 +112,17 @@ bool is_bcast_supported(const dnnl::impl::memory_desc_t &src1_desc,
     return true;
 }
 
-bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src1_desc,
+bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src_desc,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
-    VCHECK_BIN_INJ_BOOL(is_data_supported(isa, src1_desc.data_type),
+    VCHECK_BIN_INJ_BOOL(is_data_supported(isa, src_desc.data_type),
             VERBOSE_ISA_DT_MISMATCH);
-    const memory_desc_wrapper rhs_d(src1_desc);
+    const memory_desc_wrapper rhs_d(src_desc);
     const bool rhs_nontrivial_strides = !rhs_d.is_dense(true);
     if (rhs_nontrivial_strides) {
         VCHECK_BIN_INJ_BOOL(rhs_d.is_plain(), VERBOSE_NONTRIVIAL_STRIDE);
         const auto bcast_type = get_rhs_arg_broadcasting_strategy(
-                src1_desc, dst_d, supported_strategy_set);
+                src_desc, dst_d, supported_strategy_set);
         VCHECK_BIN_INJ_BOOL(
                 bcast_type == broadcasting_strategy_t::per_mb_spatial,
                 VERBOSE_NONTRIVIAL_STRIDE);
@@ -131,7 +131,7 @@ bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src1_desc,
                                 == injector_utils::layout_t::ncsp,
                 VERBOSE_NONTRIVIAL_STRIDE);
     }
-    return is_bcast_supported(src1_desc, dst_d, supported_strategy_set);
+    return is_bcast_supported(src_desc, dst_d, supported_strategy_set);
 }
 
 static dim_t rhs_offset_per_mb_spatial(const memory_desc_wrapper &dst_d,
@@ -171,18 +171,34 @@ static dim_t rhs_offset_per_mb_spatial(const memory_desc_wrapper &dst_d,
     return rhs_offset;
 }
 
+template <typename F>
+static bool any_binary_postop_rhs_broadcast(const post_ops_t &post_ops,
+        const memory_desc_wrapper &dst_d,
+        const bcast_set_t &supported_strategy_set, F &&f) {
+    return std::any_of(post_ops.entry_.begin(), post_ops.entry_.end(),
+            [&](const post_ops_t::entry_t &e) {
+        if (e.is_like_binary()) {
+            const auto src1_bcast_type = get_rhs_arg_broadcasting_strategy(
+                    get_src1_desc(e, dst_d), dst_d, supported_strategy_set);
+            if (f(src1_bcast_type)) return true;
+
+            if (e.is_binary_with_ternary_op()) {
+                const auto src2_bcast_type = get_rhs_arg_broadcasting_strategy(
+                        get_src2_desc(e, dst_d), dst_d, supported_strategy_set);
+                if (f(src2_bcast_type)) return true;
+            }
+        }
+        return false;
+    });
+}
+
 bool binary_args_broadcast_supported(const post_ops_t &post_ops,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
 
-    return std::none_of(post_ops.entry_.cbegin(), post_ops.entry_.cend(),
-            [&](const post_ops_t::entry_t &entry) -> bool {
-        if (entry.is_like_binary()) {
-            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
-                    get_src1_desc(entry, dst_d), dst_d, supported_strategy_set);
-            return bcast_type == broadcasting_strategy_t::unsupported;
-        }
-        return false;
+    return !any_binary_postop_rhs_broadcast(post_ops, dst_d,
+            supported_strategy_set, [](broadcasting_strategy_t bcast_type) {
+        return bcast_type == broadcasting_strategy_t::unsupported;
     });
 }
 
@@ -226,30 +242,20 @@ bool is_ternary_bcast_supported(
 bool any_binary_postop_rhs_per_oc_broadcast(const post_ops_t &post_ops,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
-    return std::any_of(post_ops.entry_.cbegin(), post_ops.entry_.cend(),
-            [&](const post_ops_t::entry_t &entry) -> bool {
-        if (entry.is_like_binary()) {
-            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
-                    get_src1_desc(entry, dst_d), dst_d, supported_strategy_set);
-            return bcast_type == broadcasting_strategy_t::per_oc
-                    || bcast_type == broadcasting_strategy_t::per_oc_spatial;
-        }
-        return false;
+    return any_binary_postop_rhs_broadcast(post_ops, dst_d,
+            supported_strategy_set, [](broadcasting_strategy_t bcast_type) {
+        return utils::one_of(bcast_type, broadcasting_strategy_t::per_oc,
+                broadcasting_strategy_t::per_oc_spatial);
     });
 }
 
 bool any_binary_postop_rhs_per_w_broadcast(const post_ops_t &post_ops,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
-    return std::any_of(post_ops.entry_.cbegin(), post_ops.entry_.cend(),
-            [&](const post_ops_t::entry_t &entry) -> bool {
-        if (entry.is_like_binary()) {
-            const auto bcast_type = get_rhs_arg_broadcasting_strategy(
-                    get_src1_desc(entry, dst_d), dst_d, supported_strategy_set);
-            return bcast_type == broadcasting_strategy_t::per_w
-                    || bcast_type == broadcasting_strategy_t::per_mb_w;
-        }
-        return false;
+    return any_binary_postop_rhs_broadcast(post_ops, dst_d,
+            supported_strategy_set, [](broadcasting_strategy_t bcast_type) {
+        return utils::one_of(bcast_type, broadcasting_strategy_t::per_w,
+                broadcasting_strategy_t::per_mb_w);
     });
 }
 

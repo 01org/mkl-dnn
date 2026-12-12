@@ -40,9 +40,9 @@
 #endif
 
 #ifdef BENCHDNN_INTEL_GPU_KERNEL_OVERRIDE
-extern "C" dnnl_status_t DNNL_API dnnl_impl_gpu_intel_set_kernel_override(
+extern "C" dnnl_status_t dnnl_impl_gpu_intel_set_kernel_override(
         dnnl_primitive_attr_t attr, const char *kernel);
-extern "C" dnnl_status_t DNNL_API dnnl_impl_gpu_intel_get_kernel_count(
+extern "C" dnnl_status_t dnnl_impl_gpu_intel_get_kernel_count(
         const_dnnl_primitive_desc_t pd, int *count);
 extern "C" dnnl_status_t DNNL_API dnnl_impl_gpu_intel_get_kernel_string(
         const_dnnl_primitive_desc_t pd, const char **kernel);

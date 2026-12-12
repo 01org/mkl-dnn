@@ -24,11 +24,12 @@ set -eo pipefail
 OS=${OS:-"Linux"}
 
 # Nightly failures
-SKIPPED_TEST_FAILURES+="test_benchdnn_modeC_graph_fusions_cpu"
+SKIPPED_TEST_FAILURES+="test_benchdnn_modeC_graph_fusions_nightly_cpu"
 
 #  We currently have some OS and config specific test failures.
 if [[ "$OS" == "Linux" ]]; then
     SKIPPED_TEST_FAILURES+="|test_benchdnn_modeC_graph_ci_cpu"
+    SKIPPED_TEST_FAILURES+="|test_benchdnn_modeC_graph_fusions_ci_cpu"
 fi
 
 printf "${SKIPPED_TEST_FAILURES}"

@@ -1,4 +1,3 @@
---reset --case=complex_fusion/mlp/gated-mlp-f16-f32.json
 --reset --op-attrs=8:mode:gelu_tanh,8:mode:gelu_erf --case=complex_fusion/mlp/gated-mlp-gelu-f16-f32.json
 
 --reset --dt=0:bf16+1:bf16+4:bf16+14:bf16+15:bf16+16:bf16 --case=complex_fusion/mlp/gated-mlp-f16-f32.json

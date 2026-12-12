@@ -1,0 +1,2 @@
+--batch=op/harness_op_smoke
+--batch=pattern/harness_pattern_smoke

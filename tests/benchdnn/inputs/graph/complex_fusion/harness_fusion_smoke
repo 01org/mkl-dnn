@@ -1,0 +1,6 @@
+--reset --case=complex_fusion/mha/MHA-bert_large-inf-fp32-bs1.json
+--reset --case=complex_fusion/mha/MHA-stable_diffusion-inf-fp32-bs1.json
+--reset --case=complex_fusion/mha/MHA-distill_bert-inf-fp32-bs1.json
+--reset --case=complex_fusion/mha/GQA-f32.json
+--reset --case=complex_fusion/mha/GQA-f32-v2.json
+--reset --case=complex_fusion/mlp/gated-mlp-f16-f32.json

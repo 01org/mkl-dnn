@@ -145,13 +145,13 @@ partition_data_displacer_t::partition_data_displacer_t(
                     // for correctness mode), the scores spread by hundreds and
                     // the softmax is one-hot, which hides non-deterministic
                     // accumulation. The value 1/1024 is picked empirically: a
-                    // sweep over complex_fusion/harness_mha_all on GPU showed
-                    // a wide plateau, where scales from 1/256 to 1/16384
+                    // sweep over complex_fusion/harness_mha_nightly on GPU
+                    // showed a wide plateau, where scales from 1/256 to 1/16384
                     // detected 28-31 of 36 non-deterministic SDPA backward
                     // cases, 1/1024 being the best, compared to 6 cases with
                     // the generic displacement. An alternative solution could
-                    // be to adjust the matmul driver's data filling so that
-                    // the scores spread is better controlled.
+                    // be to adjust the matmul driver's data filling so that the
+                    // scores spread is better controlled.
                     const bool is_sdpa_pattern = dg.get_recognized_pattern()
                                     == graph_recognized_pattern_t::sdpa_fwd
                             || dg.get_recognized_pattern()

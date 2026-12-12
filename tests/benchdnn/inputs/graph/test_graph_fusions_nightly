@@ -1,0 +1,5 @@
+--batch=test_graph_fusions_ci
+
+--batch=complex_fusion/harness_mha_nightly
+--batch=complex_fusion/harness_mlp_nightly
+--batch=complex_fusion/harness_bmb_nightly

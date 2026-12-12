@@ -655,14 +655,14 @@ inline void tile_load_src1(q_tile_type *Q_tile, const global QRY_DATA_T *Q,
 }
 
 inline void tile_store_t_slm_src1(q_tile_type *Q_tile,
-        local QRY_SLM_DATA_T *Q_slm, int panel, int ld, int offset_r,
+        local QRY_SLM_DATA_T *Q_slm, int panel, int ld, int n, int offset_r,
         int offset_c) {
 #if USE_SYSTOLIC_UKERNEL
     tile_store_t_sys_src1(*Q_tile, (local uint *)&Q_slm[0],
-            ld / QRY_SLM_CROSSPACK, offset_r, offset_c);
+            ld / QRY_SLM_CROSSPACK, n, offset_r, offset_c);
 #else // FMA
     tile_store_t_packed_src1(*Q_tile, (local qry_tile_data_t *)Q_slm, panel, ld,
-            offset_r, offset_c);
+            n, offset_r, offset_c);
 #endif
 }
 
@@ -842,12 +842,11 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         /* Load Q tile, destined for SLM */
         q_tile_type Q_tile;
         uint q0_copy = q_tile_sg_n * sg_ij;
-
         tile_load_src1(&Q_tile, Q, d_qk, q_group_size, ldq, 0, wg_j0 + q0_copy);
 
         /* Store Q tile to SLM */
         tile_store_t_slm_src1(&Q_tile, Q_slm, ugemm_kq_sg_tile_n,
-                D_MAX_KQ_PADDED, q0_copy, 0);
+                D_MAX_KQ_PADDED, ugemm_kq_wg_tile_n, q0_copy, 0);
 
         /* Initialize S column maxima in SLM to -inf */
         for (uint c0 = sg_ij * SUBGROUP_SIZE; c0 < ugemm_kq_wg_tile_n;

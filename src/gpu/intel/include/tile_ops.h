@@ -798,6 +798,22 @@ __attribute__((enable_if(sg == 16, "wrong subgroup size"))) {
                     = tile_access(t, j0, i, sg, br, bc, nbr); \
         } \
     } \
+    __attribute__((overloadable)) void tile_store_t_packed_src1(tile_type t, \
+            local element_type *ptr, int panel, int ld, int n, int offset_r, \
+            int offset_c) { \
+        /* Stores only columns offset_r + i < n */ \
+        n -= offset_r; \
+        offset_c += get_sub_group_local_id(); \
+        int offset_r0 = offset_r % panel; \
+        int offset_r1 = offset_r - offset_r0; \
+        ptr += offset_r0 + panel * offset_c + ld * offset_r1; \
+        _Pragma("unroll") for (int j0 = 0; j0 < br * nbr; \
+                               j0 += sg, ptr += sg * panel) { \
+            _Pragma("unroll") for (int i = 0; i < bc * nbc; i++) { \
+                if (i < n) ptr[i] = tile_access(t, j0, i, sg, br, bc, nbr); \
+            } \
+        } \
+    } \
     __attribute__((overloadable)) void tile_store_sys_src1(tile_type t, \
             local element_type *ptr, int tileR, int tileC, int wg_tile_m, \
             int wg_tile_n, int offset_r, int offset_c) { \
@@ -884,6 +900,22 @@ __attribute__((enable_if(sg == 16, "wrong subgroup size"))) {
                                j0 += sg, ptr += sg * sg) { \
             _Pragma("unroll") for (int i = 0; i < bc * nbc; i++) ptr[i] \
                     = tile_access(t, j0, i, sg, br, bc, nbr); \
+        } \
+    } \
+    __attribute__((overloadable)) void tile_store_t_sys_src1(tile_type t, \
+            local element_type *ptr, int ld, int n, int offset_r, \
+            int offset_c) { \
+        /* Stores only columns offset_r + i < n */ \
+        n -= offset_r; \
+        offset_c += get_sub_group_local_id(); \
+        int offset_r0 = offset_r & (sg - 1); \
+        int offset_r1 = offset_r & ~(sg - 1); \
+        ptr += offset_r0 + sg * offset_c + ld * offset_r1; \
+        _Pragma("unroll") for (int j0 = 0; j0 < br * nbr; \
+                               j0 += sg, ptr += sg * sg) { \
+            _Pragma("unroll") for (int i = 0; i < bc * nbc; i++) { \
+                if (i < n) ptr[i] = tile_access(t, j0, i, sg, br, bc, nbr); \
+            } \
         } \
     } \
     __attribute__((overloadable)) void tile_store_t_sys_src11(tile_type t, \

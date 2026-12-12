@@ -1181,7 +1181,11 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
     auto Q = desc()->queries();
     const dim_t Q_per_kv_group = (Q == 1 ? Q * conf.kv_group_size : Q);
     bool q_full = ((Q_per_kv_group % kq_wg_tile_n) != 0);
-    conf.remainder_q = d_full && q_full;
+    // The bounded Q load is also needed when the subgroup copies overhang
+    const int sg_per_wg = config.wg_m_kq * config.wg_n_kq;
+    const bool q_copy_overhang
+            = utils::div_up(kq_wg_tile_n, sg_per_wg) * sg_per_wg > kq_wg_tile_n;
+    conf.remainder_q = d_full && (q_full || q_copy_overhang);
 
     conf.block_q = conf.block_a = conf.block_2d_a = false;
     if (d_full) {

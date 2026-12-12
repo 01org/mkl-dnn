@@ -404,6 +404,21 @@ struct brgemm_desc_t {
     // `with_weights_scale_adjust` is controlled by the implementation and not
     // by kernel API.
     bool with_weights_scale_adjust = false;
+
+    // The src and wei scales and the bias can be applied as acc * s + b with
+    // one FMA, where s is the product of the scales. The FMA path needs masks
+    // for the N tail. It is not used for:
+    // - per-K scales: they are applied to the result of each call, not to C;
+    // - the weights scale adjust: it goes between the scales and the bias,
+    //   and the FMA path does not put it into s;
+    // - non-f32 src scales: the FMA path reads the src scale as one f32.
+    // Each kernel adds its own conditions.
+    bool can_fold_scales_and_bias() const {
+        return isa_has_masks(isa_impl) && (with_src_scales || with_wei_scales)
+                && !has_per_k_scales() && !with_weights_scale_adjust
+                && IMPLICATION(
+                        with_src_scales, dt_src_scales == data_type::f32);
+    }
     brgemm_kernel_innermost_loop_t innermost_loop = brgemm_ld_loop_innermost;
     bool is_M_tail = false;
     bool interleave_tilestores_ = false;

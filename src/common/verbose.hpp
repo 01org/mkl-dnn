@@ -210,6 +210,13 @@ struct verbose_t {
 
     static uint32_t make_debuginfo(uint32_t level) { return level << 24; }
     static uint32_t get_debuginfo(uint32_t flag) { return flag >> 24; }
+
+    // A process that creates device-less engines may have no driver loaded,
+    // so the header must not enumerate runtime devices in it. The call must
+    // precede any verbose output to take effect since the header is printed
+    // once.
+    static void disable_device_enumeration();
+    static bool device_enumeration_enabled();
 };
 
 struct component_t {

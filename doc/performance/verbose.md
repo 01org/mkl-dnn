@@ -251,6 +251,11 @@ and the verbose output format template since the amount of fields may vary
 depending on the set of enabled environment variables. This verbose header is
 printed when information is first logged.
 
+GPU devices are enumerated through the runtime to report their names and
+driver versions. A process that creates a device-less engine may have no driver
+loaded, so once a device-less engine creation is requested, the header reports
+a single `info,gpu,engine,deviceless` line instead.
+
 Each subsequent line of primitive verbose information is formatted as a
 comma-separated list and contains the following, in order of appearance in the
 line from left to right:
@@ -262,7 +267,8 @@ line from left to right:
 * API kind: `primitive|graph|common` for API information
 * operation: `exec|create:<cache_hit|cache_miss|kernel_cache_hit|persistent_cache_hit|nested_primitive_cache_hit|compiled_partition_cache_hit>` for
   profiling information, `error|check|dispatch` for other information.
-* engine kind: `cpu` or `gpu` (`cpu2gpu` or `gpu2cpu` for cross-engine reorder)
+* engine kind: `cpu` or `gpu` (`cpu2gpu` or `gpu2cpu` for cross-engine reorder).
+  An engine created without a device is reported as `gpu:deviceless`.
 * primitive name: `convolution`, `reorder`, `sum`, etc
 * primitive implementation
 * propagation kind: `forward_training`, `forward_inference`, `backward`, etc

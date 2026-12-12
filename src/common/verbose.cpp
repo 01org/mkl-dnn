@@ -102,6 +102,16 @@ filter_status_t &filter_status() {
     return filter_status;
 }
 
+static setting_t<bool> device_enumeration {true};
+
+void verbose_t::disable_device_enumeration() {
+    device_enumeration.set(false);
+}
+
+bool verbose_t::device_enumeration_enabled() {
+    return device_enumeration.get();
+}
+
 void print_header() noexcept {
     static std::atomic_flag version_printed = ATOMIC_FLAG_INIT;
     if (!version_printed.test_and_set()) {
@@ -120,15 +130,19 @@ void print_header() noexcept {
         // which may involve an allocation. Use a try/catch block in case
         // these fail (not printing a header is reasonable in this case)
         try {
+            if (!verbose_t::device_enumeration_enabled()) {
+                verbose_printf("info,gpu,engine,deviceless\n");
+            } else {
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_OCL
-            xpu::ocl::print_verbose_header();
+                xpu::ocl::print_verbose_header();
 #endif
 #ifdef DNNL_WITH_SYCL
-            xpu::sycl::print_verbose_header();
+                xpu::sycl::print_verbose_header();
 #endif
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_ZE
-            xpu::ze::print_verbose_header();
+                xpu::ze::print_verbose_header();
 #endif
+            }
 #ifdef ONEDNN_BUILD_GRAPH
             graph::utils::print_verbose_header();
 #endif
@@ -324,6 +338,9 @@ std::ostream &operator<<(std::ostream &ss, engine_kind_t eng_kind) {
 
 std::ostream &operator<<(std::ostream &ss, const engine_t *engine) {
     ss << dnnl_engine_kind2str(engine->kind());
+    // A device-less engine has no device index, and its primitives must not
+    // be mistaken for ones created on a real device.
+    if (engine->is_deviceless()) return ss << ":deviceless";
     if (dnnl_engine_get_count(engine->kind()) > 1)
         ss << ":" + std::to_string(engine->index());
     return ss;

@@ -16,6 +16,7 @@
 
 #include "cpu/reorder/simple_reorder.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -32,6 +33,15 @@ namespace impl {
 namespace cpu {
 
 DEFINE_PD_CREATE(simple_reorder_t::pd_t)
+
+// All kernel kinds share a single implementation name, so the kind prefix is
+// the only way to tell which `is_*` probe rejected a problem. Referencing the
+// enumerator rejects a misspelled kind at compile time.
+#define VDISPATCH_SIMPLE_REORDER(kind, cond, msg, ...) \
+    do { \
+        (void)kernel_kind_t::kind; \
+        VDISPATCH_REORDER(cond, #kind ": " msg, ##__VA_ARGS__); \
+    } while (0)
 
 namespace {
 // Everything past dim 0 is dense when the span of those dimensions equals the
@@ -79,6 +89,14 @@ status_t simple_reorder_t::pd_t::init(const engine_t *engine,
     VDISPATCH_REORDER(types::data_type_bits(output_d.data_type()) >= 8,
             VERBOSE_UNSUPPORTED_DT);
 
+    // An e8m0 source or destination is copied through a dedicated
+    // raw-conversion path that must not apply any floating-point operation
+    // around the value, thus, no kernel can support attributes for it.
+    VDISPATCH_REORDER(IMPLICATION(utils::one_of(e8m0, input_d.data_type(),
+                                          output_d.data_type()),
+                              attr()->has_default_values()),
+            VERBOSE_UNSUPPORTED_ATTR);
+
     VDISPATCH_REORDER(
             input_d.is_blocking_desc() && !input_d.is_additional_buffer(),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
@@ -101,6 +119,9 @@ status_t simple_reorder_t::pd_t::init(const engine_t *engine,
     else if (is_plain_to_blocked(engine, input_d, output_d, attr())
             == status::success)
         kernel_kind_ = kernel_kind_t::plain_to_blocked;
+    else if (is_plain_to_plain(engine, input_d, output_d, attr())
+            == status::success)
+        kernel_kind_ = kernel_kind_t::plain_to_plain;
     else if (is_blocked_to_blocked(engine, input_d, output_d, attr())
             == status::success)
         kernel_kind_ = kernel_kind_t::blocked_to_blocked;
@@ -130,54 +151,50 @@ status_t simple_reorder_t::pd_t::init(const engine_t *engine,
 status_t simple_reorder_t::pd_t::is_direct_copy(const engine_t *engine,
         const memory_desc_wrapper &input_d, const memory_desc_wrapper &output_d,
         const primitive_attr_t *attr) {
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(direct_copy,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
     // Only per-tensor (mask 0), default data type and default groups scales,
     // plus an optional sum post-op, are supported; zero points are not. The
     // skip mask implicitly rejects non-default zero points.
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(
-                              skip_mask_t::scales | skip_mask_t::post_ops),
+    VDISPATCH_SIMPLE_REORDER(direct_copy,
+            attr->has_default_values(
+                    skip_mask_t::scales | skip_mask_t::post_ops),
             VERBOSE_UNSUPPORTED_ATTR);
 
     const auto &post_ops = attr->post_ops_;
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(direct_copy,
             IMPLICATION(post_ops.len() != 0,
                     post_ops.len() == 1 && post_ops.entry_[0].is_sum(false)),
             VERBOSE_UNSUPPORTED_POSTOP);
 
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(direct_copy,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(direct_copy,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
         if (!attr->scales_.has_default_values(arg))
-            VDISPATCH_REORDER(
+            VDISPATCH_SIMPLE_REORDER(direct_copy,
                     attr->scales_.get_mask(arg) == 0, VERBOSE_UNSUPPORTED_ATTR);
     }
-
-    // An e8m0 source or destination is copied through a dedicated raw-conversion
-    // path (see execute_direct_copy) that must not apply any floating-point
-    // operation around the value, thus, no attributes can be supported.
-    VDISPATCH_REORDER(
-            IMPLICATION(utils::one_of(data_type::e8m0, input_d.data_type(),
-                                output_d.data_type()),
-                    attr->has_default_values()),
-            VERBOSE_UNSUPPORTED_ATTR);
 
     // `direct_copy` requires identical src/dst layouts for every dimension but
     // the outermost one, which may carry a stride gap (e.g. a padded dim 0).
     // The dim-0-contiguous case is naturally covered as a sub-case.
-    VDISPATCH_REORDER(is_dense_no_dim_0(input_d),
+    VDISPATCH_SIMPLE_REORDER(direct_copy, is_dense_no_dim_0(input_d),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
-    VDISPATCH_REORDER(is_dense_no_dim_0(output_d),
+    VDISPATCH_SIMPLE_REORDER(direct_copy, is_dense_no_dim_0(output_d),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
-    VDISPATCH_REORDER(input_d.similar_to(output_d, true, false, 1),
+    VDISPATCH_SIMPLE_REORDER(direct_copy,
+            input_d.similar_to(output_d, true, false, 1),
             VERBOSE_TENSOR_FORMAT_MISMATCH, "src", "dst");
 
     // Compensation buffers are handled by `plain_to_dense_comp` only.
-    VDISPATCH_REORDER(!output_d.is_additional_buffer(),
+    VDISPATCH_SIMPLE_REORDER(direct_copy, !output_d.is_additional_buffer(),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
 
     return status::success;
@@ -186,30 +203,34 @@ status_t simple_reorder_t::pd_t::is_direct_copy(const engine_t *engine,
 status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
         const memory_desc_wrapper &input_d, const memory_desc_wrapper &output_d,
         const primitive_attr_t *attr) {
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
     // Only per-tensor (mask 0), default data type and default groups scales,
     // plus an optional sum post-op, are supported; zero points are not. The
     // skip mask implicitly rejects non-default zero points.
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(
-                              skip_mask_t::scales | skip_mask_t::post_ops),
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+            attr->has_default_values(
+                    skip_mask_t::scales | skip_mask_t::post_ops),
             VERBOSE_UNSUPPORTED_ATTR);
 
     const auto &post_ops = attr->post_ops_;
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
             IMPLICATION(post_ops.len() != 0,
                     post_ops.len() == 1 && post_ops.entry_[0].is_sum(false)),
             VERBOSE_UNSUPPORTED_POSTOP);
 
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
         if (!attr->scales_.has_default_values(arg))
-            VDISPATCH_REORDER(
+            VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
                     attr->scales_.get_mask(arg) == 0, VERBOSE_UNSUPPORTED_ATTR);
     }
 
@@ -218,14 +239,14 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
     // blocked more than once, e.g. `8a16b2a`). Exactly one side must be plain.
     const bool src_plain = input_d.is_plain();
     const bool dst_plain = output_d.is_plain();
-    VDISPATCH_REORDER(src_plain != dst_plain, VERBOSE_TENSOR_FORMAT_MISMATCH,
-            "src", "dst");
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked, src_plain != dst_plain,
+            VERBOSE_TENSOR_FORMAT_MISMATCH, "src", "dst");
 
     const auto &blocked_d = src_plain ? output_d : input_d;
     const char *blocked_arg = src_plain ? "dst" : "src";
     const auto &blk = blocked_d.blocking_desc();
-    VDISPATCH_REORDER(blk.inner_nblks >= 1, VERBOSE_UNSUPPORTED_TENSOR_LAYOUT,
-            blocked_arg);
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked, blk.inner_nblks >= 1,
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
 
     // Collect the distinct blocked logical dims. One or two are supported;
     // three or more (`d1 == -2`) are not.
@@ -235,7 +256,8 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
         if (d == d0 || d == d1) continue;
         d1 = d1 == -1 ? d : -2;
     }
-    VDISPATCH_REORDER(d1 != -2, VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked, d1 != -2,
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
     if (d1 >= 0 && d0 > d1) nstl::swap(d0, d1);
 
     const int ndims = blocked_d.ndims();
@@ -244,9 +266,9 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
         // `ndims >= 3` guarantees the innermost logical dim is distinct from
         // the blocked one, which the kernel iterates as its contiguous inner
         // loop.
-        VDISPATCH_REORDER(utils::one_of(d0, 0, 1),
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked, utils::one_of(d0, 0, 1),
                 VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
-        VDISPATCH_REORDER(ndims >= 3 && ndims <= 6,
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked, ndims >= 3 && ndims <= 6,
                 VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
     } else {
         // Two blocked dims anchored at dims {0,1} (plain weights, e.g.
@@ -255,14 +277,61 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
         // `ndims >= d1 + 2` guarantees a trailing non-blocked innermost dim.
         const bool ab = d0 == 0 && d1 == 1;
         const bool bc = d0 == 1 && d1 == 2;
-        VDISPATCH_REORDER(
-                ab || bc, VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
-        VDISPATCH_REORDER(ndims >= d1 + 2 && ndims <= (ab ? 5 : 6),
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked, ab || bc,
+                VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
+        VDISPATCH_SIMPLE_REORDER(plain_to_blocked,
+                ndims >= d1 + 2 && ndims <= (ab ? 5 : 6),
                 VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, blocked_arg);
     }
 
     // Compensation buffers are handled by `plain_to_dense_comp` only.
-    VDISPATCH_REORDER(!output_d.is_additional_buffer(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_blocked, !output_d.is_additional_buffer(),
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
+
+    return status::success;
+}
+
+status_t simple_reorder_t::pd_t::is_plain_to_plain(const engine_t *engine,
+        const memory_desc_wrapper &input_d, const memory_desc_wrapper &output_d,
+        const primitive_attr_t *attr) {
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+            !input_d.has_runtime_dims_or_strides(),
+            VERBOSE_RUNTIMEDIM_UNSUPPORTED);
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+            !output_d.has_runtime_dims_or_strides(),
+            VERBOSE_RUNTIMEDIM_UNSUPPORTED);
+
+    using skip_mask_t = primitive_attr_t::skip_mask_t;
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+            attr->has_default_values(
+                    skip_mask_t::scales | skip_mask_t::post_ops),
+            VERBOSE_UNSUPPORTED_ATTR);
+
+    const auto &post_ops = attr->post_ops_;
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+            IMPLICATION(post_ops.len() != 0,
+                    post_ops.len() == 1 && post_ops.entry_[0].is_sum(false)),
+            VERBOSE_UNSUPPORTED_POSTOP);
+
+    for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
+        VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+                attr->scales_.has_default_data_type(arg),
+                VERBOSE_UNSUPPORTED_ATTR);
+        VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+                attr->scales_.has_default_groups(arg),
+                VERBOSE_UNSUPPORTED_ATTR);
+        if (!attr->scales_.has_default_values(arg))
+            VDISPATCH_SIMPLE_REORDER(plain_to_plain,
+                    attr->scales_.get_mask(arg) == 0, VERBOSE_UNSUPPORTED_ATTR);
+    }
+
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain, input_d.is_plain(),
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain, output_d.is_plain(),
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
+
+    // Compensation buffers are handled by `plain_to_dense_comp` only.
+    VDISPATCH_SIMPLE_REORDER(plain_to_plain, !output_d.is_additional_buffer(),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
 
     return status::success;
@@ -274,30 +343,34 @@ status_t simple_reorder_t::pd_t::is_plain_to_blocked(const engine_t *engine,
 status_t simple_reorder_t::pd_t::is_blocked_to_blocked(const engine_t *engine,
         const memory_desc_wrapper &input_d, const memory_desc_wrapper &output_d,
         const primitive_attr_t *attr) {
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
     // Only per-tensor (mask 0), default data type and default groups scales,
     // plus an optional sum post-op, are supported; zero points are not. The
     // skip mask implicitly rejects non-default zero points.
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(
-                              skip_mask_t::scales | skip_mask_t::post_ops),
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            attr->has_default_values(
+                    skip_mask_t::scales | skip_mask_t::post_ops),
             VERBOSE_UNSUPPORTED_ATTR);
 
     const auto &post_ops = attr->post_ops_;
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
             IMPLICATION(post_ops.len() != 0,
                     post_ops.len() == 1 && post_ops.entry_[0].is_sum(false)),
             VERBOSE_UNSUPPORTED_POSTOP);
 
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
         if (!attr->scales_.has_default_values(arg))
-            VDISPATCH_REORDER(
+            VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
                     attr->scales_.get_mask(arg) == 0, VERBOSE_UNSUPPORTED_ATTR);
     }
 
@@ -306,29 +379,36 @@ status_t simple_reorder_t::pd_t::is_blocked_to_blocked(const engine_t *engine,
     // size (e.g. nChw8c <-> nChw16c). Both sides must be blocked exactly once,
     // over the same single logical dim, with different block sizes. Equal block
     // sizes would make the layouts identical and are served by `direct_copy`.
-    VDISPATCH_REORDER(!input_d.is_plain() && !output_d.is_plain(),
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            !input_d.is_plain() && !output_d.is_plain(),
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
 
     const auto &iblk = input_d.blocking_desc();
     const auto &oblk = output_d.blocking_desc();
-    VDISPATCH_REORDER(iblk.inner_nblks == 1 && oblk.inner_nblks == 1,
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            iblk.inner_nblks == 1 && oblk.inner_nblks == 1,
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
 
     // The channel dim is dim 1 for every blocked activation layout (nCw/nChw/
     // nCdhw). Anchoring on it keeps this kernel scoped to activations.
-    VDISPATCH_REORDER(iblk.inner_idxs[0] == 1 && oblk.inner_idxs[0] == 1,
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            iblk.inner_idxs[0] == 1 && oblk.inner_idxs[0] == 1,
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
-    VDISPATCH_REORDER(iblk.inner_blks[0] != oblk.inner_blks[0],
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            iblk.inner_blks[0] != oblk.inner_blks[0],
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
 
-    VDISPATCH_REORDER(input_d.ndims() == output_d.ndims(),
-            VERBOSE_INCONSISTENT_NDIMS, "src", "dst");
-    VDISPATCH_REORDER(input_d.ndims() >= 3 && input_d.ndims() <= 5,
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            input_d.ndims() == output_d.ndims(), VERBOSE_INCONSISTENT_NDIMS,
+            "src", "dst");
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            input_d.ndims() >= 3 && input_d.ndims() <= 5,
             VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
 
     // Compensation buffers are handled by `plain_to_dense_comp` only.
-    VDISPATCH_REORDER(!output_d.is_additional_buffer(),
-            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
+    VDISPATCH_SIMPLE_REORDER(blocked_to_blocked,
+            !output_d.is_additional_buffer(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT,
+            "dst");
 
     return status::success;
 }
@@ -339,10 +419,11 @@ status_t simple_reorder_t::pd_t::is_plain_to_dense_comp(const engine_t *engine,
     using namespace data_type;
     using namespace memory_extra_flags;
 
-    VDISPATCH_REORDER(!input_d.has_runtime_dims_or_strides(),
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+            !input_d.has_runtime_dims_or_strides(),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
-    // This kernel owns the s8 convolution-weights reorders that must fill an
+    // This kernel owns the int8 convolution-weights reorders that must fill an
     // appended compensation buffer: s8s8 and/or asymmetric-src (zero-point).
     // An optional scale adjustment may accompany them; any other extra flag is
     // out of scope.
@@ -352,33 +433,38 @@ status_t simple_reorder_t::pd_t::is_plain_to_dense_comp(const engine_t *engine,
     const auto &extra = output_d.extra();
     const bool req_s8s8 = extra.flags & compensation_conv_s8s8;
     const bool req_asymm = extra.flags & compensation_conv_asymmetric_src;
-    VDISPATCH_REORDER(
-            req_s8s8 || req_asymm, VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, req_s8s8 || req_asymm,
+            VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
     const uint64_t supported = compensation_conv_s8s8
             | compensation_conv_asymmetric_src | scale_adjust;
-    VDISPATCH_REORDER(
-            !(extra.flags & ~supported), VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, !(extra.flags & ~supported),
+            VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
     // When both compensations are present they must share the same mask so a
     // single comp index space addresses both buffers.
-    VDISPATCH_REORDER(
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
             IMPLICATION(req_s8s8 && req_asymm,
                     extra.compensation_mask == extra.asymm_compensation_mask),
             VERBOSE_UNSUPPORTED_MD_FLAG, "extra");
 
-    VDISPATCH_REORDER(
-            input_d.is_plain(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, input_d.is_plain(),
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
     // The dst may be plain (e.g. `wigo`) or blocked (e.g. `OIhw4i16o4i`); both
     // reduce to the same dense `off_v` addressing. Only the data type is pinned.
-    VDISPATCH_REORDER(output_d.data_type() == s8, VERBOSE_UNSUPPORTED_DT);
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+            utils::one_of(output_d.data_type(), s8, u8),
+            VERBOSE_UNSUPPORTED_DT);
 
     // Only scales are supported (any mask); no post-ops / zero points.
     using skip_mask_t = primitive_attr_t::skip_mask_t;
-    VDISPATCH_REORDER(attr->has_default_values(skip_mask_t::scales),
+    VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+            attr->has_default_values(skip_mask_t::scales),
             VERBOSE_UNSUPPORTED_ATTR);
     for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
-        VDISPATCH_REORDER(attr->scales_.has_default_data_type(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+                attr->scales_.has_default_data_type(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
-        VDISPATCH_REORDER(attr->scales_.has_default_groups(arg),
+        VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp,
+                attr->scales_.has_default_groups(arg),
                 VERBOSE_UNSUPPORTED_ATTR);
     }
 
@@ -396,7 +482,8 @@ status_t simple_reorder_t::pd_t::is_plain_to_dense_comp(const engine_t *engine,
         int nblk = 0;
         for (int i = 0; i < blk.inner_nblks; ++i)
             if (blk.inner_idxs[i] == d) ++nblk;
-        VDISPATCH_REORDER(nblk <= 1, VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
+        VDISPATCH_SIMPLE_REORDER(plain_to_dense_comp, nblk <= 1,
+                VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
     }
 
     return status::success;
@@ -407,6 +494,8 @@ status_t simple_reorder_t::execute(const exec_ctx_t &ctx) const {
         case pd_t::kernel_kind_t::direct_copy: return execute_direct_copy(ctx);
         case pd_t::kernel_kind_t::plain_to_blocked:
             return execute_plain_to_blocked(ctx);
+        case pd_t::kernel_kind_t::plain_to_plain:
+            return execute_plain_to_plain(ctx);
         case pd_t::kernel_kind_t::blocked_to_blocked:
             return execute_blocked_to_blocked(ctx);
         case pd_t::kernel_kind_t::plain_to_dense_comp:
@@ -567,9 +656,17 @@ status_t simple_reorder_t::execute_plain_to_blocked(
             bs1 *= blk.inner_blks[i];
     }
 
-    // The blocked dst holds zero padding in the inner block tail; let the common
-    // infrastructure handle it generically.
-    ctx.zero_pad_output(DNNL_ARG_TO);
+    // Plain->blocked visits every padded block, so the kernel zeroes block tails
+    // while their cache lines are hot. The generic zero-padding routine resolves
+    // each padded element's offset individually, which is far slower for
+    // multi-block layouts. Padding on non-blocked dims isn't visited by the
+    // kernel and is left to the generic routine.
+    bool kernel_zero_pads = to_blocked;
+    for (int d = 0; d < ndims; ++d)
+        if (d != d0 && d != d1
+                && blocked_d.padded_dims()[d] != blocked_d.dims()[d])
+            kernel_zero_pads = false;
+    if (!kernel_zero_pads) ctx.zero_pad_output(DNNL_ARG_TO);
 
     const void *src_scales
             = CTX_IN_MEM(const void *, DNNL_ARG_ATTR_SCALES | DNNL_ARG_FROM);
@@ -589,20 +686,35 @@ status_t simple_reorder_t::execute_plain_to_blocked(
     const dim_t *flat_strides = flat_d.blocking_desc().strides;
     const dim_t *blkd_strides = blk.strides;
 
-    // The innermost logical dim is non-blocked and iterated as the contiguous
-    // inner loop; the block positions are iterated inside it.
-    const dim_t L = dims[last];
-    const dim_t l_flat_stride = flat_strides[last];
-    const dim_t l_blk_stride = blkd_strides[last];
+    // The `l` loop runs over the non-blocked, non-unit dim with the smallest
+    // plain-side stride so the plain side is walked along its most contiguous
+    // dim. The `ndims` checks in `is_plain_to_blocked` guarantee the last dim
+    // is non-blocked, so it serves as the fallback.
+    int ldim = last;
+    for (int d = 0; d < ndims; ++d) {
+        if (d == d0 || d == d1 || dims[d] == 1) continue;
+        if (dims[ldim] == 1 || flat_strides[d] < flat_strides[ldim]) ldim = d;
+    }
+    const dim_t L = dims[ldim];
+    const dim_t l_flat_stride = flat_strides[ldim];
+    const dim_t l_blk_stride = blkd_strides[ldim];
     const dim_t d0_flat_stride = flat_strides[d0];
     const dim_t d1_flat_stride = d1 >= 0 ? flat_strides[d1] : 0;
+    const dim_t dst_dt_sz = output_d.data_type_size();
+    // Without scales, a sum, or a data type change, element bits transfer
+    // unchanged, so a bitwise element copy avoids the float load/convert/store
+    // round trip, which is costly for software-converted types like f8.
+    const bool pure_copy = src_dt == dst_dt && !with_src_scales
+            && !with_dst_scales && beta == 0.f;
 
-    // Outer iteration space: every dim but the innermost one. Blocked dims
-    // iterate over their outer blocks; the rest over their full extent.
+    // Outer iteration space: every dim but `ldim`. Blocked dims iterate over
+    // their outer blocks; the rest over their full extent.
     dims_t outer_dims = {0};
     dim_t outer_work = 1;
-    for (int d = 0; d < last; ++d) {
-        if (d == d0)
+    for (int d = 0; d < ndims; ++d) {
+        if (d == ldim)
+            outer_dims[d] = 1;
+        else if (d == d0)
             outer_dims[d] = pdims[d] / bs0;
         else if (d == d1)
             outer_dims[d] = pdims[d] / bs1;
@@ -631,11 +743,48 @@ status_t simple_reorder_t::execute_plain_to_blocked(
         const float beta_scaled = with_dst_scales ? beta / dst_scale : beta;
 
         auto convert = [&](dim_t in_off, dim_t out_off) {
+            if (pure_copy) {
+                switch (dst_dt_sz) {
+                    case 1:
+                        reinterpret_cast<uint8_t *>(output)[out_off]
+                                = reinterpret_cast<const uint8_t *>(
+                                        input)[in_off];
+                        break;
+                    case 2:
+                        reinterpret_cast<uint16_t *>(output)[out_off]
+                                = reinterpret_cast<const uint16_t *>(
+                                        input)[in_off];
+                        break;
+                    case 4:
+                        reinterpret_cast<uint32_t *>(output)[out_off]
+                                = reinterpret_cast<const uint32_t *>(
+                                        input)[in_off];
+                        break;
+                    default: assert(!"unexpected data type size");
+                }
+                return;
+            }
             float d = alpha * io::load_float_value(src_dt, input, in_off);
             if (beta_scaled != 0.f)
                 d += beta_scaled
                         * io::load_float_value(dst_dt, output, out_off);
             io::store_float_value(dst_dt, d, output, out_off);
+        };
+
+        // Padding is a large share of the output for big unequal blocks, and a
+        // size-dispatched store avoids a `memset` call per padded element.
+        auto zero = [&](dim_t out_off) {
+            switch (dst_dt_sz) {
+                case 1: reinterpret_cast<uint8_t *>(output)[out_off] = 0; break;
+                case 2:
+                    reinterpret_cast<uint16_t *>(output)[out_off] = 0;
+                    break;
+                case 4:
+                    reinterpret_cast<uint32_t *>(output)[out_off] = 0;
+                    break;
+                default:
+                    std::memset(output + out_off * dst_dt_sz, 0, dst_dt_sz);
+            }
         };
 
         // With two blocked dims the within-block offset is a nested function of
@@ -673,13 +822,13 @@ status_t simple_reorder_t::execute_plain_to_blocked(
             // Decode the flat outer index into per-dimension coordinates.
             dims_t cur = {0};
             dim_t rem = w;
-            for (int d = last - 1; d >= 0; --d) {
+            for (int d = ndims - 1; d >= 0; --d) {
                 cur[d] = rem % outer_dims[d];
                 rem /= outer_dims[d];
             }
 
             dim_t base_flat = 0, base_blk = 0;
-            for (int d = 0; d < last; ++d) {
+            for (int d = 0; d < ndims; ++d) {
                 dim_t flat_coord;
                 if (d == d0)
                     flat_coord = cur[d] * bs0;
@@ -697,22 +846,176 @@ status_t simple_reorder_t::execute_plain_to_blocked(
                     ? nstl::min<dim_t>(bs1, dims[d1] - cur[d1] * bs1)
                     : 1;
 
-            for (dim_t l = 0; l < L; ++l) {
-                const dim_t flat_l = base_flat + l * l_flat_stride;
-                const dim_t blk_l = base_blk + l * l_blk_stride;
-                for_(dim_t p0 = 0; p0 < block0; ++p0)
-                for (dim_t p1 = 0; p1 < block1; ++p1) {
-                    const dim_t flat_off = flat_l + p0 * d0_flat_stride
-                            + p1 * d1_flat_stride;
-                    const dim_t blkd_off = blk_l
-                            + (d1 >= 0 ? within_tbl[(size_t)p0 * bs1 + p1]
-                                       : p0);
-                    if (to_blocked)
-                        convert(flat_off, blkd_off);
-                    else
-                        convert(blkd_off, flat_off);
+            // `l` runs innermost in both directions so each plain-side
+            // position is touched as a contiguous run along its smallest-stride
+            // dim. Block positions innermost would make every access jump by a
+            // blocked dim's plain stride, touching a new page per element.
+            for_(dim_t p0 = 0; p0 < bs0; ++p0)
+            for (dim_t p1 = 0; p1 < bs1; ++p1) {
+                const dim_t blkd_p = base_blk
+                        + (d1 >= 0 ? within_tbl[(size_t)p0 * bs1 + p1] : p0);
+                if (p0 >= block0 || p1 >= block1) {
+                    if (!to_blocked) continue;
+                    for (dim_t l = 0; l < L; ++l)
+                        zero(blkd_p + l * l_blk_stride);
+                    continue;
+                }
+                const dim_t flat_p
+                        = base_flat + p0 * d0_flat_stride + p1 * d1_flat_stride;
+                if (to_blocked) {
+                    for (dim_t l = 0; l < L; ++l)
+                        convert(flat_p + l * l_flat_stride,
+                                blkd_p + l * l_blk_stride);
+                } else {
+                    for (dim_t l = 0; l < L; ++l)
+                        convert(blkd_p + l * l_blk_stride,
+                                flat_p + l * l_flat_stride);
                 }
             }
+        }
+    });
+    return status::success;
+}
+
+status_t simple_reorder_t::execute_plain_to_plain(const exec_ctx_t &ctx) const {
+    auto input = CTX_IN_MEM(const char *, DNNL_ARG_FROM);
+    auto output = CTX_OUT_MEM(char *, DNNL_ARG_TO);
+    const auto input_d = ctx.memory_mdw(DNNL_ARG_FROM, pd()->src_md());
+    const auto output_d = ctx.memory_mdw(DNNL_ARG_TO, pd()->dst_md());
+    const auto src_dt = input_d.data_type();
+    const auto dst_dt = output_d.data_type();
+
+    // A plain dst may still carry user-defined padded dims.
+    ctx.zero_pad_output(DNNL_ARG_TO);
+
+    const void *src_scales
+            = CTX_IN_MEM(const void *, DNNL_ARG_ATTR_SCALES | DNNL_ARG_FROM);
+    const void *dst_scales
+            = CTX_IN_MEM(const void *, DNNL_ARG_ATTR_SCALES | DNNL_ARG_TO);
+    const auto src_scales_dt
+            = ctx.memory_mdw(DNNL_ARG_ATTR_SCALES | DNNL_ARG_FROM).data_type();
+    const auto dst_scales_dt
+            = ctx.memory_mdw(DNNL_ARG_ATTR_SCALES | DNNL_ARG_TO).data_type();
+    const auto &scales = pd()->attr()->scales_;
+    const bool with_src_scales = !scales.has_default_values(DNNL_ARG_FROM);
+    const bool with_dst_scales = !scales.has_default_values(DNNL_ARG_TO);
+    const float beta = pd()->beta();
+
+    if (input_d.nelems() == 0) return status::success;
+
+    // Ordering dims by descending dst stride makes the innermost loop walk dst
+    // contiguously, keeping stores sequential. Unit dims don't affect
+    // addressing, and neighbors contiguous with each other on both sides are
+    // merged, so the per-row index decoding stays as shallow as the layouts
+    // allow.
+    const dims_t &dims = input_d.dims();
+    const dim_t *src_strides = input_d.blocking_desc().strides;
+    const dim_t *dst_strides = output_d.blocking_desc().strides;
+    int perm[DNNL_MAX_NDIMS] = {0};
+    int nperm = 0;
+    for (int d = 0; d < input_d.ndims(); ++d)
+        if (dims[d] != 1) perm[nperm++] = d;
+    // Breaking dst stride ties by src stride keeps the order deterministic and
+    // places src-outer dims first, as the merge check below expects.
+    std::sort(perm, perm + nperm, [&](int a, int b) {
+        if (dst_strides[a] != dst_strides[b])
+            return dst_strides[a] > dst_strides[b];
+        return src_strides[a] > src_strides[b];
+    });
+
+    dim_t ns[DNNL_MAX_NDIMS] = {1};
+    dim_t is[DNNL_MAX_NDIMS] = {0};
+    dim_t os[DNNL_MAX_NDIMS] = {0};
+    int nd = 0;
+    for (int i = 0; i < nperm; ++i) {
+        const int d = perm[i];
+        const bool mergeable = nd > 0 && is[nd - 1] == src_strides[d] * dims[d]
+                && os[nd - 1] == dst_strides[d] * dims[d];
+        if (!mergeable) ns[nd++] = 1;
+        ns[nd - 1] *= dims[d];
+        is[nd - 1] = src_strides[d];
+        os[nd - 1] = dst_strides[d];
+    }
+    // A single-element tensor leaves no non-unit dims to iterate.
+    if (nd == 0) nd = 1;
+
+    const int last = nd - 1;
+    const dim_t L = ns[last];
+    const dim_t l_is = is[last];
+    const dim_t l_os = os[last];
+    dim_t outer_work = 1;
+    for (int i = 0; i < last; ++i)
+        outer_work *= ns[i];
+    const dim_t work_amount = outer_work * L;
+
+    // Without scales, a sum, or a data type change, element bits transfer
+    // unchanged, so a `memcpy` of unit-stride rows avoids the float
+    // load/convert/store round trip, which is costly for software-converted
+    // types like f8.
+    const bool pure_copy = src_dt == dst_dt && !with_src_scales
+            && !with_dst_scales && beta == 0.f && l_is == 1 && l_os == 1;
+    const dim_t dt_sz = input_d.data_type_size();
+
+    // Offsets below are computed from strides only, so each base is advanced to
+    // its own logical element 0 here.
+    input += input_d.offset0() * input_d.data_type_size();
+    output += output_d.offset0() * output_d.data_type_size();
+
+    parallel(0, [=](const int ithr, const int nthr) {
+        const float src_scale = with_src_scales
+                ? io::load_float_value(src_scales_dt, src_scales, 0)
+                : 1.f;
+        const float dst_scale = with_dst_scales
+                ? io::load_float_value(dst_scales_dt, dst_scales, 0)
+                : 1.f;
+        const float alpha = src_scale / dst_scale;
+        // Folding `1 / dst_scale` into `alpha` requires scaling the sum term
+        // the same way, since `(src_scale * src + beta * dst) / dst_scale !=
+        // alpha * src + beta * dst`.
+        const float beta_scaled = with_dst_scales ? beta / dst_scale : beta;
+
+        auto convert = [&](dim_t in_off, dim_t out_off) {
+            if (src_dt == data_type::e8m0) {
+                // A minimal e8m0 value gets flushed to 0 by any compiler if a
+                // floating-point operation or comparison is applied around it.
+                const float s = io::load_float_value(src_dt, input, in_off);
+                io::store_float_value(dst_dt, s, output, out_off);
+            } else {
+                float d = alpha * io::load_float_value(src_dt, input, in_off);
+                if (beta_scaled != 0.f)
+                    d += beta_scaled
+                            * io::load_float_value(dst_dt, output, out_off);
+                io::store_float_value(dst_dt, d, output, out_off);
+            }
+        };
+
+        dim_t start {0}, end {0};
+        balance211(work_amount, nthr, ithr, start, end);
+        dim_t w = start / L;
+        dim_t l_s = start % L;
+        while (start < end) {
+            const dim_t l_e = nstl::min(L, l_s + (end - start));
+
+            dim_t base_i = 0, base_o = 0;
+            dim_t rem = w;
+            for (int i = last - 1; i >= 0; --i) {
+                const dim_t coord = rem % ns[i];
+                rem /= ns[i];
+                base_i += coord * is[i];
+                base_o += coord * os[i];
+            }
+
+            if (pure_copy) {
+                std::memcpy(output + (base_o + l_s) * dt_sz,
+                        input + (base_i + l_s) * dt_sz, (l_e - l_s) * dt_sz);
+            } else {
+                for (dim_t l = l_s; l < l_e; ++l)
+                    convert(base_i + l * l_is, base_o + l * l_os);
+            }
+
+            start += l_e - l_s;
+            l_s = 0;
+            ++w;
         }
     });
     return status::success;
@@ -978,17 +1281,18 @@ inline void advance_reduction(const plain_to_dense_comp_ctx_t &c, dims_t &pos,
 // irrelevant: `acc` is a sum and each dst element is written exactly once.
 // (When the stride-1 src dim is itself compensated, the cache-blocked sibling
 // kernel below is used instead.)
-template <data_type_t src_dt>
+template <data_type_t src_dt, data_type_t dst_dt>
 void run_plain_to_dense_comp(const plain_to_dense_comp_ctx_t &c,
         const memory_desc_wrapper &src_mdw,
         const memory_desc_wrapper &dst_mdw) {
+    using dst_t = typename prec_traits_t<dst_dt>::type;
     const int ndims = dst_mdw.ndims();
     const dims_t &dims = dst_mdw.dims(); // real (non-padded) dims
     const data_type_t src_dt_rt = src_mdw.data_type();
     parallel(0, [=](const int ithr, const int nthr) {
         dim_t start {0}, end {0};
         balance211(c.comp_work, nthr, ithr, start, end);
-        int8_t *const out8 = reinterpret_cast<int8_t *>(c.output);
+        dst_t *const out8 = reinterpret_cast<dst_t *>(c.output);
         dims_t pos = {0};
         for (dim_t comp_idx = start; comp_idx < end; ++comp_idx) {
             // Decode the masked coordinates (padded) from the comp index.
@@ -1037,10 +1341,10 @@ void run_plain_to_dense_comp(const plain_to_dense_comp_ctx_t &c,
                         : scale_factor(c, ndims, dims, pos);
                 const float v = alpha
                         * load_src_val<src_dt>(c, src_dt_rt, in_comp + in_red);
-                // `dst_dt` is pinned to s8 (see `is_plain_to_dense_comp`), so
+                // `dst_dt` is pinned to int8 (see `is_plain_to_dense_comp`), so
                 // quantize once in-register, store the byte, and accumulate the
                 // same value instead of storing and reloading it from memory.
-                const int8_t q = q10n::saturate_and_round<int8_t>(v);
+                const dst_t q = q10n::saturate_and_round<dst_t>(v);
                 out8[out_comp + out_red] = q;
                 acc += q;
 
@@ -1066,10 +1370,11 @@ void run_plain_to_dense_comp(const plain_to_dense_comp_ctx_t &c,
 // constant without capturing it.
 constexpr dim_t block_columns = 64;
 
-template <data_type_t src_dt>
+template <data_type_t src_dt, data_type_t dst_dt>
 void run_plain_to_dense_comp_tiled(const plain_to_dense_comp_ctx_t &c,
         const memory_desc_wrapper &src_mdw,
         const memory_desc_wrapper &dst_mdw) {
+    using dst_t = typename prec_traits_t<dst_dt>::type;
     const int ndims = dst_mdw.ndims();
     const dims_t &dims = dst_mdw.dims(); // real (non-padded) dims
     const data_type_t src_dt_rt = src_mdw.data_type();
@@ -1094,7 +1399,7 @@ void run_plain_to_dense_comp_tiled(const plain_to_dense_comp_ctx_t &c,
     parallel(0, [=](const int ithr, const int nthr) {
         dim_t start {0}, end {0};
         balance211(work, nthr, ithr, start, end);
-        int8_t *const out8 = reinterpret_cast<int8_t *>(c.output);
+        dst_t *const out8 = reinterpret_cast<dst_t *>(c.output);
         dims_t pos = {0};
         float alpha_tile[block_columns];
         int32_t acc[block_columns];
@@ -1158,7 +1463,7 @@ void run_plain_to_dense_comp_tiled(const plain_to_dense_comp_ctx_t &c,
                     const float v = alpha
                             * load_src_val<src_dt>(
                                     c, src_dt_rt, in_r + c.in_tab[icd][col]);
-                    const int8_t q = q10n::saturate_and_round<int8_t>(v);
+                    const dst_t q = q10n::saturate_and_round<dst_t>(v);
                     out8[out_r + c.out_tab[icd][col]] = q;
                     acc[j] += q;
                 }
@@ -1390,12 +1695,19 @@ status_t simple_reorder_t::execute_plain_to_dense_comp(
     c.inner_comp_dim = inner_comp_dim;
 
     using namespace data_type;
-#define DISPATCH_COMP(dt) \
+#define DISPATCH_COMP_DST(sdt, ddt) \
     do { \
         if (inner_comp_dim >= 0) \
-            run_plain_to_dense_comp_tiled<dt>(c, input_d, output_d); \
+            run_plain_to_dense_comp_tiled<sdt, ddt>(c, input_d, output_d); \
         else \
-            run_plain_to_dense_comp<dt>(c, input_d, output_d); \
+            run_plain_to_dense_comp<sdt, ddt>(c, input_d, output_d); \
+    } while (0)
+#define DISPATCH_COMP(dt) \
+    do { \
+        if (output_d.data_type() == u8) \
+            DISPATCH_COMP_DST(dt, u8); \
+        else \
+            DISPATCH_COMP_DST(dt, s8); \
     } while (0)
     switch (src_dt) {
         case f32: DISPATCH_COMP(f32); break;
@@ -1409,6 +1721,7 @@ status_t simple_reorder_t::execute_plain_to_dense_comp(
         default: DISPATCH_COMP(undef); break;
     }
 #undef DISPATCH_COMP
+#undef DISPATCH_COMP_DST
     return status::success;
 }
 

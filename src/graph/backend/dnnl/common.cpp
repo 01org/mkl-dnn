@@ -498,16 +498,8 @@ std::shared_ptr<value_t> insert_empty_workspace(std::shared_ptr<op_t> &op) {
 }
 
 dnnl::memory::format_tag get_format_tag(const dnnl::memory::desc &md) {
-    std::string blk_tag = md2fmt_tag_str(md.get());
-
-    dnnl::memory::format_tag format_tag = dnnl::memory::format_tag::undef;
-    for (size_t tag = 0; tag < dnnl_format_tag_last; ++tag) {
-        if (dnnl_fmt_tag2str((dnnl_format_tag_t)tag) == blk_tag) {
-            format_tag = static_cast<dnnl::memory::format_tag>(tag);
-            break;
-        }
-    }
-    return format_tag;
+    return static_cast<dnnl::memory::format_tag>(
+            str2fmt_tag(md2fmt_tag_str(md.get())));
 }
 
 size_t generate_constant_md_hash(

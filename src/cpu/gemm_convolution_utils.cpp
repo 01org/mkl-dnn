@@ -1062,64 +1062,60 @@ status_t init_conf(conv_gemm_conf_t &jcp,
                 jcp.stride_h, jcp.stride_w, jcp.od, jcp.oh, jcp.ow);
     }
 
-    const auto set_or_check_tags
-            = [&](format_tag_t desired_src_tag, format_tag_t desired_dst_tag,
-                      bool is_src_s8) -> status_t {
+    const auto set_or_check_tags = [&](format_tag_t desired_tag, bool is_src_s8,
+                                           bool allow_ncx) -> status_t {
         using namespace format_tag;
-        auto src_tag = any, dst_tag = any;
+        const auto dat_tag_nxc = utils::pick(ndims - 3, nwc, nhwc, ndhwc);
+        const auto dat_tag_ncx = utils::pick(ndims - 3, ncw, nchw, ncdhw);
+        const bool src_is_any = src_d.format_kind() == format_kind::any;
+        const bool dst_is_any = dst_d.format_kind() == format_kind::any;
 
-        if (src_d.format_kind() == format_kind::any) {
-            CHECK(memory_desc_init_by_tag(src_md, desired_src_tag));
-            src_tag = desired_src_tag;
-        } else {
-            src_tag = src_d.mb_stride_relaxed_match(
-                    nwc, nhwc, ndhwc, ncw, nchw, ncdhw);
-        }
+        auto try_tag = [&](format_tag_t tag) -> status_t {
+            if (!src_is_any && src_d.mb_stride_relaxed_match(tag) != tag)
+                return status::unimplemented;
+            if (!dst_is_any && dst_d.mb_stride_relaxed_match(tag) != tag)
+                return status::unimplemented;
 
-        if (dst_d.format_kind() == format_kind::any) {
-            CHECK(memory_desc_init_by_tag(dst_md, desired_dst_tag));
-            dst_tag = desired_dst_tag;
-        } else {
-            dst_tag = dst_d.mb_stride_relaxed_match(
-                    nwc, nhwc, ndhwc, ncw, nchw, ncdhw);
-        }
+            const bool is_nspc = tag == dat_tag_nxc;
+            memory_desc_t want_wei_md = weights_md;
+            const auto wei_tag = is_nspc
+                    ? (with_groups ? utils::pick(ndims - 3, wigo, hwigo, dhwigo)
+                                   : utils::pick(ndims - 3, wio, hwio, dhwio))
+                    : (with_groups ? utils::pick(ndims - 3, goiw, goihw, goidhw)
+                                   : utils::pick(ndims - 3, oiw, oihw, oidhw));
+            CHECK(memory_desc_init_by_tag(want_wei_md, wei_tag));
 
-        if (src_tag == format_tag::undef || dst_tag == format_tag::undef)
-            return status::unimplemented;
-        if (src_tag != dst_tag) return status::unimplemented;
+            if (is_src_s8) {
+                want_wei_md.extra.flags = 0
+                        | memory_extra_flags::compensation_conv_s8s8
+                        | memory_extra_flags::scale_adjust;
+                want_wei_md.extra.compensation_mask
+                        = (1 << 0) + (with_groups ? (1 << 1) : 0);
+                want_wei_md.extra.scale_adjust
+                        = platform::s8s8_weights_scale_factor();
+            }
 
-        if (jcp.with_bias && bias_md.format_kind == format_kind::any)
-            CHECK(memory_desc_init_by_tag(bias_md, x));
+            if (jcp.zp.src_exists)
+                set_zp_src_comp_flags(want_wei_md, with_groups);
 
-        const bool is_nspc = utils::one_of(src_tag, nwc, nhwc, ndhwc);
-        jcp.is_nspc = is_nspc;
+            if (weights_md.format_kind != format_kind::any
+                    && want_wei_md != weights_md)
+                return status::unimplemented;
 
-        memory_desc_t want_wei_md = weights_md;
-        auto wei_tag = is_nspc
-                ? (with_groups ? utils::pick(ndims - 3, wigo, hwigo, dhwigo)
-                               : utils::pick(ndims - 3, wio, hwio, dhwio))
-                : (with_groups ? utils::pick(ndims - 3, goiw, goihw, goidhw)
-                               : utils::pick(ndims - 3, oiw, oihw, oidhw));
-        CHECK(memory_desc_init_by_tag(want_wei_md, wei_tag));
-
-        if (is_src_s8) {
-            want_wei_md.extra.flags = 0
-                    | memory_extra_flags::compensation_conv_s8s8
-                    | memory_extra_flags::scale_adjust;
-            want_wei_md.extra.compensation_mask
-                    = (1 << 0) + (with_groups ? (1 << 1) : 0);
-            want_wei_md.extra.scale_adjust
-                    = platform::s8s8_weights_scale_factor();
-        }
-
-        if (jcp.zp.src_exists) set_zp_src_comp_flags(want_wei_md, with_groups);
-
-        if (weights_md.format_kind == format_kind::any) {
-            weights_md = want_wei_md;
+            if (src_is_any) CHECK(memory_desc_init_by_tag(src_md, tag));
+            if (dst_is_any) CHECK(memory_desc_init_by_tag(dst_md, tag));
+            if (jcp.with_bias && bias_md.format_kind == format_kind::any)
+                CHECK(memory_desc_init_by_tag(bias_md, x));
+            if (weights_md.format_kind == format_kind::any)
+                weights_md = want_wei_md;
+            jcp.is_nspc = is_nspc;
             return status::success;
-        }
-        return (want_wei_md == weights_md) ? status::success
-                                           : status::unimplemented;
+        };
+
+        if (src_is_any || dst_is_any) return try_tag(desired_tag);
+        if (try_tag(dat_tag_nxc) == status::success) return status::success;
+        if (!allow_ncx) return status::unimplemented;
+        return try_tag(dat_tag_ncx);
     };
 
     const bool is_bwd_d = jcp.prop_kind == backward_data;
@@ -1143,8 +1139,8 @@ status_t init_conf(conv_gemm_conf_t &jcp,
                       format_tag::ndhwc)
             : utils::pick(ndims - 3, format_tag::ncw, format_tag::nchw,
                       format_tag::ncdhw);
-    const status_t check_tag_status = set_or_check_tags(default_dat_tag,
-            default_dat_tag, src_md.data_type == data_type::s8);
+    const status_t check_tag_status = set_or_check_tags(
+            default_dat_tag, src_md.data_type == data_type::s8, !is_int8_conv);
     VDISPATCH_CONV_IC(check_tag_status == status::success,
             VERBOSE_UNSUPPORTED_TAG_S, "src");
 
@@ -2137,7 +2133,7 @@ status_t init_conf(conv_gemm_conf_t &jcp,
     jcp.dst_data_type = dst_md.data_type;
     jcp.sum_data_type = jcp.post_ops.get_sum_dt(jcp.dst_data_type);
     jcp.dst_os_stride = dst_d.is_blocking_desc()
-            ? dst_d.blocking_desc().strides[ndims - 1]
+            ? (jcp.is_nspc ? static_cast<size_t>(jcp.ngroups) * jcp.oc : 1)
             : 0;
     jcp.scale_idx_mult = attr.scales_.get_mask(DNNL_ARG_WEIGHTS) > 0;
     jcp.with_dst_scale = !attr.scales_.has_default_values(DNNL_ARG_DST);

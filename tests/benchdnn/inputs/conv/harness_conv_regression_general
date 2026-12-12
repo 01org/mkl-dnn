@@ -519,3 +519,29 @@ g37mb2ic37ih7oc37oh7kh3ph1
 --dir=FWD_I --dt=f32:f32:bf16 --attr-post-ops=abs+relu:-1
 mb67ic16ih7oc176oh4kh6ph2
 mb67ic16ih7oc176oh7kh1ph0
+
+# int8 ic=1 nchw input with nchw dst must not use channels-last gemm conv
+--reset
+--dir=FWD_I --dt=u8:s8:u8 --stag=nchw --dtag=nchw
+mb1ic1ih8oc16oh6kh3ph0
+
+# non-standard strides of unit dims in AMX and GEMM conv
+--reset
+--skip-impl=brg
+--dir=FWD_I --dt=u8:s8:u8 --attr-zero-points=src:common:2 --strides=512x1x64x64::512x1x64x1
+mb1ic64ih8iw1oc64oh8ow1kh3kw1ph1pw0
+--reset
+--dir=FWD_I --dt=u8:s8:u8 --wtag=hwio --strides=64x1x16x16::64x1x16x1
+mb1ic16ih4iw1oc16oh4ow1kh1kw1ph0pw0
+--dir=BWD_D --dt=f32:s8:u8 --strides=64x1x16x1::64x1x16x16
+mb1ic16ih4iw1oc16oh4ow1kh1kw1ph0pw0
+
+# nchw inputs matching both nxc and ncx in AVX2, AVX-512, and GEMM conv
+--reset
+--impl=jit:avx2,jit:avx512_core --dir=FWD_D --dt=f32 --stag=abx --dtag=aBx8b,aBx16b
+mb1ic3ih1oc16oh1kh3ph1
+--impl=jit:avx512_core,jit_bf16 --dt=f32,bf16 --dtag=aBx16b
+mb1ic1ih8oc16oh6kh3ph0
+--reset
+--impl=x64:gemm,gemm:rvv --dir=FWD_D --dt=f32 --stag=nchw --dtag=nchw
+mb1ic1ih8oc16oh6kh3ph0

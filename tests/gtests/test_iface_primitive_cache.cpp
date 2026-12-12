@@ -127,6 +127,55 @@ TEST(primitive_cache_test, TestCacheHit) {
 #endif
     ASSERT_EQ(get_primitive_cache_size(), 2);
 }
+
+TEST(primitive_cache_test, TestConvUnitDimStrides) {
+    SKIP_IF(get_test_engine_kind() != engine::kind::cpu,
+            "Test is CPU specific.");
+
+    using dt = memory::data_type;
+
+    engine eng(engine::kind::cpu, 0);
+    primitive_attr attr;
+    attr.set_scratchpad_mode(scratchpad_mode::user);
+
+    auto check = [&](const memory::desc &src_a, const memory::desc &src_b,
+                         const memory::desc &wei, const memory::desc &dst_a,
+                         const memory::desc &dst_b, const memory::dims &strides,
+                         const memory::dims &pad_l, const memory::dims &pad_r) {
+        set_primitive_cache_capacity(0);
+        set_primitive_cache_capacity(16);
+
+        convolution_forward::primitive_desc pd_a(eng,
+                prop_kind::forward_inference, algorithm::convolution_direct,
+                src_a, wei, memory::desc(), dst_a, strides, pad_l, pad_r, attr);
+        convolution_forward::primitive_desc pd_b(eng,
+                prop_kind::forward_inference, algorithm::convolution_direct,
+                src_b, wei, memory::desc(), dst_b, strides, pad_l, pad_r, attr);
+
+        ASSERT_STREQ(pd_a.impl_info_str(), pd_b.impl_info_str());
+        ASSERT_EQ(pd_a.scratchpad_desc().get_size(),
+                pd_b.scratchpad_desc().get_size());
+
+        convolution_forward prim_a(pd_a);
+        const int cache_size_after_a = get_primitive_cache_size();
+        ASSERT_GE(cache_size_after_a, 1);
+        convolution_forward prim_b(pd_b);
+        ASSERT_EQ(get_primitive_cache_size(), cache_size_after_a);
+    };
+
+    memory::desc io_1d_a({1, 1, 2}, dt::f32, {2, 2, 1});
+    memory::desc io_1d_b({1, 1, 2}, dt::f32, {2, 1, 1});
+    ASSERT_NO_FATAL_FAILURE(check(io_1d_a, io_1d_b,
+            memory::desc({1, 1, 2}, dt::f32, memory::format_tag::any), io_1d_a,
+            io_1d_b, {1}, {0}, {1}));
+
+    memory::desc src_2d_a({1, 1, 8, 8}, dt::f32, {64, 64, 8, 1});
+    memory::desc src_2d_b({1, 1, 8, 8}, dt::f32, {64, 1, 8, 1});
+    memory::desc dst_2d({1, 16, 6, 6}, dt::f32, memory::format_tag::nchw);
+    ASSERT_NO_FATAL_FAILURE(check(src_2d_a, src_2d_b,
+            memory::desc({16, 1, 3, 3}, dt::f32, memory::format_tag::any),
+            dst_2d, dst_2d, {1, 1}, {0, 0}, {0, 0}));
+}
 #endif
 
 } // namespace dnnl

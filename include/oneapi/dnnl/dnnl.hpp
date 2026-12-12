@@ -2866,6 +2866,10 @@ struct memory : public handle<dnnl_memory_t> {
         AcdB2b32a4b = dnnl_AcdB2b32a4b,
         OhwI2i16o4i = dnnl_OhwI2i16o4i,
         OhwI2i32o4i = dnnl_OhwI2i32o4i,
+        AcdB2b16a8b = dnnl_AcdB2b16a8b,
+        AcdB2b32a8b = dnnl_AcdB2b32a8b,
+        OhwI2i16o8i = dnnl_OhwI2i16o8i,
+        OhwI2i32o8i = dnnl_OhwI2i32o8i,
     };
 
     /// A memory descriptor.

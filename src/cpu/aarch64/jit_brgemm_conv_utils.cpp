@@ -51,17 +51,31 @@ bool allow_perf_heuristics(const jit_brgemm_conv_conf_t &jcp) {
     return true;
 }
 
-// MMLA selection: kernel requirements and supported shapes/layouts.
-bool use_bf16_mmla(const jit_brgemm_conv_conf_t &jcp,
+bool use_in_loop_compensation(const jit_brgemm_conv_conf_t &jcp) {
+    const auto output_size = static_cast<dim_t>(jcp.mb) * jcp.ngroups * jcp.oc
+            * jcp.od * jcp.oh * jcp.ow;
+    return output_size <= 8192 && jcp.oc < 512;
+}
+
+// Convolution accepts a full BF16 K8 block or a single INT8 K8 group.
+constexpr int mmla_ic_granularity = 8;
+
+format_tag_t mmla_wei_tag(data_type_t wei_dt, int oc_block) {
+    assert(one_of(wei_dt, bf16, s8) && one_of(oc_block, 16, 32));
+    if (wei_dt == bf16) return oc_block == 16 ? OhwI2i16o4i : OhwI2i32o4i;
+    return oc_block == 16 ? OhwI2i16o8i : OhwI2i32o8i;
+}
+
+bool use_mmla(const jit_brgemm_conv_conf_t &jcp,
         const memory_desc_t &weights_md, bool is_1x1_path) {
-    if (!mayiuse(sve) || !mayiuse_bf16()) return false;
-    if (!one_of(jcp.isa, sve_128, sve_256)) return false;
-    if (!everyone_is(bf16, jcp.src_dt, jcp.wei_dt)) return false;
+    const bool is_bf16 = everyone_is(bf16, jcp.src_dt, jcp.wei_dt);
+    const bool is_int8 = jcp.src_dt == u8 && jcp.wei_dt == s8;
+    if (!brgemm_utils::is_mmla_isa_supported(jcp.isa) || !(is_bf16 || is_int8))
+        return false;
+    if (is_int8 && !mayiuse_sve_i8mm()) return false;
 
     // Packing expects ungrouped 2D weights.
     if (jcp.ndims != 4 || weights_md.ndims != jcp.ndims) return false;
-
-    // Initial scope: undilated inference with 1x1 or 3x3 kernels.
     if (jcp.prop_kind != forward_inference
             || !everyone_is(0, jcp.dilate_h, jcp.dilate_w))
         return false;
@@ -71,43 +85,59 @@ bool use_bf16_mmla(const jit_brgemm_conv_conf_t &jcp,
     if (is_1x1_path) {
         if (!everyone_is(1, jcp.stride_h, jcp.stride_w)) return false;
     } else {
-        // The 3x3 path supports equal strides of 1/2. Horizontal padding 0/1
-        // keeps spans and one-row M tails valid.
-        if (!everyone_is(3, jcp.kh, jcp.kw) || !one_of(jcp.stride_h, 1, 2)
-                || jcp.stride_w != jcp.stride_h || !one_of(jcp.l_pad, 0, 1)
-                || !one_of(jcp.r_pad, 0, 1))
+        if (jcp.stride_h != jcp.stride_w || !one_of(jcp.stride_w, 1, 2))
             return false;
+        if (!one_of(jcp.l_pad, 0, 1) || !one_of(jcp.r_pad, 0, 1)) return false;
+        // Check the full row before blocking so no width block needs virtual
+        // padding at both ends for the same filter tap.
+        const dim_t input_span
+                = (static_cast<dim_t>(jcp.ow) - 1) * jcp.stride_w + 1;
+        if (input_span > jcp.iw) return false;
     }
 
-    // Native inputs need full K8 tiles; OC tails are unsupported.
     const int n_block = brgemm_utils::mmla_n_block(jcp.isa);
-    const int k_block = brgemm_utils::mmla_rd_block();
-    if (jcp.ic % k_block || jcp.oc % n_block) return false;
+    // TODO: Support INT8 OC tails using the full packed-weight panel stride.
+    // TODO: Support INT8 K tails shorter than eight input channels.
+    if (jcp.ic % mmla_ic_granularity || jcp.oc % n_block) return false;
 
     // Explicit weights must match MMLA packing; 'any' permits either path.
-    const auto wei_tag = n_block == 16 ? OhwI2i16o4i : OhwI2i32o4i;
-    auto want_weights_md = weights_md;
-    CHECK_BOOL(memory_desc_init_by_tag(want_weights_md, wei_tag));
-    if (weights_md.format_kind != format_kind::any)
+    if (weights_md.format_kind != format_kind::any) {
+        memory_desc_t want_weights_md;
+        CHECK_BOOL(memory_desc_init_by_tag(want_weights_md, weights_md.ndims,
+                weights_md.dims, weights_md.data_type,
+                mmla_wei_tag(jcp.wei_dt, n_block)));
+        // Include the metadata for the compensation sums appended to S8 weights.
+        if (is_int8) want_weights_md.extra = weights_md.extra;
         return weights_md == want_weights_md;
+    }
 
     const double work = static_cast<double>(jcp.mb) * jcp.os * jcp.oc * jcp.ic
             * jcp.kh * jcp.kw;
-    return brgemm_utils::has_sufficient_mmla_work(work, jcp.nthr, n_block);
+    if (is_bf16)
+        return brgemm_utils::has_sufficient_bf16_mmla_work(
+                work, jcp.nthr, n_block);
+    // DOT corrects small outputs in-loop. With vertical padding, MMLA would
+    // compute weight sums for each valid filter-row range on every execution.
+    if (jcp.src_zero_point && (jcp.t_pad > 0 || jcp.b_pad > 0)
+            && use_in_loop_compensation(jcp))
+        return false;
+    // With prepacked weights, INT8 showed no consistent work-per-thread cutoff.
+    // 1x1 IC8 fills half a K16 step. DOT can win even for large batches.
+    if (is_1x1_path && jcp.ic < brgemm_utils::mmla_rd_block(jcp.src_dsz))
+        return false;
+    return true;
 }
 
-// MMLA convolution requires packed weights and complete N/K tiles. It does
-// not support BRGEMM masks for irregular output-spatial rows or internally
-// padded input channels. The 3x3 path handles borders through virtual padding.
+// Validate the driver's blocking for plain-A MMLA convolution.
 bool native_mmla_blocking_ok(
         const jit_brgemm_conv_conf_t &jcp, bool require_vpad) {
     const int n_block = brgemm_utils::mmla_n_block(jcp.isa);
-    const int k_block = brgemm_utils::mmla_rd_block();
     return IMPLICATION(require_vpad, jcp.exec_type == exec_vpad)
             && !jcp.use_M_mask && !jcp.wei_plain && !jcp.is_ic_padded
             && jcp.oc_block == n_block && jcp.N == n_block && jcp.N_tail == 0
-            && jcp.K % k_block == 0 && jcp.K_tail % k_block == 0
-            && jcp.ic_block % k_block == 0;
+            && jcp.K % mmla_ic_granularity == 0
+            && jcp.K_tail % mmla_ic_granularity == 0
+            && jcp.ic_block % mmla_ic_granularity == 0;
 }
 } // namespace
 
@@ -217,10 +247,7 @@ status_t pick_tags(jit_brgemm_conv_conf_t &jcp, memory_desc_t &src_md,
     } else {
         jcp.LDB = jcp.oc_block;
         if (jcp.use_mmla) {
-            const bool layout_ok = is_2d && !with_groups && !jcp.is_ic_padded
-                    && jcp.oc_block == brgemm_utils::mmla_n_block(jcp.isa);
-            if (!layout_ok) return status::unimplemented;
-            wei_tag = jcp.oc_block == 16 ? OhwI2i16o4i : OhwI2i32o4i;
+            wei_tag = mmla_wei_tag(jcp.wei_dt, jcp.oc_block);
         } else if (jcp.oc_block == 64) {
             if (is_3d) {
                 switch (vnni_granularity) {
@@ -623,6 +650,7 @@ struct brg_blocking_t : public jit_brgemm_conv_conf_t {
 
     void update_blocks();
     bool fast_check_oc_block() const;
+    float get_row_utilization() const;
     float est_eff();
     void iterate_ker_block(brg_blocking_t &best_brgb, int kd_block,
             int kh_block, bool maybe_use_buffer, int max_ow_block_thr);
@@ -774,10 +802,11 @@ status_t brg_blocking_t::estimate_brgemm_ur() {
     N_tail = oc % oc_block;
 
     K = kh_sets * kw_sets * (ic >= ic_block ? ic_block : 0);
+    // Plain A has only the logical channels in the final MMLA panel.
+    const int ic_tail = use_mmla ? ic % ic_block
+                                 : rnd_up(ic % ic_block, last_ic_block_size);
     K_tail = kh_sets * kw_sets
-            * (exec_type == exec_trans && (!is_bf32)
-                            ? ic_block
-                            : rnd_up(ic % ic_block, last_ic_block_size));
+            * (exec_type == exec_trans && (!is_bf32) ? ic_block : ic_tail);
 
     const auto vK = K > 0 ? K : K_tail;
     const auto vM = M > 0 ? M : M_tail;
@@ -910,18 +939,22 @@ bool brg_blocking_t::fast_check_oc_block() const {
     return res;
 }
 
+float brg_blocking_t::get_row_utilization() const {
+    // MMLA executes full row pairs, even in the tail.
+    const auto issued_rows = use_mmla
+            ? (sp_block / ur) * rnd_up(ur, brgemm_utils::mmla_bd_blk())
+                    + rnd_up(sp_block % ur, brgemm_utils::mmla_bd_blk())
+            : rnd_up(sp_block, ur);
+    return static_cast<float>(sp_block) / issued_rows;
+}
+
 float brg_blocking_t::est_eff() {
     const auto ocblock = oc_block / acc_simd_w;
 
     const auto brgemm_microkernel_eff
             = (static_cast<float>(ocblock) * ur) / ((ur + ocblock) * max_regs);
 
-    // MMLA executes full row pairs, even in the tail.
-    const auto issued_rows = use_mmla
-            ? (sp_block / ur) * rnd_up(ur, brgemm_utils::mmla_bd_blk())
-                    + rnd_up(sp_block % ur, brgemm_utils::mmla_bd_blk())
-            : rnd_up(sp_block, ur);
-    const auto ur_eff = static_cast<float>(sp_block) / issued_rows;
+    const auto row_utilization = get_row_utilization();
     const auto brgemm_eff = squeeze_val(ur
                     * (2.f - nstl::min(1.9f, static_cast<float>(ur) / sp_block))
                     / 64,
@@ -1155,7 +1188,7 @@ float brg_blocking_t::est_eff() {
     const auto cache_eff = (static_cast<dim_t>(mb) * od * oh * sp * ic * oc)
             / (nthr * (src_cost + dst_cost + wei_cost + call_kernel_cost));
     const auto res_eff = oc_block_eff * brgemm_microkernel_eff * sp_eff
-            * job_eff * ur_eff * cache_eff * brgemm_eff * batch_eff;
+            * job_eff * row_utilization * cache_eff * brgemm_eff * batch_eff;
     return res_eff;
 }
 
@@ -1331,12 +1364,7 @@ float brg_blocking_t::est_eff_1x1() {
 
     const auto brgemm_microkernel_eff
             = (static_cast<float>(ocblock) * ur) / ((ur + ocblock) * max_regs);
-    // MMLA executes full row pairs, even in the tail.
-    const auto issued_rows = use_mmla
-            ? (sp_block / ur) * rnd_up(ur, brgemm_utils::mmla_bd_blk())
-                    + rnd_up(sp_block % ur, brgemm_utils::mmla_bd_blk())
-            : rnd_up(sp_block, ur);
-    const auto ur_eff = static_cast<float>(sp_block) / issued_rows;
+    const auto row_utilization = get_row_utilization();
     const auto brgemm_eff = squeeze_val(ur
                     * (2.f - nstl::min(1.9f, static_cast<float>(ur) / sp_block))
                     / 64,
@@ -1570,7 +1598,7 @@ float brg_blocking_t::est_eff_1x1() {
             / (nthr * (src_cost + dst_cost + wei_cost + call_kernel_cost));
 
     const auto res_eff = oc_block_eff * brgemm_microkernel_eff * sp_eff
-            * job_eff * ur_eff * cache_eff * brgemm_eff;
+            * job_eff * row_utilization * cache_eff * brgemm_eff;
     return res_eff;
 }
 
@@ -1856,9 +1884,9 @@ status_t init_jcp(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
             VERBOSE_UNSUPPORTED_ZP_CFG);
 
     jcp.nthr = nthreads;
-    jcp.use_mmla = use_bf16_mmla(jcp, weights_md, false);
+    jcp.use_mmla = use_mmla(jcp, weights_md, false);
     brg_blocking_t::last_ic_block_size = jcp.use_mmla
-            ? brgemm_utils::mmla_rd_block()
+            ? brgemm_utils::mmla_rd_block(jcp.wei_dsz)
             : data_type_vnni_granularity(jcp.wei_dt);
 
     jcp.kh_sets = 1;
@@ -1928,6 +1956,9 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
     MAYBE_UNUSED(selected_ur);
 
     auto try_exec_type = [&]() {
+        jcp.brg_type = (jcp.use_uker && jcp.exec_type == exec_trans)
+                ? brgemm_static_offs
+                : brgemm_addr;
         brg_blocking_t best_brgb = utils::zero<decltype(best_brgb)>();
         best_brgb.oc_block = min_oc_block;
         auto start_ocb = 4;
@@ -2023,10 +2054,6 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
 
     // ============ end blocking ===========================================
 
-    jcp.brg_type = (jcp.use_uker && jcp.exec_type == exec_trans)
-            ? brgemm_static_offs
-            : brgemm_addr; // TODO: Choose right type of BRGEMM
-
     if (jcp.ow_block == 0 || jcp.ic_block == 0 || jcp.oc_block == 0)
         return status::unimplemented;
 
@@ -2112,15 +2139,12 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
     if (one_of(jcp.src_dt, u8, s8) && !is_ok_large_spatial)
         if (allow_perf_heuristics(jcp)) return status::unimplemented;
 
-    // For padding shapes, we calculate the comp along with the computation
-    // inside brgemm kernel when output size is small to get optimal perf
-    // Or we calculate the comp using brgemm_coomp_pad kernel
-    const auto output_sz = static_cast<dim_t>(jcp.mb) * jcp.ngroups * jcp.oc
-            * jcp.od * jcp.oh * jcp.ow;
+    // Only DOT can apply padding compensation in-loop for small outputs.
     const auto comp_with_pads
             = (jcp.src_zero_point || jcp.s8s8_compensation_required)
             && IMPLICATION(jcp.exec_type == exec_vpad, with_pad);
-    jcp.req_brg_comp_pad = comp_with_pads && output_sz <= 8192 && jcp.oc < 512;
+    jcp.req_brg_comp_pad
+            = comp_with_pads && !jcp.use_mmla && use_in_loop_compensation(jcp);
     jcp.req_cal_comp_pad = comp_with_pads && !jcp.req_brg_comp_pad;
 
     // estimate the number of kernel range combination for compensation
@@ -2168,9 +2192,9 @@ status_t init_1x1_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
 
     if (!jcp.is_1x1) return status::unimplemented;
 
-    jcp.use_mmla = use_bf16_mmla(jcp, weights_md, true);
+    jcp.use_mmla = use_mmla(jcp, weights_md, true);
     brg_blocking_t::last_ic_block_size = jcp.use_mmla
-            ? brgemm_utils::mmla_rd_block()
+            ? brgemm_utils::mmla_rd_block(jcp.wei_dsz)
             : data_type_vnni_granularity(jcp.wei_dt);
 
     using namespace data_type;

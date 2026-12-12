@@ -344,7 +344,7 @@ status_t brgemm_desc_set_postops(brgemm_desc_t *brg,
         return status::success;
     };
 
-    init_zp_type(brg->zp_type_a, DNNL_ARG_SRC);
+    CHECK(init_zp_type(brg->zp_type_a, DNNL_ARG_SRC));
     init_zp_type(brg->zp_type_b, DNNL_ARG_WEIGHTS);
     init_zp_type(brg->zp_type_c, DNNL_ARG_DST);
 
@@ -423,8 +423,11 @@ status_t brgemm_desc_finalize(brgemm_desc_t *brg) {
         const int compute_ld_blocks = brg->ld_block2;
         const int acc_regs = rnd_up(brg->bd_block, brgemm_utils::mmla_bd_blk())
                 * compute_ld_blocks;
-        if (brg->rd_block != brgemm_utils::mmla_rd_block()
+        if (brg->rd_block != brgemm_utils::mmla_rd_block(brg->typesize_A)
                 || brg->bd_block > max_mmla_bd_block
+                || (brgattr.use_mmla_packed_a
+                        && brg->bd_block % brgemm_utils::mmla_bd_blk()
+                        && brg->bcast_dim > brg->bd_block)
                 || !is_mmla_ld_blocks_supported(compute_ld_blocks)
                 || acc_regs > max_mmla_acc_regs)
             return status::unimplemented;
@@ -440,6 +443,31 @@ status_t brgemm_desc_finalize(brgemm_desc_t *brg) {
 
     if (!IMPLICATION(brg->is_blocked, brg->layout == brgemm_row_major))
         return status::invalid_arguments;
+
+    if (brgattr.use_mmla && brg->is_int8) {
+        if (brg->type == brgemm_static_offs || brg->req_cal_comp_pads)
+            return status::unimplemented;
+        if (brg->attr
+                && !brg->attr->zero_points_.has_default_values(
+                        DNNL_ARG_WEIGHTS))
+            return status::unimplemented;
+        if (max_vpad == 0) return status::success;
+
+        // Only address and offset batches advance the per-element padding.
+        if (!utils::one_of(brg->type, brgemm_addr, brgemm_offs)
+                || brg->req_s8s8_compensation)
+            return status::unimplemented;
+        if (brg->zp_type_a == brgemm_broadcast_t::none) return status::success;
+
+        // Only the plain-A loader supplies the padding byte for a source ZP.
+        if (brg->zp_type_a != brgemm_broadcast_t::per_tensor
+                || brgattr.use_mmla_packed_a || max_vpad > 1
+                || brg->reduce_dim
+                                % brgemm_utils::mmla_rd_chunk_elems(
+                                        brg->typesize_A)
+                        != 0)
+            return status::unimplemented;
+    }
 
     return status::success;
 }

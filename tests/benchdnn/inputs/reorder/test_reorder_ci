@@ -42,6 +42,10 @@
 --dtag=abx
 1x12x128x33
 
+# S8 MMLA weight packing and unpacking with IC and OC tails.
+--reset --sdt=s8 --ddt=s8 --stag=abcd --dtag=OhwI2i16o8i,OhwI2i32o8i 33x17x3x3
+--reset --sdt=s8 --ddt=s8 --stag=OhwI2i16o8i,OhwI2i32o8i --dtag=abcd 33x17x3x3
+
 --reset
 # compensation reorders without groups
 --sdt=f32,s8,bf16

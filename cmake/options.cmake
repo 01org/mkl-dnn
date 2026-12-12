@@ -372,15 +372,20 @@ onednn_option(SAFE_RBP OFF
     "Prohibits RBP register clobbering in JIT kernels. Use this option to enable
     runtime profiling with tools like Flame Graph.")
 
+# Minimum supported ZenDNN version; a missing or older ZenDNN fails configure.
+# ZENDNN_RELEASE_TAG pins the default source build to the commit of this
+# release; keep the two in sync.
+set(ZENDNN_MIN_VERSION "6.1.5")
 onednn_option(X64_USE_ZEN OFF
     "Enable ZenDNN integration. When ON, uses a discoverable ZenDNN package
-    if present, otherwise builds ZenDNN from source. Requires ZenDNN >= 6.1.2
-    and ONEDNN_CPU_RUNTIME=OMP, and fails otherwise.")
+    if present, otherwise builds ZenDNN from source. Requires
+    ZenDNN >= ${ZENDNN_MIN_VERSION} and ONEDNN_CPU_RUNTIME=OMP, and fails
+    otherwise.")
 set(ZENDNNROOT "" CACHE STRING "Path to ZenDNN installation root")
 
 if(DNNL_X64_USE_ZEN)
     set(ZENDNN_RELEASE_URL "https://github.com/amd/ZenDNN.git")
-    set(ZENDNN_RELEASE_TAG "v6.1.2")
+    set(ZENDNN_RELEASE_TAG "2558d1c4e7632309fe52cc8978021fb02bbcf1f1") # v6.1.5
     onednn_option(ZENDNN_SOURCE "${ZENDNN_RELEASE_URL}@${ZENDNN_RELEASE_TAG}"
         "ZenDNN source to build when no ZenDNN package is found: an absolute
         path to a ZenDNN source tree, or <git url>@<tag or commit> to fetch

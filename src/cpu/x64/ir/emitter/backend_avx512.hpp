@@ -36,6 +36,7 @@
 #include <cassert>
 
 #include "common/c_types_map.hpp"
+#include "common/utils.hpp"
 #include "cpu/x64/ir/emitter/emitter.hpp"
 #include "cpu/x64/jit_generator.hpp"
 #include "cpu/x64/utils/jit_regops.hpp"
@@ -47,8 +48,17 @@ namespace x64 {
 namespace ir {
 
 struct avx512_backend_t {
-    avx512_backend_t(jit_generator_t &gen, cpu_isa_t isa)
-        : gen_(gen), isa(isa) {}
+    // `cvt_mask` is the opmask of the narrowing scalar stores (see
+    // `needs_cvt_mask()`), or -1 when the IR has none. Its one-element pattern
+    // is set once here, since no lowering changes it.
+    avx512_backend_t(jit_generator_t &gen, cpu_isa_t isa, int cvt_mask)
+        : gen_(gen), isa(isa), cvt_mask_(cvt_mask) {
+        if (cvt_mask_ >= 0) {
+            const Xbyak::Opmask k(cvt_mask_);
+            gen.kxnorq(k, k, k);
+            gen.kshiftrq(k, k, 63);
+        }
+    }
 
     jit_generator_t &gen() { return gen_; }
 
@@ -99,40 +109,58 @@ struct avx512_backend_t {
     // Store a full vector. The pair of data types selects the form:
     //   f32 -> f32   plain move
     //   f32 -> bf16  converted into a register of `unused_regs`, then half a
-    //                register written
+    //   f32 -> f16   register written
     // The conversion cannot write `s`, since the store leaves it unchanged.
     void vstore(int base, dim_t disp, int s, data_type_t mem_dt,
             data_type_t reg_dt, std::bitset<32> unused_regs) {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vmovups(addr, Xbyak::Zmm(s));
-        } else if (mem_dt == data_type::bf16 && reg_dt == data_type::f32) {
-            JIT_ASSERT(is_superset(isa, avx512_core_bf16)
-                    && "vstore: bf16 needs avx512_core_bf16");
-            const Xbyak::Ymm cvt(lowest_unused_reg(unused_regs));
-            gen().vcvtneps2bf16(cvt, Xbyak::Zmm(s));
-            gen().vmovdqu16(addr, cvt);
+        } else if (is_narrowing(mem_dt, reg_dt)) {
+            gen().vmovdqu16(addr, narrow(s, mem_dt, unused_regs));
         } else {
             JIT_ASSERT(!"vstore: dtype not implemented");
         }
     }
 
-    // Load one element and zero the rest of `dst`.
+    // Load one element and zero the rest of `dst`. A bf16 or f16 element is
+    // widened to f32. The 16-bit element is inserted into a zeroed register so
+    // that only that element is read from memory.
     void vload_scalar(int d, int base, dim_t disp, data_type_t mem_dt,
             data_type_t reg_dt) {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
-        if (mem_dt == data_type::f32 && reg_dt == data_type::f32)
-            gen().vmovss(Xbyak::Xmm(d), addr);
-        else { JIT_ASSERT(!"vload_scalar: dtype not implemented"); }
+        const Xbyak::Xmm x(d);
+        if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
+            gen().vmovss(x, addr);
+        } else if (mem_dt == data_type::bf16 && reg_dt == data_type::f32) {
+            gen().vpxord(x, x, x);
+            gen().vpinsrw(x, x, addr, 0);
+            gen().vpslld(x, x, 16);
+        } else if (mem_dt == data_type::f16 && reg_dt == data_type::f32) {
+            gen().vpxord(x, x, x);
+            gen().vpinsrw(x, x, addr, 0);
+            gen().vcvtph2ps(x, x);
+        } else {
+            JIT_ASSERT(!"vload_scalar: dtype not implemented");
+        }
     }
 
-    // Store element 0 of `src`.
+    // Store element 0 of `src`. The forms and `unused_regs` are as for
+    // `vstore`; a narrowing form writes the first 16-bit element of the
+    // converted register under the one-element opmask, which is a plain store
+    // where `vpextrw` to memory is two instructions.
     void vstore_scalar(int base, dim_t disp, int s, data_type_t mem_dt,
-            data_type_t reg_dt) {
+            data_type_t reg_dt, std::bitset<32> unused_regs) {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
-        if (mem_dt == data_type::f32 && reg_dt == data_type::f32)
+        if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vmovss(addr, Xbyak::Xmm(s));
-        else { JIT_ASSERT(!"vstore_scalar: dtype not implemented"); }
+        } else if (is_narrowing(mem_dt, reg_dt)) {
+            JIT_ASSERT(cvt_mask_ >= 0 && "narrowing store: no opmask");
+            const Xbyak::Xmm cvt(narrow(s, mem_dt, unused_regs).getIdx());
+            gen().vmovdqu16(addr | Xbyak::Opmask(cvt_mask_), cvt);
+        } else {
+            JIT_ASSERT(!"vstore_scalar: dtype not implemented");
+        }
     }
 
     // Load one element and replicate it across `dst`. A bf16 or f16 element is
@@ -260,7 +288,8 @@ struct avx512_backend_t {
 
     // Store the elements of `src` selected by `mask`. There is no `T_z` here,
     // since masking a store is already a merge into memory. The forms and
-    // `unused_regs` are as for `vstore`.
+    // `unused_regs` are as for `vstore`. The mask counts elements of `mem_dt`,
+    // so a narrowing form converts first and masks the narrow write.
     void vstore_masked(int base, dim_t disp, int s, int mask,
             data_type_t mem_dt, data_type_t reg_dt,
             std::bitset<32> unused_regs) {
@@ -269,18 +298,36 @@ struct avx512_backend_t {
 
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vmovups(addr | k, Xbyak::Zmm(s));
-        } else if (mem_dt == data_type::bf16 && reg_dt == data_type::f32) {
-            JIT_ASSERT(is_superset(isa, avx512_core_bf16)
-                    && "vstore_masked: bf16 needs avx512_core_bf16");
-            const Xbyak::Ymm cvt(lowest_unused_reg(unused_regs));
-            gen().vcvtneps2bf16(cvt, Xbyak::Zmm(s));
-            gen().vmovdqu16(addr | k, cvt);
+        } else if (is_narrowing(mem_dt, reg_dt)) {
+            gen().vmovdqu16(addr | k, narrow(s, mem_dt, unused_regs));
         } else {
             JIT_ASSERT(!"vstore_masked: dtype not implemented");
         }
     }
 
 private:
+    // Whether a store of a `reg_dt` vreg into `mem_dt` memory narrows f32 to a
+    // 16-bit float.
+    static bool is_narrowing(data_type_t mem_dt, data_type_t reg_dt) {
+        return reg_dt == data_type::f32
+                && utils::one_of(mem_dt, data_type::bf16, data_type::f16);
+    }
+
+    // Narrow the f32 elements of `s` to `dt` into the lowest register of
+    // `unused_regs` and return its low half. The source is left as it is.
+    // bf16 needs avx512_core_bf16, since the IR emulates nothing.
+    Xbyak::Ymm narrow(int s, data_type_t dt, std::bitset<32> unused_regs) {
+        const Xbyak::Ymm cvt(lowest_unused_reg(unused_regs));
+        if (dt == data_type::bf16) {
+            JIT_ASSERT_RET(is_superset(isa, avx512_core_bf16)
+                            && "narrowing store: bf16 needs avx512_core_bf16",
+                    cvt);
+            gen().vcvtneps2bf16(cvt, Xbyak::Zmm(s));
+        } else {
+            gen().vcvtps2ph(cvt, Xbyak::Zmm(s), jit_generator_t::_op_mxcsr);
+        }
+        return cvt;
+    }
     // Returns the lowest register of `unused_regs`. An empty set fails the
     // kernel, since the allocator does not spill to leave a register unused.
     int lowest_unused_reg(std::bitset<32> unused_regs) {
@@ -298,6 +345,9 @@ private:
     // ISA is used to dispatch ISA-specific instructions (e.g. on
     // avx512_core_bf16).
     cpu_isa_t isa;
+
+    // Opmask of the narrowing scalar stores, -1 when there is none.
+    int cvt_mask_;
 };
 
 } // namespace ir

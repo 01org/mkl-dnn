@@ -186,6 +186,7 @@ struct brgemm_matmul_conf_t {
 
     int required_k_granularity;
     bool is_bf32 = false;
+    bool is_mxfp4 = false;
     bool req_wei_vnni_downconvert = false;
     bool is_runtime_M = false;
     bool is_runtime_N = false;
@@ -228,6 +229,8 @@ struct brgemm_matmul_conf_utils_t {
         bool is_pow2 = math::is_pow2(bgmmc.N);
         bool use_copy_buffer = IMPLICATION(
                 this->is_f32(), use_heuristic && (big_LDB && is_pow2));
+
+        if (this->is_mxfp4()) return true;
 
         if (this->is_f16()) return false;
 
@@ -276,6 +279,8 @@ struct brgemm_matmul_conf_utils_t {
 
     inline bool is_bf32() const { return bf32_dt; }
 
+    inline bool is_mxfp4() const { return mxfp4_dt; }
+
     inline bool is_int8_with_bf16_dst() const {
         return this->is_int8() && bgmmc.dst_dt == data_type::bf16;
     }
@@ -299,7 +304,7 @@ struct brgemm_matmul_conf_utils_t {
 private:
     brgemm_matmul_conf_t &bgmmc;
 
-    const bool f32_dt, bf16_dt, f16_dt, int8_dt, bf32_dt;
+    const bool f32_dt, bf16_dt, f16_dt, int8_dt, bf32_dt, mxfp4_dt;
     const bool A_any_layout;
     const bool B_any_layout;
     const bool C_any_layout;

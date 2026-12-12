@@ -3043,7 +3043,14 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     }
 
     // init mem advice heuristic based on bmn threads and excution scan order
-    if (is_superset(isa, avx10_2)) mem_advice_init(bgmmc);
+    // Memory advice is counterproductive for the shapes with large K
+    // and small M on non-AMX machine. The heuristic values are empirical
+    const bool disable_mem_advice = !bgmmc.is_amx && bgmmc.K_blk >= 1024
+            && bgmmc.M <= 64 && bgmmc.ndims < 3 && bgmmc.M_chunks == 1
+            && !is_runtime_value(bgmmc.M_chunks)
+            && !is_runtime_value(bgmmc.N_chunks);
+    if (is_superset(isa, avx10_2) && !disable_mem_advice)
+        mem_advice_init(bgmmc);
 
     // Dispatch small shapes to VNNI for better performance
     const bool runtime_dims

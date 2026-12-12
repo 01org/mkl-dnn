@@ -166,10 +166,6 @@ status_t ref_fwd_t::execute(const exec_ctx_t &ctx) const {
 status_t ref_bwd_t::pd_t::init(const impl::engine_t *engine) {
     using namespace data_type;
 
-    // TODO: remove me
-    VDISPATCH_GNORM(
-            false, "The implementation doesn't return the correct result");
-
     const data_type_t src_dt = src_md()->data_type;
     const data_type_t diff_dst_dt = diff_dst_md()->data_type;
     const data_type_t diff_src_dt = diff_src_md()->data_type;
@@ -188,20 +184,25 @@ status_t ref_bwd_t::pd_t::init(const impl::engine_t *engine) {
 
     const auto *intel_engine = utils::downcast<const intel::engine_t *>(engine);
     dispatch = intel_engine->create_dispatch(diff_src_md());
-    // put parallelization dimension
-    dispatch.define_dim("CHANNEL", C());
+    dispatch.define_dim("BATCH", MB());
+    dispatch.define_dim("NGROUPS", desc()->groups);
     dispatch.generate();
+
+    dispatch_wei = intel_engine->create_dispatch(diff_src_md());
+    dispatch_wei.define_dim("CHANNEL", C());
+    dispatch_wei.generate();
 
     return status::success;
 }
 
 status_t ref_bwd_t::pd_t::init_kernel_ctx(
-        compute::kernel_ctx_t &kernel_ctx) const {
+        compute::kernel_ctx_t &kernel_ctx, bool is_wei) const {
 
     CHECK(init_kernel_ctx_common(kernel_ctx, this));
+    kernel_ctx.define_int("IS_BWD_WEI", is_wei);
 
     // promote macros defined by parameters to OpenCL command line
-    def_dispatch(kernel_ctx, dispatch);
+    def_dispatch(kernel_ctx, is_wei ? dispatch_wei : dispatch);
 
     return status::success;
 }
@@ -221,6 +222,23 @@ status_t ref_bwd_t::execute(const exec_ctx_t &ctx) const {
     memory_storage_t &diff_scale = CTX_OUT_STORAGE(DNNL_ARG_DIFF_SCALE);
     memory_storage_t &diff_shift = CTX_OUT_STORAGE(DNNL_ARG_DIFF_SHIFT);
 
+    // diff_scale and diff_shift: per channel
+    if (pd()->is_bwd_wei()) {
+        compute::kernel_arg_list_t wei_arg_list;
+        wei_arg_list.append(src);
+        wei_arg_list.append(mean);
+        wei_arg_list.append(variance);
+        wei_arg_list.append(diff_dst);
+        wei_arg_list.append(diff_scale);
+        wei_arg_list.append(diff_shift);
+        wei_arg_list.append(pd()->desc()->group_norm_epsilon);
+
+        status = parallel_for(
+                ctx, pd()->dispatch_wei.nd_range(), kernel_wei_, wei_arg_list);
+        if (status != status::success) return status;
+    }
+
+    // diff_src: per (batch, group)
     compute::kernel_arg_list_t arg_list;
     arg_list.append(src);
     arg_list.append(mean);
@@ -228,8 +246,6 @@ status_t ref_bwd_t::execute(const exec_ctx_t &ctx) const {
     arg_list.append(diff_dst);
     arg_list.append(scale);
     arg_list.append(diff_src);
-    arg_list.append(diff_scale);
-    arg_list.append(diff_shift);
     arg_list.append(pd()->desc()->group_norm_epsilon);
 
     const compute::nd_range_t &nd_range_kernel = pd()->dispatch.nd_range();

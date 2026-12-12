@@ -80,6 +80,54 @@ The tensors marked with an asterisk are used only when the primitive is
 configured to use \f$\gamma(c)\f$ and \f$\beta(c)\f$ (i.e.,
 #dnnl_use_scale or #dnnl_use_shift are set).
 
+If #dnnl_use_scale is not set, \f$\gamma(c) = 1\f$. With
+\f$\widehat{\src}(n, c, h, w) = \frac{\src(n, c, h, w) - \mu(n, g)}
+{\sqrt{\sigma^2(n, g) + \varepsilon}}\f$ and \f$g = \lfloor c / C_G
+\rfloor\f$, the scale and shift gradients are computed per channel (the sums
+run over \f$n\f$ and all spatial dimensions, i.e., \f$d\f$, \f$h\f$, and
+\f$w\f$ for 3D data):
+
+\f[
+    \diffgamma(c) = \sum\limits_{nhw} \diffdst(n, c, h, w) \cdot
+        \widehat{\src}(n, c, h, w),
+    \qquad
+    \diffbeta(c) = \sum\limits_{nhw} \diffdst(n, c, h, w).
+\f]
+
+Statistics are collected over a group of channels while \f$\gamma\f$ is
+applied per channel. Therefore, the source gradient depends on means over the
+whole group in which \f$\gamma\f$ of each channel is taken into account. When
+the statistics are computed at runtime (#dnnl_use_global_stats is not set):
+
+\f[
+    \diffsrc(n, c, h, w) = \frac{1}{\sqrt{\sigma^2(n, g) + \varepsilon}}
+    \left(
+        \gamma(c) \cdot \diffdst(n, c, h, w) - A(n, g)
+        - \widehat{\src}(n, c, h, w) \cdot B(n, g)
+    \right),
+\f]
+
+where
+
+\f[
+    A(n, g) = \frac{1}{C_G HW} \sum\limits_{c_ghw}
+        \gamma(g \cdot C_G + c_g) \cdot \diffdst(n, g \cdot C_G + c_g, h, w),
+\f]
+
+\f[
+    B(n, g) = \frac{1}{C_G HW} \sum\limits_{c_ghw}
+        \gamma(g \cdot C_G + c_g) \cdot \diffdst(n, g \cdot C_G + c_g, h, w)
+        \cdot \widehat{\src}(n, g \cdot C_G + c_g, h, w).
+\f]
+
+When #dnnl_use_global_stats is set, the statistics do not depend on
+\f$\src\f$ and
+
+\f[
+    \diffsrc(n, c, h, w) = \frac{\gamma(c) \cdot \diffdst(n, c, h, w)}
+    {\sqrt{\sigma^2(n, g) + \varepsilon}}.
+\f]
+
 ## Execution Arguments
 
 Depending on the [flags](@ref dnnl_normalization_flags_t) and

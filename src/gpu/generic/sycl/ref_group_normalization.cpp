@@ -120,10 +120,6 @@ status_t ref_group_normalization_fwd_t::execute(const exec_ctx_t &ctx) const {
 status_t ref_group_normalization_bwd_t::pd_t::init(
         const impl::engine_t *engine) {
     using namespace data_type;
-    // TODO: remove me
-    VDISPATCH_GNORM(
-            false, "The implementation doesn't return the correct result");
-
     VDISPATCH_GNORM(set_default_formats_common(), VERBOSE_UNSUPPORTED_TAG);
     VDISPATCH_GNORM(!is_fwd(), VERBOSE_BAD_PROPKIND);
     VDISPATCH_GNORM(attr()->has_default_values(), VERBOSE_UNSUPPORTED_ATTR);
@@ -145,12 +141,13 @@ status_t ref_group_normalization_bwd_t::pd_t::init(
             engine->impl())
                           ->device();
 
-    dim_t num_channels = src_mdw.dims()[1];
+    // Each work-group handles a group of channels.
+    dim_t num_groups = desc()->groups;
     // To avoid using excess registers error
     auto local_range = std::max(std::size_t(64),
             device.get_info<::sycl::info::device::max_work_group_size>() / 8);
     launch_range = ::sycl::nd_range<1>(
-            {static_cast<std::size_t>(num_channels) * local_range},
+            {static_cast<std::size_t>(num_groups) * local_range},
             {local_range});
 
     conf_ = sycl_gnorm_bwd_conf_t();
@@ -159,8 +156,10 @@ status_t ref_group_normalization_bwd_t::pd_t::init(
     conf_.diff_dst_desc = xpu::sycl::md_t(arg_md(DNNL_ARG_DIFF_DST));
     conf_.num_groups = desc()->groups;
     conf_.num_channels_per_group = src_mdw.dims()[1] / desc()->groups;
-    conf_.scale_diff_required = use_scale();
-    conf_.bias_diff_required = use_shift();
+    const bool is_backward = desc()->prop_kind == prop_kind::backward;
+    conf_.use_scale = use_scale();
+    conf_.scale_diff_required = is_backward && use_scale();
+    conf_.bias_diff_required = is_backward && use_shift();
     conf_.used_global_stats = stats_is_src();
     conf_.eta = desc()->group_norm_epsilon;
     return status::success;
@@ -178,7 +177,7 @@ status_t ref_group_normalization_bwd_t::execute(const exec_ctx_t &ctx) const {
 
     parallel_for(ctx, kernel_, [&](::sycl::handler &cgh) {
         ::sycl::local_accessor<float, 1> local_memory(
-                launch_range.get_local_range()[0], cgh);
+                2 * launch_range.get_local_range()[0], cgh);
         cgh.parallel_for(
                 launch_range, group_norm_bwd_t(conf_, local_memory, cgh, ctx));
     });

@@ -79,21 +79,37 @@ struct ref_bwd_t : public primitive_t {
         status_t init(const impl::engine_t *engine);
 
         // define kernel compile time environment
-        status_t init_kernel_ctx(compute::kernel_ctx_t &kernel_ctx) const;
+        status_t init_kernel_ctx(
+                compute::kernel_ctx_t &kernel_ctx, bool is_wei) const;
 
-        // kernel runtime nd_range
+        // kernel runtime nd_ranges: `dispatch` is parallel over (batch,
+        // group) to compute diff_src, `dispatch_wei` is parallel over channels
+        // to compute diff_scale and diff_shift
         compute::dispatch_t dispatch;
+        compute::dispatch_t dispatch_wei;
+
+        bool is_bwd_wei() const {
+            return desc()->prop_kind == prop_kind::backward
+                    && (use_scale() || use_shift());
+        }
     };
 
     status_t init(impl::engine_t *engine) override {
         if (pd()->has_zero_dim_memory()) return status::success;
 
         compute::kernel_ctx_t kernel_ctx;
-
-        CHECK(pd()->init_kernel_ctx(kernel_ctx));
-        CHECK(create_kernel(engine, &kernel_, "ref_gnorm_bwd", kernel_ctx));
-
+        CHECK(pd()->init_kernel_ctx(kernel_ctx, false));
+        CHECK(create_kernel(engine, &kernel_, "ref_gnorm_bwd_src", kernel_ctx));
         if (!kernel_) return status::runtime_error;
+
+        // diff_scale/diff_shift kernel is needed only when either is computed
+        if (pd()->is_bwd_wei()) {
+            compute::kernel_ctx_t kernel_wei_ctx;
+            CHECK(pd()->init_kernel_ctx(kernel_wei_ctx, true));
+            CHECK(create_kernel(
+                    engine, &kernel_wei_, "ref_gnorm_bwd_wei", kernel_wei_ctx));
+            if (!kernel_wei_) return status::runtime_error;
+        }
 
         return status::success;
     }
@@ -104,6 +120,7 @@ private:
     const pd_t *pd() const { return (const pd_t *)primitive_t::pd().get(); }
 
     compute::kernel_t kernel_;
+    compute::kernel_t kernel_wei_;
 };
 
 } // namespace gnorm

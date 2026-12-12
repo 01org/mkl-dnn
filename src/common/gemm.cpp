@@ -68,30 +68,44 @@ std::string get_descriptor(dim_t M, dim_t N, dim_t K) {
 #endif
 
 #define MAYBE_VERBOSE(status, sdt_, wdt_, ddt_, ...) \
-    if (get_verbose(verbose_t::exec_profile, component_t::gemm_api)) { \
-        double start_ms = get_msec(); \
-        status = __VA_ARGS__; \
-        double duration_ms = get_msec() - start_ms; \
-        stringstream_t ss; \
-        ss << "cpu,gemm_api,,undef,"; \
-        const bool is_src_ab = (transa == 'N' || transa == 'n'); \
-        ss << "src_" << sdt_ << "::blocked:" << (is_src_ab ? "ab" : "ba") \
-           << ":f0 "; \
-        const bool is_wei_ab = (transb == 'N' || transb == 'n'); \
-        ss << "wei_" << wdt_ << "::blocked:" << (is_wei_ab ? "ab" : "ba") \
-           << ":f0 "; \
-        ss << "dst_" << ddt_ << "::blocked:ab:f0,"; \
-        if (is_src_ab && lda != K) ss << "lda:" << lda << " "; \
-        if (!is_src_ab && lda != M) ss << "lda:" << lda << " "; \
-        if (is_wei_ab && ldb != N) ss << "ldb:" << ldb << " "; \
-        if (!is_wei_ab && ldb != K) ss << "ldb:" << ldb << " "; \
-        if (alpha != 1.f) ss << "attr-scales:src:common:" << alpha << " "; \
-        if (beta != 0.f) ss << "attr-post-ops:sum:" << beta << " "; \
-        ss << ",," << get_descriptor(M, N, K); \
-        VPROF(start_ms, primitive, exec, VERBOSE_profile, ss.str().c_str(), \
-                duration_ms); \
-    } else { \
-        status = __VA_ARGS__; \
+    { \
+        const bool trace_enabled_ \
+                = get_verbose(verbose_t::exec_trace, component_t::gemm_api); \
+        const bool profile_enabled_ \
+                = get_verbose(verbose_t::exec_profile, component_t::gemm_api); \
+        if (trace_enabled_ || profile_enabled_) { \
+            stringstream_t ss; \
+            ss << "cpu,gemm_api,,undef,"; \
+            const bool is_src_ab = (transa == 'N' || transa == 'n'); \
+            ss << "src_" << sdt_ << "::blocked:" << (is_src_ab ? "ab" : "ba") \
+               << ":f0 "; \
+            const bool is_wei_ab = (transb == 'N' || transb == 'n'); \
+            ss << "wei_" << wdt_ << "::blocked:" << (is_wei_ab ? "ab" : "ba") \
+               << ":f0 "; \
+            ss << "dst_" << ddt_ << "::blocked:ab:f0,"; \
+            if (is_src_ab && lda != K) ss << "lda:" << lda << " "; \
+            if (!is_src_ab && lda != M) ss << "lda:" << lda << " "; \
+            if (is_wei_ab && ldb != N) ss << "ldb:" << ldb << " "; \
+            if (!is_wei_ab && ldb != K) ss << "ldb:" << ldb << " "; \
+            if (alpha != 1.f) ss << "attr-scales:src:common:" << alpha << " "; \
+            if (beta != 0.f) ss << "attr-post-ops:sum:" << beta << " "; \
+            ss << ",," << get_descriptor(M, N, K); \
+            const std::string info_ = ss.str(); \
+            const uint64_t trace_id_ \
+                    = trace_enabled_ ? verbose_t::next_trace_id() : 0; \
+            if (trace_enabled_) \
+                VTRACE(start, primitive, exec, trace_id_, info_.c_str()); \
+            double start_ms = get_msec(); \
+            status = __VA_ARGS__; \
+            double duration_ms = get_msec() - start_ms; \
+            if (profile_enabled_) \
+                VPROF(start_ms, primitive, exec, VERBOSE_profile, \
+                        info_.c_str(), duration_ms); \
+            if (trace_enabled_) \
+                VTRACE(end, primitive, exec, trace_id_, info_.c_str()); \
+        } else { \
+            status = __VA_ARGS__; \
+        } \
     }
 
 dnnl_status_t dnnl_sgemm(char transa, char transb, dim_t M, dim_t N, dim_t K,
